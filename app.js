@@ -449,7 +449,7 @@
       return true;
     }
     if (error && error.code === 'FORBIDDEN') {
-      showToast('Seu perfil não tem permissão para esta ação.', 5000);
+      showToast(error.message || 'Seu perfil não tem permissão para esta ação.', 5000);
       return true;
     }
     return false;
@@ -546,7 +546,7 @@
     }
     if (isLeader()) {
       return users.filter((user) =>
-        ['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase()) &&
+        ['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA', 'LIDER_TURNO'].includes(String(user.Perfil).toUpperCase()) &&
         turnKey(user.Turno_Vinculado) === turnKey(linkedShift())
       );
     }
@@ -1575,7 +1575,9 @@
       if (payload.ID_Apontamento) return item.ID_Apontamento === payload.ID_Apontamento;
       if (payload.ID_Lote) return item.ID_Lote === payload.ID_Lote;
       if (payload.ID_Viagem) return item.ID_Viagem === payload.ID_Viagem;
+      if (payload.ID_Recurso) return item.ID_Recurso === payload.ID_Recurso;
       if (payload.Modelo_Base) return item.Modelo_Base === payload.Modelo_Base;
+      if (payload.action === 'excluir_usuario') return item.Matricula === payload.Matricula;
       return item.Matricula_Original === payload.Matricula_Original &&
         item.Matricula === payload.Matricula;
     });
@@ -1914,19 +1916,31 @@
     const list = visibleUsers(source);
     adminUsers = list;
     status.textContent = isLeader()
-      ? `Mostrando ${list.length} operador(es), motorista(s) e suporte(s) vinculados ao ${linkedShift()}.`
+      ? `Mostrando ${list.length} cadastro(s) vinculados ao ${linkedShift()}.`
       : `Mostrando ${list.length} usuário(s) cadastrados.`;
     if (!list.length) {
       container.innerHTML = '<div class="empty-state">Nenhum funcionário encontrado para este filtro/turno.</div>';
       return;
     }
+    const canDeleteAny = canOpenAdminViews();
     container.innerHTML = list.slice().sort((a, b) =>
       String(a.Nome).localeCompare(String(b.Nome), 'pt-BR')
     ).map((user) => {
-      const self = user.Matricula === session.Matricula;
+      const self = String(user.Matricula) === String(session.Matricula);
       const active = String(user.Ativo).toUpperCase() === 'SIM';
       const role = String(user.Perfil).toUpperCase();
+      const isGeneralAdminUser = role === 'ADMIN_GERAL';
       const isAdminRole = !['OPERADOR', 'MOTORISTA'].includes(role);
+      const canEditRow = isGeneralAdmin() || (isLeader() && ['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(role));
+      const canDeleteRow = canDeleteAny && !isGeneralAdminUser && !self;
+
+      const editButton = canEditRow
+        ? `<button class="button edit-user" type="button" data-id="${escapeHtml(user.Matricula)}">✏️ Editar</button>`
+        : '';
+      const deleteButton = canDeleteRow
+        ? `<button class="button button-danger delete-user" type="button" data-id="${escapeHtml(user.Matricula)}">🗑️ Excluir</button>`
+        : (isGeneralAdminUser ? `<span class="user-detail" title="Admin Geral só pode ser removido diretamente no banco de dados">Protegido (BD)</span>` : '');
+
       return `<article class="user-row">
         <div>
           <div class="user-name">${escapeHtml(user.Nome)}${self ? ' (você)' : ''}</div>
@@ -1936,7 +1950,8 @@
         <span class="user-detail">${escapeHtml(user.Turno_Vinculado)}</span>
         <span class="user-status${active ? '' : ' inactive'}">${active ? 'ATIVO' : 'BLOQUEADO'}</span>
         <div class="user-actions">
-          <button class="button edit-user" type="button" data-id="${escapeHtml(user.Matricula)}">✏️ Editar</button>
+          ${editButton}
+          ${deleteButton}
         </div>
       </article>`;
     }).join('');
@@ -1986,6 +2001,10 @@
   function openUserEdit(matricula) {
     const user = adminUsers.find((item) => String(item.Matricula) === String(matricula));
     if (!user) return;
+    if (isLeader() && !['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())) {
+      showToast('Líder de turno só pode editar Operador, Suporte ou Motorista.');
+      return;
+    }
     editingUserOriginal = String(user.Matricula);
     el('userOriginalMatricula').value = editingUserOriginal;
     el('newUserMatricula').value = user.Matricula;
@@ -2131,9 +2150,73 @@
     await saveUser(payload);
   }
 
+  async function deleteUser(matricula, triggerButton = null) {
+    if (!canOpenAdminViews()) {
+      showToast('Apenas Liderança e Admin Geral podem excluir cadastros.');
+      return;
+    }
+    const user = adminUsers.find((item) => String(item.Matricula) === String(matricula));
+    if (!user) return;
+    if (String(user.Perfil).toUpperCase() === 'ADMIN_GERAL') {
+      showToast('Admin Geral não pode ser excluído pelo sistema. Remoção permitida somente no banco de dados.', 5000);
+      return;
+    }
+    if (String(user.Matricula) === String(session.Matricula)) {
+      showToast('Não é permitido excluir o usuário atualmente logado.');
+      return;
+    }
+    if (!window.confirm(`Deseja realmente excluir o cadastro de "${user.Nome}" (Matrícula ${user.Matricula} · ${user.Perfil})?\n\nEsta ação remove o registro do sistema.`)) {
+      return;
+    }
+
+    if (triggerButton) triggerButton.disabled = true;
+    const payload = {
+      action: 'excluir_usuario',
+      Matricula: String(user.Matricula)
+    };
+
+    try {
+      const result = await DB.sendOrQueue(payload);
+      if (Array.isArray(result.users)) {
+        localStorage.setItem('Config_Usuarios', JSON.stringify(result.users));
+      } else {
+        const nextAll = DB.getCachedUsers().filter((item) => String(item.Matricula) !== String(user.Matricula));
+        localStorage.setItem('Config_Usuarios', JSON.stringify(nextAll));
+      }
+      if (editingUserOriginal === String(user.Matricula)) resetUserForm();
+      persistAdminCache();
+      renderUsers();
+      refreshViews();
+      showToast(result.mensagem || `Cadastro de ${user.Nome} excluído com sucesso.`);
+    } catch (error) {
+      if (queued(payload)) {
+        const nextAll = DB.getCachedUsers().filter((item) => String(item.Matricula) !== String(user.Matricula));
+        localStorage.setItem('Config_Usuarios', JSON.stringify(nextAll));
+        if (editingUserOriginal === String(user.Matricula)) resetUserForm();
+        persistAdminCache();
+        renderUsers();
+        refreshViews();
+        showToast(`Cadastro de ${user.Nome} removido localmente; exclusão na fila.`);
+        return;
+      }
+      if (!goToLoginIfUnauthorized(error)) {
+        showToast(error.message || 'Não foi possível excluir o cadastro.', 5000);
+      }
+    } finally {
+      if (triggerButton) triggerButton.disabled = false;
+    }
+  }
+
   function handleUsersList(event) {
     const edit = event.target.closest('.edit-user');
-    if (edit) openUserEdit(edit.dataset.id);
+    if (edit) {
+      openUserEdit(edit.dataset.id);
+      return;
+    }
+    const del = event.target.closest('.delete-user');
+    if (del) {
+      deleteUser(del.dataset.id, del);
+    }
   }
 
   // =========================================================================
@@ -2178,6 +2261,7 @@
       return;
     }
 
+    const canDeleteResource = canOpenAdminViews();
     container.innerHTML = list.slice().sort((a, b) => {
       const typeCmp = String(a.Tipo).localeCompare(String(b.Tipo));
       if (typeCmp !== 0) return typeCmp;
@@ -2185,6 +2269,10 @@
     }).map((res) => {
       const active = String(res.Ativo).toUpperCase() === 'SIM';
       const isFleet = String(res.Tipo).toUpperCase() === 'FROTA';
+      const isSeed = String(res.ID_Recurso || '').startsWith('seed-');
+      const deleteBtn = (canDeleteResource && !isSeed)
+        ? `<button class="button button-danger delete-resource" type="button" data-id="${escapeHtml(res.ID_Recurso)}">🗑️ Excluir</button>`
+        : '';
       return `<article class="user-row">
         <div>
           <div class="user-name">${escapeHtml(res.Nome)}</div>
@@ -2195,6 +2283,7 @@
         <span class="user-status${active ? '' : ' inactive'}">${active ? 'ATIVO' : 'BLOQUEADO'}</span>
         <div class="user-actions">
           <button class="button edit-resource" type="button" data-id="${escapeHtml(res.ID_Recurso)}">✏️ Editar</button>
+          ${deleteBtn}
         </div>
       </article>`;
     }).join('');
@@ -2260,9 +2349,76 @@
     }
   }
 
+  async function deleteResource(id, triggerButton = null) {
+    if (!canOpenAdminViews()) {
+      showToast('Apenas Liderança e Admin Geral podem excluir cadastros.');
+      return;
+    }
+    const res = allResources.find((item) => String(item.ID_Recurso) === String(id));
+    if (!res) return;
+    if (String(res.ID_Recurso || '').startsWith('seed-')) {
+      showToast('Cadastro padrão do sistema não pode ser excluído; edite para bloquear.');
+      return;
+    }
+    const tipoLabel = String(res.Tipo).toUpperCase() === 'FROTA' ? 'a frota' : 'o motorista';
+    if (!window.confirm(`Deseja realmente excluir ${tipoLabel} "${res.Nome}" (${res.Turno_Vinculado})?`)) {
+      return;
+    }
+
+    if (triggerButton) triggerButton.disabled = true;
+    const payload = {
+      action: 'excluir_recurso',
+      ID_Recurso: String(res.ID_Recurso)
+    };
+
+    try {
+      const result = await DB.sendOrQueue(payload);
+      if (Array.isArray(result.resources)) {
+        allResources = result.resources;
+      } else {
+        allResources = allResources.filter((item) => String(item.ID_Recurso) !== String(res.ID_Recurso));
+        localStorage.setItem('Cadastro_Recursos_Turno', JSON.stringify(allResources));
+      }
+      if (el('resourceEditId') && el('resourceEditId').value === String(res.ID_Recurso)) {
+        resetResourceForm();
+      }
+      persistAdminCache();
+      renderResources();
+      renderOperationResources();
+      refreshViews();
+      showToast(`${res.Nome} excluído com sucesso.`);
+    } catch (error) {
+      if (queued(payload)) {
+        allResources = allResources.filter((item) => String(item.ID_Recurso) !== String(res.ID_Recurso));
+        localStorage.setItem('Cadastro_Recursos_Turno', JSON.stringify(allResources));
+        if (el('resourceEditId') && el('resourceEditId').value === String(res.ID_Recurso)) {
+          resetResourceForm();
+        }
+        persistAdminCache();
+        renderResources();
+        renderOperationResources();
+        refreshViews();
+        showToast(`${res.Nome} removido localmente; exclusão na fila.`);
+        return;
+      }
+      if (!goToLoginIfUnauthorized(error)) {
+        showToast(error.message || 'Erro ao excluir cadastro.', 5000);
+      }
+    } finally {
+      if (triggerButton) triggerButton.disabled = false;
+    }
+  }
+
   function handleResourcesList(event) {
     const edit = event.target.closest('.edit-resource');
-    if (edit) openResourceEdit(edit.dataset.id);
+    if (edit) {
+      openResourceEdit(edit.dataset.id);
+      return;
+    }
+    const del = event.target.closest('.delete-resource');
+    if (del) {
+      deleteResource(del.dataset.id, del);
+    }
   }
 
   // =========================================================================

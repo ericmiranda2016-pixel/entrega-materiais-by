@@ -1357,16 +1357,48 @@ const DB = (() => {
       }
 
       if (['excluir_usuario', 'deletar_usuario'].includes(payload.action)) {
-        assertPermission(session, () => isAdmin, 'Somente ADMIN_GERAL pode remover usuários.');
+        assertPermission(
+          session,
+          () => isAdmin || isLeader,
+          'Apenas Liderança e Admin Geral podem excluir cadastros de usuários.'
+        );
+
         const targetMatricula = String(payload.Matricula || '').trim();
-        if (!targetMatricula || targetMatricula === session.Matricula) {
+        if (!targetMatricula) {
+          throw apiError('Matrícula não informada para exclusão.', 'INVALID_INPUT');
+        }
+        if (targetMatricula === String(session.Matricula || '').trim()) {
           throw apiError('Não é permitido excluir o usuário atualmente logado.', 'FORBIDDEN');
         }
-        await restRequest(`usuarios?matricula=eq.${encodeURIComponent(targetMatricula)}`, { method: 'DELETE' });
+
+        const existingRows = await restRequest(
+          `usuarios?select=matricula,perfil,turno_vinculado&matricula=eq.${encodeURIComponent(targetMatricula)}&limit=1`
+        );
+        const targetUser = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
+        if (!targetUser) {
+          throw apiError('Cadastro não encontrado.', 'NOT_FOUND');
+        }
+
+        if (String(targetUser.perfil || '').toUpperCase() === 'ADMIN_GERAL') {
+          throw apiError(
+            'Usuários com perfil ADMIN_GERAL não podem ser excluídos pelo sistema. Remoção permitida apenas direto no banco de dados.',
+            'FORBIDDEN'
+          );
+        }
+
+        if (isLeader && turnKey(targetUser.turno_vinculado) !== turnKey(session.Turno_Vinculado)) {
+          throw apiError('Líder de turno só pode excluir cadastros do seu próprio turno.', 'FORBIDDEN');
+        }
+
+        await restRequest(`usuarios?matricula=eq.${encodeURIComponent(targetMatricula)}`, {
+          method: 'DELETE',
+          headers: { Prefer: 'return=minimal' }
+        });
+
         const allUsers = await restRequest('usuarios?select=*&order=nome.asc');
         const mappedUsers = Array.isArray(allUsers) ? allUsers.map(mapUserRow) : [];
         localStorage.setItem(USER_CACHE_KEY, JSON.stringify(mappedUsers));
-        return { ok: true, users: mappedUsers };
+        return { ok: true, mensagem: 'Cadastro excluído com sucesso.', users: mappedUsers };
       }
 
       if (payload.action === 'salvar_recurso') {
