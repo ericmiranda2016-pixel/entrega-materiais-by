@@ -318,15 +318,30 @@ const Frota = (() => {
     }).sort((a, b) => a.frota.localeCompare(b.frota, 'pt-BR'));
   }
 
+  function isSameDriver(frotaObj, session = state.session) {
+    if (!frotaObj || !session) return false;
+    const mat = String(session.Matricula || '').trim();
+    const nome = String(session.Nome || '').trim().toUpperCase();
+    if (mat && frotaObj.matricula_atual && frotaObj.matricula_atual === mat) return true;
+    if (nome && frotaObj.motorista_atual && frotaObj.motorista_atual === nome) return true;
+    return false;
+  }
+
+  function isFrotaLockedForOther(frotaObj, session = state.session) {
+    if (!frotaObj) return false;
+    if (['AGUARDANDO_TURNO', 'MANUTENCAO'].includes(frotaObj.status)) return false;
+    const hasHolder = Boolean(frotaObj.motorista_atual || frotaObj.matricula_atual);
+    if (!hasHolder) return false;
+    return !isSameDriver(frotaObj, session);
+  }
+
   function getDriverCurrentFrota() {
     const s = state.session;
     if (!s) return null;
-    const mat = String(s.Matricula || '').trim();
-    const nome = String(s.Nome || '').trim().toUpperCase();
     return getCatalogFrotas('ALL').find((f) =>
       f.status !== 'AGUARDANDO_TURNO' &&
       f.status !== 'MANUTENCAO' &&
-      ((mat && f.matricula_atual === mat) || (nome && f.motorista_atual === nome))
+      isSameDriver(f, s)
     ) || null;
   }
 
@@ -486,10 +501,9 @@ const Frota = (() => {
         return;
       }
       toast(err.message || 'Erro ao registrar operação.');
-      if (err.code === 'NETWORK_ERROR') {
-        const snapshot = await DB.sincronizarLeitura().catch(() => null);
-        if (snapshot) updateFromSnapshot(snapshot);
-      }
+      // Sincroniza imediatamente para refletir bloqueios/mudanças feitas por outros motoristas
+      const snapshot = await DB.sincronizarLeitura().catch(() => null);
+      if (snapshot) updateFromSnapshot(snapshot);
     } finally {
       state.busy = false;
       if (state.session) render();
@@ -515,13 +529,20 @@ const Frota = (() => {
     const allFrotas = getCatalogFrotas('ALL');
     const currentFrota = getDriverCurrentFrota();
 
-    if (!state.selectedFrota && allFrotas.length) {
-      const freeOne = allFrotas.find((f) => f.status === 'AGUARDANDO_TURNO') || allFrotas[0];
-      state.selectedFrota = freeOne.frota;
-      state.selectedLocal = freeOne.local_atual || 'Tenda 10';
+    // Se a frota selecionada foi assumida por outro motorista em tempo real, desmarca ou troca para uma livre
+    const currentSelectedObj = allFrotas.find((f) => f.frota === state.selectedFrota) || null;
+    if (!currentSelectedObj || isFrotaLockedForOther(currentSelectedObj, s)) {
+      const freeOne = allFrotas.find((f) => !isFrotaLockedForOther(f, s) && f.status !== 'MANUTENCAO')
+        || allFrotas.find((f) => !isFrotaLockedForOther(f, s))
+        || null;
+      state.selectedFrota = freeOne ? freeOne.frota : '';
+      if (freeOne && freeOne.local_atual) {
+        state.selectedLocal = freeOne.local_atual;
+      }
     }
 
     const chosenFrotaObj = allFrotas.find((f) => f.frota === state.selectedFrota) || null;
+    const canAssumeChosen = Boolean(chosenFrotaObj && !isFrotaLockedForOther(chosenFrotaObj, s) && chosenFrotaObj.status !== 'MANUTENCAO');
     const pctMeta = Math.min(100, Math.round((myStats.concluidas / Math.max(1, myMeta)) * 100));
 
     let mainActionHtml = '';
@@ -533,47 +554,68 @@ const Frota = (() => {
           <div class="card-header">
             <div>
               <h2 class="card-title">🚛 Assumir Frota & Iniciar Turno</h2>
-              <p class="card-sub">Selecione a frota que você vai operar. O local e o status deixados pelo turno anterior já aparecem abaixo.</p>
+              <p class="card-sub">Selecione uma frota disponível. Frotas em uso por outro motorista ficam travadas até a passagem de turno.</p>
             </div>
           </div>
 
           <div style="display:grid;gap:10px;margin-top:12px;">
             ${allFrotas.map((f) => {
-              const isSelected = f.frota === state.selectedFrota;
-              const isBusyOther = !['AGUARDANDO_TURNO', 'MANUTENCAO'].includes(f.status);
+              const isLockedOther = isFrotaLockedForOther(f, s);
               const isMaint = f.status === 'MANUTENCAO';
+              const isSelected = !isLockedOther && f.frota === state.selectedFrota;
               const badge = isMaint
                 ? '🔧 EM MANUTENÇÃO'
-                : (isBusyOther ? `🟢 EM USO (${esc(f.motorista_atual)})` : '⏳ DISPONÍVEL P/ ASSUMIR');
+                : (isLockedOther
+                  ? `🔒 EM USO · ${esc(f.motorista_atual)} (${esc(f.turno_atual || 'Em turno')})`
+                  : '⏳ DISPONÍVEL P/ ASSUMIR');
               const parkedTime = f.etapa_inicio ? ` às ${formatTimeHM(f.etapa_inicio)}` : '';
-              const lastInfo = f.ultimo_motorista
-                ? `Deixada por ${esc(f.ultimo_motorista)} (${esc(f.ultimo_turno || '')})${parkedTime}`
-                : 'Aguardando primeiro check-in';
+              const lastInfo = isLockedOther
+                ? `Travada para outros motoristas até ${esc(f.motorista_atual)} fazer a passagem de turno.`
+                : (f.ultimo_motorista
+                  ? `Deixada por ${esc(f.ultimo_motorista)} (${esc(f.ultimo_turno || '')})${parkedTime}`
+                  : 'Aguardando primeiro check-in');
+              const borderCol = isLockedOther
+                ? 'rgba(239,68,68,.45)'
+                : (isSelected ? '#22C55E' : 'var(--border)');
+              const bgCol = isLockedOther
+                ? 'rgba(239,68,68,.06)'
+                : (isSelected ? 'rgba(34,197,94,.12)' : 'var(--surface-2, rgba(255,255,255,.03))');
+              const badgeBg = isMaint || isLockedOther ? 'rgba(239,68,68,.2)' : 'rgba(34,197,94,.2)';
+              const badgeColor = isMaint || isLockedOther ? '#FCA5A5' : '#86EFAC';
+
               return `
-                <button type="button" data-pick-frota="${esc(f.frota)}"
-                  style="text-align:left;padding:12px 14px;border-radius:12px;border:2px solid ${isSelected ? '#22C55E' : 'var(--border)'};background:${isSelected ? 'rgba(34,197,94,.12)' : 'var(--surface-2, rgba(255,255,255,.03))'};color:inherit;cursor:pointer;">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                    <strong style="font-size:1rem;">🚛 ${esc(f.frota)}</strong>
-                    <span style="font-size:.75rem;font-weight:800;padding:3px 8px;border-radius:999px;background:${isMaint ? 'rgba(239,68,68,.2)' : (isBusyOther ? 'rgba(245,158,11,.2)' : 'rgba(34,197,94,.2)')};">${badge}</span>
+                <button type="button" data-pick-frota="${esc(f.frota)}" ${isLockedOther ? 'disabled aria-disabled="true"' : ''}
+                  style="text-align:left;padding:12px 14px;border-radius:12px;border:2px solid ${borderCol};background:${bgCol};color:inherit;cursor:${isLockedOther ? 'not-allowed' : 'pointer'};opacity:${isLockedOther ? '0.68' : '1'};">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <strong style="font-size:1rem;">${isLockedOther ? '🔒' : '🚛'} ${esc(f.frota)}</strong>
+                    <span style="font-size:.75rem;font-weight:800;padding:3px 9px;border-radius:999px;background:${badgeBg};color:${badgeColor};">${badge}</span>
                   </div>
                   <div style="font-size:.86rem;margin-top:4px;opacity:.95;">
                     📍 <strong>${esc(f.local_atual)}</strong>${f.ponto_referencia ? ` · <em>${esc(f.ponto_referencia)}</em>` : ''}
                   </div>
-                  <div style="font-size:.76rem;opacity:.72;margin-top:2px;">${lastInfo}</div>
+                  <div style="font-size:.76rem;opacity:.78;margin-top:3px;">${lastInfo}</div>
                 </button>`;
             }).join('')}
           </div>
 
-          <div class="field-grid" style="margin-top:14px;">
-            <label class="field">
-              <span>Confirmar Localização Atual</span>
-              ${renderLocationSelect('frotaDriverStartLocal', 'frotaDriverStartLocalCustom', state.selectedLocal, state.customLocalText)}
-            </label>
-          </div>
+          ${!state.selectedFrota ? `
+            <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.4);font-size:.86rem;font-weight:700;color:#FCA5A5;">
+              🔒 Nenhuma frota livre no momento. Aguarde a passagem de turno de um motorista ou a liberação da liderança.
+            </div>
+          ` : `
+            <div class="field-grid" style="margin-top:14px;">
+              <label class="field">
+                <span>Confirmar Localização Atual</span>
+                ${renderLocationSelect('frotaDriverStartLocal', 'frotaDriverStartLocalCustom', state.selectedLocal, state.customLocalText)}
+              </label>
+            </div>
+          `}
 
           <div style="display:grid;gap:10px;margin-top:14px;">
-            <button type="button" id="btnFrotaAssumir" class="button button-primary" style="min-height:52px;font-size:1rem;font-weight:800;" ${state.busy || !state.selectedFrota ? 'disabled' : ''}>
-              🟢 FICAR DISPONÍVEL (${esc(state.selectedFrota || 'Frota')})
+            <button type="button" id="btnFrotaAssumir" class="button button-primary" style="min-height:52px;font-size:1rem;font-weight:800;" ${state.busy || !canAssumeChosen ? 'disabled' : ''}>
+              ${canAssumeChosen
+                ? `🟢 FICAR DISPONÍVEL (${esc(state.selectedFrota)})`
+                : '🔒 SELECIONE UMA FROTA DISPONÍVEL'}
             </button>
             ${chosenFrotaObj?.status === 'MANUTENCAO' ? `
               <button type="button" id="btnFrotaLiberarManutencao" class="button button-cyan" ${state.busy ? 'disabled' : ''}>
@@ -669,7 +711,7 @@ const Frota = (() => {
         <article class="card" style="border:1px solid ${st.color};">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
-              <span style="font-size:.75rem;font-weight:800;opacity:.75;">FROTA EM OPERAÇÃO</span>
+              <span style="font-size:.75rem;font-weight:800;opacity:.75;">FROTA EM OPERAÇÃO · TRAVADA PARA VOCÊ</span>
               <h2 style="font-size:1.3rem;margin:2px 0;">🚛 ${esc(currentFrota.frota)}</h2>
             </div>
             <div style="text-align:right;">
@@ -762,7 +804,7 @@ const Frota = (() => {
           <h3 class="card-title">🅿️ Passagem de Turno (${esc(currentFrota.frota)})</h3>
           <button type="button" id="btnClosePassarTurno" class="button">Cancelar</button>
         </div>
-        <p class="card-sub" style="margin-top:4px;">Informe onde a frota ficará estacionada, a condição e se há carga embarcada.</p>
+        <p class="card-sub" style="margin-top:4px;">Ao confirmar, a frota será destravada para o próximo motorista assumir.</p>
         <div class="field-grid" style="margin-top:10px;">
           <label class="field">
             <span>Local onde estacionou</span>
@@ -875,10 +917,16 @@ const Frota = (() => {
   function bindDriverEvents(currentFrota, myStats, myMeta) {
     document.querySelectorAll('[data-pick-frota]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (btn.disabled) return;
         const code = btn.getAttribute('data-pick-frota');
-        state.selectedFrota = code;
         const found = getCatalogFrotas('ALL').find((f) => f.frota === code);
-        if (found && found.local_atual) {
+        if (!found || isFrotaLockedForOther(found, state.session)) {
+          toast(`🔒 ${code} já está em uso por ${found?.motorista_atual || 'outro motorista'}.`);
+          render();
+          return;
+        }
+        state.selectedFrota = code;
+        if (found.local_atual) {
           state.selectedLocal = found.local_atual;
           state.customLocalText = '';
         }
@@ -896,6 +944,12 @@ const Frota = (() => {
 
     document.getElementById('btnFrotaAssumir')?.addEventListener('click', () => {
       const s = state.session;
+      const chosen = getCatalogFrotas('ALL').find((f) => f.frota === state.selectedFrota);
+      if (!chosen || isFrotaLockedForOther(chosen, s)) {
+        toast(`🔒 Frota bloqueada! Em condução por ${chosen?.motorista_atual || 'outro motorista'}.`);
+        render();
+        return;
+      }
       const local = resolveLocationValue('frotaDriverStartLocal', 'frotaDriverStartLocalCustom', state.selectedLocal || 'Tenda 10');
       state.selectedLocal = local;
       runAction({
@@ -1318,12 +1372,18 @@ const Frota = (() => {
           ${frotas.length ? frotas.map((f) => {
             const st = STATUS_META[f.status] || STATUS_META.AGUARDANDO_TURNO;
             const isWaiting = f.status === 'AGUARDANDO_TURNO';
+            const isMaint = f.status === 'MANUTENCAO';
             const mins = elapsedMinutes(f.etapa_inicio);
             const alertSlow = !isWaiting && ['CARREGANDO', 'DESCARREGANDO', 'EM_ROTA'].includes(f.status) && mins >= 25;
             const parkedAt = formatTimeHM(f.etapa_inicio);
             const timeRowHtml = isWaiting
               ? `<span>${parkedAt ? `Estacionada às <strong>${parkedAt}</strong>` : 'Aguardando início de turno'}</span>`
               : `<span>Tempo na etapa: <strong data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong></span>`;
+            const actionBtnHtml = isMaint
+              ? `<button type="button" data-liberar-frota="${esc(f.frota)}" class="button" style="padding:4px 8px;font-size:.72rem;">Liberar</button>`
+              : (!isWaiting
+                ? `<button type="button" data-forcar-passagem="${esc(f.frota)}" data-frota-local="${esc(f.local_atual)}" class="button button-danger" style="padding:4px 8px;font-size:.72rem;" title="Destravar frota caso o motorista tenha esquecido a passagem de turno">🔓 Encerrar Turno</button>`
+                : '');
             return `
               <div style="padding:12px;border-radius:12px;border:1px solid ${alertSlow ? '#EF4444' : 'var(--border)'};background:rgba(255,255,255,.02);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
@@ -1334,16 +1394,16 @@ const Frota = (() => {
                 </div>
                 <div style="font-size:.86rem;margin-top:6px;">
                   ${f.motorista_atual
-                    ? `👷 <strong>${esc(f.motorista_atual)}</strong> (${esc(f.turno_atual)})`
-                    : `⏳ <em>Sem motorista logado</em>${f.ultimo_motorista ? ` · Último: ${esc(f.ultimo_motorista)}` : ''}`}
+                    ? `🔒 <strong>${esc(f.motorista_atual)}</strong> (${esc(f.turno_atual)})`
+                    : `⏳ <em>Livre no pátio</em>${f.ultimo_motorista ? ` · Último: ${esc(f.ultimo_motorista)}` : ''}`}
                 </div>
                 <div style="font-size:.84rem;margin-top:4px;">
                   📍 Local: <strong>${esc(f.local_atual)}</strong>${f.ponto_referencia ? ` (${esc(f.ponto_referencia)})` : ''}
                   ${f.destino ? ` → 🎯 <strong>${esc(f.destino)}</strong>` : ''}
                 </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;font-size:.78rem;opacity:.8;margin-top:6px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:.78rem;opacity:.85;margin-top:6px;gap:6px;">
                   ${timeRowHtml}
-                  ${f.status === 'MANUTENCAO' ? `<button type="button" data-liberar-frota="${esc(f.frota)}" class="button" style="padding:4px 8px;font-size:.72rem;">Liberar</button>` : ''}
+                  ${actionBtnHtml}
                 </div>
                 ${f.observacao ? `<div style="margin-top:6px;font-size:.78rem;color:#F59E0B;">⚠️ ${esc(f.observacao)}</div>` : ''}
               </div>`;
@@ -1444,6 +1504,19 @@ const Frota = (() => {
           local_atual: 'Tenda 10',
           motorista: state.session?.Nome || 'GESTAO',
           turno: state.session?.Turno || 'Turno B'
+        });
+      });
+    });
+    document.querySelectorAll('[data-forcar-passagem]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const frota = btn.getAttribute('data-forcar-passagem');
+        const local = btn.getAttribute('data-frota-local') || 'Tenda 10';
+        runAction({
+          action: 'passar_turno_frota',
+          frota,
+          local_atual: local,
+          ponto_referencia: `Liberada pela gestão (${state.session?.Nome || 'Liderança'})`,
+          forcar_gestao: true
         });
       });
     });

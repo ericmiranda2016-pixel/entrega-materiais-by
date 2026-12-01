@@ -195,6 +195,10 @@ const DB = (() => {
 
   function translateSupabaseError(err) {
     const msg = String((err && (err.message || err.details || err.hint)) || '');
+    if (/FROTA_OCUPADA:/i.test(msg)) {
+      const clean = msg.replace(/^.*FROTA_OCUPADA:\s*/i, '').trim();
+      return apiError(`🔒 ${clean}`, 'FORBIDDEN');
+    }
     if (/invalid api key|jwt|apikey/i.test(msg)) {
       return apiError('Chave do Supabase inválida. Confira Project Settings > API Keys no painel.', 'CONFIG_REQUIRED');
     }
@@ -720,6 +724,26 @@ const DB = (() => {
     return Math.round((e - s) / 60000);
   }
 
+  function isSameDriverRecord(frotaRow, motoristaNome, matricula) {
+    if (!frotaRow) return false;
+    const rowMat = String(frotaRow.matricula_atual || '').trim();
+    const rowNome = String(frotaRow.motorista_atual || '').trim().toUpperCase();
+    const mat = String(matricula || '').trim();
+    const nome = String(motoristaNome || '').trim().toUpperCase();
+    if (mat && rowMat && mat === rowMat) return true;
+    if (nome && rowNome && nome === rowNome) return true;
+    return false;
+  }
+
+  function isFrotaOccupiedByOther(frotaRow, motoristaNome, matricula) {
+    if (!frotaRow) return false;
+    const status = String(frotaRow.status || 'AGUARDANDO_TURNO').trim().toUpperCase();
+    if (status === 'AGUARDANDO_TURNO' || status === 'MANUTENCAO') return false;
+    const hasHolder = Boolean(String(frotaRow.motorista_atual || '').trim() || String(frotaRow.matricula_atual || '').trim());
+    if (!hasHolder) return false;
+    return !isSameDriverRecord(frotaRow, motoristaNome, matricula);
+  }
+
   async function assertShiftOpenForOperator(session, targetShift, checkRemote = true) {
     const role = String(session.Perfil || '').toUpperCase();
     if (!['OPERADOR', 'MOTORISTA'].includes(role)) return;
@@ -804,16 +828,39 @@ const DB = (() => {
       }
 
       // ---------------------------------------------------------------------
-      // MÓDULO DE FROTAS E CICLOS DE VIAGENS (PASSAGEM DE TURNO + LEAD TIME)
+      // MÓDULO DE FROTAS E CICLOS DE VIAGENS (TRAVA DE TITULARIDADE + LEAD TIME)
       // ---------------------------------------------------------------------
       if (payload.action === 'assumir_frota') {
         const frota = String(payload.frota || '').trim().toUpperCase();
         if (!frota) throw apiError('Selecione uma frota válida.', 'INVALID_INPUT');
 
-        const existingRows = await restRequest(`frotas_patio?select=*&frota=eq.${encodeURIComponent(frota)}&limit=1`);
-        const current = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
+        const motorista = String(payload.motorista || session.Nome).trim().toUpperCase();
+        const matricula = String(payload.matricula || session.Matricula).trim();
+        const turno = normalizeShiftForSql(payload.turno || session.Turno);
+
+        // 1. Verifica se o próprio motorista já está conduzindo outra frota ativa
+        const allPatio = await restRequest('frotas_patio?select=*');
+        const otherActive = (Array.isArray(allPatio) ? allPatio : []).find(
+          (row) => row.frota !== frota && isSameDriverRecord(row, motorista, matricula) &&
+            !['AGUARDANDO_TURNO', 'MANUTENCAO'].includes(String(row.status || '').toUpperCase())
+        );
+        if (otherActive) {
+          throw apiError(
+            `Você já está conduzindo a frota ${otherActive.frota}. Faça a passagem de turno dela antes de assumir outra.`,
+            'FORBIDDEN'
+          );
+        }
+
+        // 2. Verifica estado atual da frota escolhida
+        const current = (Array.isArray(allPatio) ? allPatio : []).find((row) => row.frota === frota) || null;
         if (current && current.status === 'MANUTENCAO' && !payload.forcar) {
           throw apiError(`A frota ${frota} está sinalizada em MANUTENÇÃO.`, 'FORBIDDEN');
+        }
+        if (isFrotaOccupiedByOther(current, motorista, matricula)) {
+          throw apiError(
+            `🔒 Frota bloqueada! Em condução por ${current.motorista_atual} (${current.turno_atual || 'outro turno'}). Aguarde a passagem de turno.`,
+            'FORBIDDEN'
+          );
         }
 
         const nowIso = new Date().toISOString();
@@ -822,45 +869,96 @@ const DB = (() => {
           ? String(payload.ponto_referencia).trim()
           : String(current?.ponto_referencia || '').trim();
 
-        await restRequest('frotas_patio?on_conflict=frota', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: {
-            frota,
-            local_atual: localAtual,
-            ponto_referencia: pontoRef,
-            status: 'DISPONIVEL',
-            motorista_atual: String(payload.motorista || session.Nome).trim().toUpperCase(),
-            matricula_atual: String(payload.matricula || session.Matricula).trim(),
-            turno_atual: normalizeShiftForSql(payload.turno || session.Turno),
-            destino: '',
-            viagem_atual_id: '',
-            etapa_inicio: nowIso,
-            observacao: '',
-            atualizado_em: nowIso
+        const updateBody = {
+          local_atual: localAtual,
+          ponto_referencia: pontoRef,
+          status: 'DISPONIVEL',
+          motorista_atual: motorista,
+          matricula_atual: matricula,
+          turno_atual: turno,
+          destino: '',
+          viagem_atual_id: '',
+          etapa_inicio: nowIso,
+          observacao: '',
+          atualizado_em: nowIso
+        };
+
+        if (current) {
+          // Atualização atômica: só conclui se continuar livre ou pertencer ao mesmo motorista
+          const atomicFilter = [
+            'status.eq.AGUARDANDO_TURNO',
+            'motorista_atual.eq.',
+            'motorista_atual.is.null',
+            ...(matricula ? [`matricula_atual.eq.${encodeURIComponent(matricula)}`] : []),
+            ...(payload.forcar ? ['status.eq.MANUTENCAO'] : [])
+          ].join(',');
+
+          const updatedRows = await restRequest(
+            `frotas_patio?frota=eq.${encodeURIComponent(frota)}&or=(${atomicFilter})`,
+            {
+              method: 'PATCH',
+              headers: { Prefer: 'return=representation' },
+              body: updateBody
+            }
+          );
+
+          if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+            const latestRows = await restRequest(`frotas_patio?select=*&frota=eq.${encodeURIComponent(frota)}&limit=1`);
+            const holder = Array.isArray(latestRows) && latestRows[0]?.motorista_atual
+              ? latestRows[0].motorista_atual
+              : 'outro motorista';
+            throw apiError(
+              `🔒 Frota bloqueada! Acabou de ser assumida por ${holder}.`,
+              'FORBIDDEN'
+            );
           }
-        });
+        } else {
+          await restRequest('frotas_patio?on_conflict=frota', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: { frota, ...updateBody }
+          });
+        }
+
         return { ok: true, mensagem: `🟢 ${frota} assumida em ${localAtual}!` };
       }
 
       if (payload.action === 'passar_turno_frota') {
         const frota = String(payload.frota || '').trim().toUpperCase();
         if (!frota) throw apiError('Frota não informada.', 'INVALID_INPUT');
+
+        const canForceRelease = (isAdmin || isLeader || isSupport) && Boolean(payload.forcar_gestao);
+        const existingRows = await restRequest(`frotas_patio?select=*&frota=eq.${encodeURIComponent(frota)}&limit=1`);
+        const current = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
+
+        if (current && !canForceRelease && isFrotaOccupiedByOther(current, session.Nome, session.Matricula)) {
+          throw apiError(
+            `Apenas ${current.motorista_atual} ou a liderança pode encerrar o turno desta frota.`,
+            'FORBIDDEN'
+          );
+        }
+
         const nowIso = new Date().toISOString();
+        const ultimoMotorista = canForceRelease
+          ? String(current?.motorista_atual || payload.motorista || session.Nome).trim().toUpperCase()
+          : String(payload.motorista || session.Nome).trim().toUpperCase();
+        const ultimoTurno = canForceRelease
+          ? normalizeShiftForSql(current?.turno_atual || payload.turno || session.Turno)
+          : normalizeShiftForSql(payload.turno || session.Turno);
 
         await restRequest('frotas_patio?on_conflict=frota', {
           method: 'POST',
           headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
           body: {
             frota,
-            local_atual: String(payload.local_atual || 'Tenda 10').trim(),
+            local_atual: String(payload.local_atual || current?.local_atual || 'Tenda 10').trim(),
             ponto_referencia: String(payload.ponto_referencia || '').trim(),
             status: 'AGUARDANDO_TURNO',
             motorista_atual: '',
             matricula_atual: '',
             turno_atual: '',
-            ultimo_motorista: String(payload.motorista || session.Nome).trim().toUpperCase(),
-            ultimo_turno: normalizeShiftForSql(payload.turno || session.Turno),
+            ultimo_motorista: ultimoMotorista,
+            ultimo_turno: ultimoTurno,
             destino: '',
             viagem_atual_id: '',
             etapa_inicio: nowIso,
@@ -868,7 +966,12 @@ const DB = (() => {
             atualizado_em: nowIso
           }
         });
-        return { ok: true, mensagem: `🅿️ Passagem de turno registrada! ${frota} estacionada.` };
+        return {
+          ok: true,
+          mensagem: canForceRelease
+            ? `🔓 ${frota} liberada pela gestão para o próximo motorista.`
+            : `🅿️ Passagem de turno registrada! ${frota} estacionada.`
+        };
       }
 
       if (payload.action === 'manutencao_frota') {
@@ -883,10 +986,10 @@ const DB = (() => {
             frota,
             local_atual: String(payload.local_atual || 'Oficina / Pátio').trim(),
             ponto_referencia: String(payload.ponto_referencia || '').trim(),
-            status: emManutencao ? 'MANUTENCAO' : 'DISPONIVEL',
-            motorista_atual: emManutencao ? '' : String(payload.motorista || session.Nome).trim().toUpperCase(),
-            matricula_atual: emManutencao ? '' : String(payload.matricula || session.Matricula).trim(),
-            turno_atual: emManutencao ? '' : normalizeShiftForSql(payload.turno || session.Turno),
+            status: emManutencao ? 'MANUTENCAO' : 'AGUARDANDO_TURNO',
+            motorista_atual: '',
+            matricula_atual: '',
+            turno_atual: '',
             ultimo_motorista: String(payload.motorista || session.Nome).trim().toUpperCase(),
             ultimo_turno: normalizeShiftForSql(payload.turno || session.Turno),
             etapa_inicio: nowIso,
@@ -898,7 +1001,7 @@ const DB = (() => {
           ok: true,
           mensagem: emManutencao
             ? `🔧 ${frota} sinalizada em MANUTENÇÃO.`
-            : `🟢 ${frota} liberada para operação.`
+            : `🟢 ${frota} liberada da manutenção para o pátio.`
         };
       }
 
@@ -911,6 +1014,15 @@ const DB = (() => {
         const turno = normalizeShiftForSql(payload.turno || session.Turno);
         const motorista = String(payload.motorista || session.Nome).trim().toUpperCase();
         const matricula = String(payload.matricula || session.Matricula).trim();
+
+        const existingRows = await restRequest(`frotas_patio?select=*&frota=eq.${encodeURIComponent(frota)}&limit=1`);
+        const current = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
+        if (isFrotaOccupiedByOther(current, motorista, matricula)) {
+          throw apiError(
+            `🔒 Frota bloqueada! Em condução por ${current.motorista_atual}.`,
+            'FORBIDDEN'
+          );
+        }
 
         await restRequest('ciclos_viagens?on_conflict=id_viagem', {
           method: 'POST',
@@ -1528,7 +1640,7 @@ const DB = (() => {
         await executeSupabaseWrite(payload, session);
         sent++;
       } catch (error) {
-        if (['INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA', 'SHIFT_CLOSED'].includes(error.code)) {
+        if (['INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA', 'SHIFT_CLOSED', 'FORBIDDEN'].includes(error.code)) {
           continue;
         }
         if (isAuthorizationError(error)) {
