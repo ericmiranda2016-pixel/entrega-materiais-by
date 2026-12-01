@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#060A13">
-  <title>BYD · Controle Logístico — Entrega de Materiais</title>
+  <title>BYD · Controle Logístico — Entrega de Materiais & Frotas</title>
   <link rel="manifest" href="./manifest.json">
   <script>
     (function () {
@@ -158,6 +158,19 @@
       gap: 12px;
     }
 
+    .field-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 10px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field > span,
     .field-label {
       display: block;
       font-size: 12px;
@@ -168,6 +181,8 @@
       letter-spacing: 0.03em;
     }
 
+    .field > input,
+    .field > select,
     .control {
       width: 100%;
       min-height: 44px;
@@ -182,6 +197,8 @@
       transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
 
+    .field > input:focus,
+    .field > select:focus,
     .control:focus {
       border-color: var(--byd-cyan);
       box-shadow: 0 0 0 3px var(--byd-cyan-soft);
@@ -390,7 +407,8 @@
       color: var(--danger-text);
     }
 
-    .muted-small {
+    .muted-small,
+    .card-sub {
       margin: 0;
       font-size: 12px;
       color: var(--muted);
@@ -831,21 +849,25 @@
       margin-top: 10px;
     }
 
-    .audit-table {
+    .audit-table,
+    .data-table {
       width: 100%;
       border-collapse: collapse;
       font-size: 12.5px;
     }
 
     .audit-table th,
-    .audit-table td {
+    .audit-table td,
+    .data-table th,
+    .data-table td {
       padding: 9px 8px;
       border-bottom: 1px solid var(--border);
       text-align: left;
       white-space: nowrap;
     }
 
-    .audit-table th {
+    .audit-table th,
+    .data-table th {
       color: var(--muted);
       font-weight: 800;
       background: var(--surface-2);
@@ -986,12 +1008,12 @@
         <button id="loginThemeToggle" class="button button-ghost theme-toggle-btn" type="button" aria-label="Alternar tema">☀️ Claro</button>
       </div>
       <h1 class="login-title">Acesso ao Cockpit</h1>
-      <p class="login-subtitle">Entre com sua matrícula e PIN de 4 dígitos para sincronizar em tempo real.</p>
+      <p class="login-subtitle">Operadores/Gestão: Matrícula + PIN. Motoristas: informe apenas o PIN de 4 dígitos.</p>
 
       <form id="loginForm" class="stack" autocomplete="off">
         <label>
-          <span class="field-label">Matrícula</span>
-          <input id="loginMatricula" class="control" type="text" inputmode="numeric" placeholder="Ex: 1002" maxlength="30" required>
+          <span class="field-label">Matrícula <small style="font-weight:500;text-transform:none;">(opcional p/ Motorista)</small></span>
+          <input id="loginMatricula" class="control" type="text" inputmode="numeric" placeholder="Ex: 1002 (vazio p/ Motorista)" maxlength="30">
         </label>
 
         <label>
@@ -1048,6 +1070,9 @@
     </header>
 
     <main class="main-content">
+      <!-- PORTAL EXCLUSIVO DO MOTORISTA (PERFIL MOTORISTA) -->
+      <section id="motoristaView" class="screen driver-only" hidden></section>
+
       <!-- ABA 1: OPERAÇÃO -->
       <section id="operationView" class="screen active">
         <div id="shiftControlBar"></div>
@@ -1212,7 +1237,12 @@
         </article>
       </section>
 
-      <!-- ABA 3: CONFIGURAÇÕES E CADASTROS -->
+      <!-- ABA 3: GESTÃO DE FROTAS E CICLOS DE VIAGEM -->
+      <section id="frotasView" class="screen cockpit-only" hidden>
+        <div id="frotasManageContainer" class="stack"></div>
+      </section>
+
+      <!-- ABA 4: CONFIGURAÇÕES E CADASTROS -->
       <section id="settingsView" class="screen admin-only" hidden>
         <article class="card admin-general-only" hidden>
           <h2 class="card-title">Governança &amp; Espelho Planilha</h2>
@@ -1336,6 +1366,7 @@
                 <span class="field-label">Perfil</span>
                 <select id="newUserRole" class="control">
                   <option value="OPERADOR">OPERADOR</option>
+                  <option value="MOTORISTA">MOTORISTA</option>
                   <option value="SUPORTE_TURNO">SUPORTE_TURNO</option>
                   <option value="LIDER_TURNO">LIDER_TURNO</option>
                   <option value="ADMIN_GERAL">ADMIN_GERAL</option>
@@ -1371,10 +1402,11 @@
     </main>
 
     <!-- NAVEGAÇÃO INFERIOR -->
-    <nav class="bottom-nav">
+    <nav id="bottomNav" class="bottom-nav">
       <div id="navInner" class="nav-inner">
         <button class="nav-button active" type="button" data-view="operation">📦 Operação</button>
         <button class="nav-button cockpit-only" type="button" data-view="cockpit" hidden>📊 Cockpit</button>
+        <button class="nav-button cockpit-only" type="button" data-view="frotas" hidden>🚛 Frotas</button>
         <button class="nav-button admin-only" type="button" data-view="settings" hidden>⚙️ Cadastros</button>
       </div>
     </nav>
@@ -1478,6 +1510,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="./db.js"></script>
   <script src="./cockpit.js"></script>
+  <script src="./frota.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

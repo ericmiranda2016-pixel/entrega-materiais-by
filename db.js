@@ -24,8 +24,11 @@ const DB = (() => {
   const LEGACY_LOTS_KEY = 'byd_active_lots_v1';
   const LOT_PROGRESS_KEY = 'Progresso_Lotes';
   const SHIFT_CONTROL_CACHE_KEY = 'Controle_Turnos';
+  const FROTAS_PATIO_CACHE_KEY = 'Frotas_Patio';
+  const CICLOS_VIAGENS_CACHE_KEY = 'Ciclos_Viagens';
+  const CONFIG_FROTA_CACHE_KEY = 'Config_Frota';
 
-  const ALLOWED_ROLES = ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR'];
+  const ALLOWED_ROLES = ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA'];
 
   const FALLBACK_SHIFT_CONTROLS = [
     { Turno: 'Turno A', Status: 'ABERTO', Atualizado_Por: 'Sistema', Atualizado_Em: '' },
@@ -276,6 +279,53 @@ const DB = (() => {
     };
   }
 
+  function mapFrotaPatioRow(row) {
+    return {
+      frota: String(row.frota || '').trim().toUpperCase(),
+      local_atual: String(row.local_atual || 'Tenda 10').trim(),
+      ponto_referencia: String(row.ponto_referencia || '').trim(),
+      status: String(row.status || 'AGUARDANDO_TURNO').trim().toUpperCase(),
+      motorista_atual: String(row.motorista_atual || '').trim().toUpperCase(),
+      matricula_atual: String(row.matricula_atual || '').trim(),
+      turno_atual: String(row.turno_atual || '').trim(),
+      ultimo_motorista: String(row.ultimo_motorista || '').trim().toUpperCase(),
+      ultimo_turno: String(row.ultimo_turno || '').trim(),
+      destino: String(row.destino || '').trim(),
+      viagem_atual_id: String(row.viagem_atual_id || '').trim(),
+      etapa_inicio: String(row.etapa_inicio || ''),
+      observacao: String(row.observacao || '').trim(),
+      atualizado_em: String(row.atualizado_em || '')
+    };
+  }
+
+  function mapCicloViagemRow(row) {
+    return {
+      id_viagem: String(row.id_viagem || '').trim(),
+      data_ref: String(row.data_ref || '').trim(),
+      turno: String(row.turno || '').trim(),
+      matricula: String(row.matricula || '').trim(),
+      motorista: String(row.motorista || '').trim().toUpperCase(),
+      frota: String(row.frota || '').trim().toUpperCase(),
+      origem: String(row.origem || '').trim(),
+      destino: String(row.destino || '').trim(),
+      retorno_para: String(row.retorno_para || '').trim(),
+      inicio_carregamento: String(row.inicio_carregamento || ''),
+      saida_rota: String(row.saida_rota || ''),
+      chegada_descarga: String(row.chegada_descarga || ''),
+      fim_entrega: String(row.fim_entrega || ''),
+      fim_retorno: String(row.fim_retorno || ''),
+      min_carregamento: Number(row.min_carregamento) || 0,
+      min_transito: Number(row.min_transito) || 0,
+      min_descarga: Number(row.min_descarga) || 0,
+      min_retorno: Number(row.min_retorno) || 0,
+      min_total: Number(row.min_total) || 0,
+      houve_ocorrencia: String(row.houve_ocorrencia || 'Não'),
+      ocorrencia: String(row.ocorrencia || ''),
+      status: String(row.status || 'EM_CURSO').trim().toUpperCase(),
+      atualizado_em: String(row.atualizado_em || '')
+    };
+  }
+
   function mapShiftControlRow(row) {
     const rawTurn = String(row.turno || row.Turno || '').trim();
     const key = rawTurn.replace(/^Turno\s+/i, '').trim().toUpperCase();
@@ -422,14 +472,18 @@ const DB = (() => {
   }
 
   function authenticateLocal(matricula, pin, turno) {
-    const local = getCachedUsers().find((u) => u.Matricula === matricula && u.PIN === pin && u.Ativo === 'SIM');
+    const local = getCachedUsers().find((u) => {
+      if (u.Ativo !== 'SIM' || u.PIN !== pin) return false;
+      if (matricula) return u.Matricula === matricula;
+      return u.Perfil === 'MOTORISTA';
+    });
     if (!local) throw apiError('Matrícula, PIN ou status inválido.', 'INVALID_CREDENTIALS');
     if (!ALLOWED_ROLES.includes(local.Perfil)) {
       throw apiError('Perfil sem permissão de acesso.', 'FORBIDDEN');
     }
     const selectedTurn = local.Perfil === 'ADMIN_GERAL' ? turno : local.Turno_Vinculado;
     return {
-      token: `offline-${matricula}-${Date.now()}`,
+      token: `offline-${local.Matricula}-${Date.now()}`,
       localFallback: true,
       expiresIn: 8 * 3600,
       Matricula: local.Matricula,
@@ -441,20 +495,48 @@ const DB = (() => {
     };
   }
 
-  async function fetchUserRowRemote(matricula) {
+  async function fetchUserRowRemote(matricula, pin = '') {
     const sb = getSupabase();
     if (sb) {
       try {
-        const { data, error } = await withTimeout(
-          sb.from('usuarios').select('*').eq('matricula', matricula).maybeSingle(),
-          6000
-        );
-        if (error) throw error;
-        return data;
-      } catch (_) {}
+        if (matricula) {
+          const { data, error } = await withTimeout(
+            sb.from('usuarios').select('*').eq('matricula', matricula).maybeSingle(),
+            6000
+          );
+          if (error) throw error;
+          return data;
+        }
+        if (pin) {
+          const { data, error } = await withTimeout(
+            sb.from('usuarios').select('*').eq('pin', pin).eq('perfil', 'MOTORISTA').eq('ativo', 'SIM').limit(2),
+            6000
+          );
+          if (error) throw error;
+          if (Array.isArray(data) && data.length > 1) {
+            throw apiError('PIN compartilhado por mais de um motorista. Informe também sua matrícula.', 'INVALID_INPUT');
+          }
+          return Array.isArray(data) && data.length ? data[0] : null;
+        }
+      } catch (err) {
+        if (isAuthorizationError(err)) throw err;
+      }
     }
-    const rows = await restRequest(`usuarios?select=*&matricula=eq.${encodeURIComponent(matricula)}&limit=1`);
-    return Array.isArray(rows) && rows.length ? rows[0] : null;
+
+    if (matricula) {
+      const rows = await restRequest(`usuarios?select=*&matricula=eq.${encodeURIComponent(matricula)}&limit=1`);
+      return Array.isArray(rows) && rows.length ? rows[0] : null;
+    }
+    if (pin) {
+      const rows = await restRequest(
+        `usuarios?select=*&pin=eq.${encodeURIComponent(pin)}&perfil=eq.MOTORISTA&ativo=eq.SIM&limit=2`
+      );
+      if (Array.isArray(rows) && rows.length > 1) {
+        throw apiError('PIN compartilhado por mais de um motorista. Informe também sua matrícula.', 'INVALID_INPUT');
+      }
+      return Array.isArray(rows) && rows.length ? rows[0] : null;
+    }
+    return null;
   }
 
   async function authenticate(credentials) {
@@ -467,7 +549,7 @@ const DB = (() => {
     }
 
     try {
-      const data = await fetchUserRowRemote(matricula);
+      const data = await fetchUserRowRemote(matricula, pin);
       if (!data) throw apiError('Matrícula, PIN ou status inválido.', 'INVALID_CREDENTIALS');
 
       const user = mapUserRow(data);
@@ -479,11 +561,11 @@ const DB = (() => {
       }
       const selectedTurn = user.Perfil === 'ADMIN_GERAL' ? turno : user.Turno_Vinculado;
       if (getApiUrl()) {
-        refreshGasTokenSilently(matricula, pin, selectedTurn);
+        refreshGasTokenSilently(user.Matricula, pin, selectedTurn);
       }
 
       return {
-        token: `sb-${matricula}-${Date.now()}`,
+        token: `sb-${user.Matricula}-${Date.now()}`,
         expiresIn: 12 * 3600,
         Matricula: user.Matricula,
         Nome: user.Nome,
@@ -581,8 +663,16 @@ const DB = (() => {
     return 'Turno B';
   }
 
+  function diffMinutes(startIso, endIso) {
+    const s = new Date(startIso || '').getTime();
+    const e = new Date(endIso || '').getTime();
+    if (Number.isNaN(s) || Number.isNaN(e) || e <= s) return 0;
+    return Math.round((e - s) / 60000);
+  }
+
   async function assertShiftOpenForOperator(session, targetShift, checkRemote = true) {
-    if (String(session.Perfil || '').toUpperCase() !== 'OPERADOR') return;
+    const role = String(session.Perfil || '').toUpperCase();
+    if (!['OPERADOR', 'MOTORISTA'].includes(role)) return;
     const shiftToCheck = normalizeShiftForSql(targetShift || session.Turno || session.Turno_Vinculado);
     let controls = getCachedShiftControls();
     if (checkRemote && navigator.onLine && hasValidSupabaseConfig()) {
@@ -594,7 +684,7 @@ const DB = (() => {
     }
     if (isShiftClosedForOperator(shiftToCheck, controls)) {
       throw apiError(
-        `${shiftToCheck} encerrado pela liderança. Lançamentos bloqueados para operadores.`,
+        `${shiftToCheck} encerrado pela liderança. Lançamentos bloqueados.`,
         'SHIFT_CLOSED'
       );
     }
@@ -657,12 +747,378 @@ const DB = (() => {
         return {
           ok: true,
           mensagem: nextStatus === 'ENCERRADO'
-            ? `🔒 ${targetTurn} encerrado! Operadores bloqueados.`
-            : `🔓 ${targetTurn} aberto! Operadores liberados.`,
+            ? `🔒 ${targetTurn} encerrado! Operadores e motoristas bloqueados.`
+            : `🔓 ${targetTurn} aberto! Operadores e motoristas liberados.`,
           shiftControls: mergedControls
         };
       }
 
+      // ---------------------------------------------------------------------
+      // MÓDULO DE FROTAS E CICLOS DE VIAGENS (PASSAGEM DE TURNO + LEAD TIME)
+      // ---------------------------------------------------------------------
+      if (payload.action === 'assumir_frota') {
+        const frota = String(payload.frota || '').trim().toUpperCase();
+        if (!frota) throw apiError('Selecione uma frota válida.', 'INVALID_INPUT');
+
+        const existingRows = await restRequest(`frotas_patio?select=*&frota=eq.${encodeURIComponent(frota)}&limit=1`);
+        const current = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
+        if (current && current.status === 'MANUTENCAO' && !payload.forcar) {
+          throw apiError(`A frota ${frota} está sinalizada em MANUTENÇÃO.`, 'FORBIDDEN');
+        }
+
+        const nowIso = new Date().toISOString();
+        const localAtual = String(payload.local_atual || current?.local_atual || 'Tenda 10').trim();
+        const pontoRef = payload.ponto_referencia !== undefined
+          ? String(payload.ponto_referencia).trim()
+          : String(current?.ponto_referencia || '').trim();
+
+        await restRequest('frotas_patio?on_conflict=frota', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: {
+            frota,
+            local_atual: localAtual,
+            ponto_referencia: pontoRef,
+            status: 'DISPONIVEL',
+            motorista_atual: String(payload.motorista || session.Nome).trim().toUpperCase(),
+            matricula_atual: String(payload.matricula || session.Matricula).trim(),
+            turno_atual: normalizeShiftForSql(payload.turno || session.Turno),
+            destino: '',
+            viagem_atual_id: '',
+            etapa_inicio: nowIso,
+            observacao: '',
+            atualizado_em: nowIso
+          }
+        });
+        return { ok: true, mensagem: `🟢 ${frota} assumida em ${localAtual}!` };
+      }
+
+      if (payload.action === 'passar_turno_frota') {
+        const frota = String(payload.frota || '').trim().toUpperCase();
+        if (!frota) throw apiError('Frota não informada.', 'INVALID_INPUT');
+        const nowIso = new Date().toISOString();
+
+        await restRequest('frotas_patio?on_conflict=frota', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: {
+            frota,
+            local_atual: String(payload.local_atual || 'Tenda 10').trim(),
+            ponto_referencia: String(payload.ponto_referencia || '').trim(),
+            status: 'AGUARDANDO_TURNO',
+            motorista_atual: '',
+            matricula_atual: '',
+            turno_atual: '',
+            ultimo_motorista: String(payload.motorista || session.Nome).trim().toUpperCase(),
+            ultimo_turno: normalizeShiftForSql(payload.turno || session.Turno),
+            destino: '',
+            viagem_atual_id: '',
+            etapa_inicio: nowIso,
+            observacao: String(payload.observacao || '').trim(),
+            atualizado_em: nowIso
+          }
+        });
+        return { ok: true, mensagem: `🅿️ Passagem de turno registrada! ${frota} estacionada.` };
+      }
+
+      if (payload.action === 'manutencao_frota') {
+        const frota = String(payload.frota || '').trim().toUpperCase();
+        const emManutencao = payload.ativo !== false;
+        const nowIso = new Date().toISOString();
+
+        await restRequest('frotas_patio?on_conflict=frota', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: {
+            frota,
+            local_atual: String(payload.local_atual || 'Oficina / Pátio').trim(),
+            ponto_referencia: String(payload.ponto_referencia || '').trim(),
+            status: emManutencao ? 'MANUTENCAO' : 'DISPONIVEL',
+            motorista_atual: emManutencao ? '' : String(payload.motorista || session.Nome).trim().toUpperCase(),
+            matricula_atual: emManutencao ? '' : String(payload.matricula || session.Matricula).trim(),
+            turno_atual: emManutencao ? '' : normalizeShiftForSql(payload.turno || session.Turno),
+            ultimo_motorista: String(payload.motorista || session.Nome).trim().toUpperCase(),
+            ultimo_turno: normalizeShiftForSql(payload.turno || session.Turno),
+            etapa_inicio: nowIso,
+            observacao: emManutencao ? String(payload.observacao || 'Problemas técnicos com a frota.').trim() : '',
+            atualizado_em: nowIso
+          }
+        });
+        return {
+          ok: true,
+          mensagem: emManutencao
+            ? `🔧 ${frota} sinalizada em MANUTENÇÃO.`
+            : `🟢 ${frota} liberada para operação.`
+        };
+      }
+
+      if (payload.action === 'iniciar_carregamento_frota') {
+        await assertShiftOpenForOperator(session, payload.turno || session.Turno, true);
+        const nowIso = payload.inicio_carregamento || new Date().toISOString();
+        const frota = String(payload.frota || '').trim().toUpperCase();
+        const origem = String(payload.origem || 'Tenda 10').trim();
+        const idViagem = String(payload.id_viagem || `VG-${Date.now()}`).trim();
+        const turno = normalizeShiftForSql(payload.turno || session.Turno);
+        const motorista = String(payload.motorista || session.Nome).trim().toUpperCase();
+        const matricula = String(payload.matricula || session.Matricula).trim();
+
+        await restRequest('ciclos_viagens?on_conflict=id_viagem', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: {
+            id_viagem: idViagem,
+            data_ref: String(payload.data_ref || nowIso.slice(0, 10)),
+            turno,
+            matricula,
+            motorista,
+            frota,
+            origem,
+            destino: '',
+            inicio_carregamento: nowIso,
+            status: 'EM_CURSO',
+            atualizado_em: nowIso
+          }
+        });
+
+        await restRequest('frotas_patio?on_conflict=frota', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: {
+            frota,
+            local_atual: origem,
+            ponto_referencia: '',
+            status: 'CARREGANDO',
+            motorista_atual: motorista,
+            matricula_atual: matricula,
+            turno_atual: turno,
+            destino: '',
+            viagem_atual_id: idViagem,
+            etapa_inicio: nowIso,
+            atualizado_em: nowIso
+          }
+        });
+
+        return { ok: true, id_viagem: idViagem };
+      }
+
+      if (payload.action === 'avancar_etapa_frota') {
+        const etapa = String(payload.etapa || '').toUpperCase();
+        const nowIso = payload.timestamp || new Date().toISOString();
+        const frota = String(payload.frota || '').trim().toUpperCase();
+        const idViagem = String(payload.id_viagem || '').trim();
+        const motorista = String(payload.motorista || session.Nome).trim().toUpperCase();
+        const matricula = String(payload.matricula || session.Matricula).trim();
+        const turno = normalizeShiftForSql(payload.turno || session.Turno);
+
+        let ciclo = null;
+        if (idViagem) {
+          const rows = await restRequest(`ciclos_viagens?select=*&id_viagem=eq.${encodeURIComponent(idViagem)}&limit=1`);
+          ciclo = Array.isArray(rows) && rows.length ? rows[0] : null;
+        }
+
+        if (etapa === 'SAIDA_ROTA') {
+          const destino = String(payload.destino || '').trim();
+          const minCarreg = ciclo ? diffMinutes(ciclo.inicio_carregamento, nowIso) : 0;
+          if (idViagem) {
+            await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: {
+                destino,
+                saida_rota: nowIso,
+                min_carregamento: minCarreg,
+                atualizado_em: nowIso
+              }
+            });
+          }
+          await restRequest('frotas_patio?on_conflict=frota', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: {
+              frota,
+              local_atual: ciclo?.origem || payload.origem || '',
+              status: 'EM_ROTA',
+              motorista_atual: motorista,
+              matricula_atual: matricula,
+              turno_atual: turno,
+              destino,
+              viagem_atual_id: idViagem,
+              etapa_inicio: nowIso,
+              atualizado_em: nowIso
+            }
+          });
+          return { ok: true };
+        }
+
+        if (etapa === 'CHEGADA_DESCARGA') {
+          const destino = String(payload.destino || ciclo?.destino || '').trim();
+          const minTransito = ciclo && ciclo.saida_rota ? diffMinutes(ciclo.saida_rota, nowIso) : 0;
+          if (idViagem) {
+            await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: {
+                destino,
+                chegada_descarga: nowIso,
+                min_transito: minTransito,
+                atualizado_em: nowIso
+              }
+            });
+          }
+          await restRequest('frotas_patio?on_conflict=frota', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: {
+              frota,
+              local_atual: destino,
+              status: 'DESCARREGANDO',
+              motorista_atual: motorista,
+              matricula_atual: matricula,
+              turno_atual: turno,
+              destino,
+              viagem_atual_id: idViagem,
+              etapa_inicio: nowIso,
+              atualizado_em: nowIso
+            }
+          });
+          return { ok: true };
+        }
+
+        if (etapa === 'FINALIZAR_ENTREGA') {
+          const destino = String(payload.destino || ciclo?.destino || payload.local_atual || '').trim();
+          const retornoPara = String(payload.retorno_para || '').trim();
+          const minDescarga = ciclo && ciclo.chegada_descarga ? diffMinutes(ciclo.chegada_descarga, nowIso) : 0;
+          const minTotal = ciclo && ciclo.inicio_carregamento ? diffMinutes(ciclo.inicio_carregamento, nowIso) : 0;
+
+          if (idViagem) {
+            await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: {
+                fim_entrega: nowIso,
+                retorno_para: retornoPara,
+                min_descarga: minDescarga,
+                min_total: minTotal,
+                status: 'CONCLUIDA',
+                atualizado_em: nowIso
+              }
+            });
+          }
+
+          await restRequest('frotas_patio?on_conflict=frota', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: {
+              frota,
+              local_atual: destino,
+              status: retornoPara ? 'RETORNANDO' : 'DISPONIVEL',
+              motorista_atual: motorista,
+              matricula_atual: matricula,
+              turno_atual: turno,
+              destino: retornoPara,
+              viagem_atual_id: retornoPara ? idViagem : '',
+              etapa_inicio: nowIso,
+              atualizado_em: nowIso
+            }
+          });
+
+          mirrorToSheets({
+            action: 'registrar_ciclo_frota',
+            id_viagem: idViagem,
+            motorista,
+            frota,
+            turno,
+            origem: ciclo?.origem || '',
+            destino,
+            min_total: minTotal,
+            ocorrencia: ciclo?.ocorrencia || 'Não'
+          });
+
+          return { ok: true };
+        }
+
+        if (etapa === 'CONCLUIR_RETORNO') {
+          const baseChegada = String(payload.local_atual || ciclo?.retorno_para || 'Tenda 10').trim();
+          const minRetorno = ciclo && ciclo.fim_entrega ? diffMinutes(ciclo.fim_entrega, nowIso) : 0;
+          if (idViagem) {
+            await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: {
+                fim_retorno: nowIso,
+                min_retorno: minRetorno,
+                atualizado_em: nowIso
+              }
+            });
+          }
+          await restRequest('frotas_patio?on_conflict=frota', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: {
+              frota,
+              local_atual: baseChegada,
+              status: 'DISPONIVEL',
+              motorista_atual: motorista,
+              matricula_atual: matricula,
+              turno_atual: turno,
+              destino: '',
+              viagem_atual_id: '',
+              etapa_inicio: nowIso,
+              atualizado_em: nowIso
+            }
+          });
+          return { ok: true };
+        }
+      }
+
+      if (payload.action === 'reportar_ocorrencia_frota') {
+        const nowIso = new Date().toISOString();
+        const frota = String(payload.frota || '').trim().toUpperCase();
+        const idViagem = String(payload.id_viagem || '').trim();
+        const ocorrencia = String(payload.ocorrencia || '').trim();
+
+        if (idViagem) {
+          await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: {
+              houve_ocorrencia: 'Sim',
+              ocorrencia,
+              atualizado_em: nowIso
+            }
+          });
+        }
+        if (frota) {
+          await restRequest(`frotas_patio?frota=eq.${encodeURIComponent(frota)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: {
+              observacao: ocorrencia,
+              atualizado_em: nowIso
+            }
+          });
+        }
+        return { ok: true, mensagem: '⚠️ Ocorrência registrada no painel da gestão!' };
+      }
+
+      if (payload.action === 'salvar_config_frota') {
+        assertPermission(session, () => isAdmin || isLeader, 'Apenas Liderança ou Admin podem editar a meta de viagens.');
+        const meta = Math.max(1, Number(payload.meta_viagens_turno) || 6);
+        await restRequest('config_frota?on_conflict=chave', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: {
+            chave: 'meta_viagens_turno',
+            valor: String(meta),
+            atualizado_em: new Date().toISOString()
+          }
+        });
+        return { ok: true, meta_viagens_turno: meta, mensagem: `Meta atualizada para ${meta} viagens/turno.` };
+      }
+
+      // ---------------------------------------------------------------------
+      // MÓDULO ORIGINAL: ENTREGA DE MATERIAIS (LOTES E PALETES)
+      // ---------------------------------------------------------------------
       if (['criar_viagem', 'criar_apontamento'].includes(payload.action)) {
         const sourceItems = Array.isArray(payload.itens) ? payload.itens : [payload];
         const firstTurn = sourceItems[0]?.Turno || session.Turno;
@@ -795,8 +1251,8 @@ const DB = (() => {
         }
 
         if (isLeader) {
-          if (!['OPERADOR', 'SUPORTE_TURNO'].includes(targetPerfil) || turnKey(targetTurno) !== turnKey(session.Turno_Vinculado)) {
-            throw apiError('Líder de turno só pode cadastrar ou editar OPERADOR ou SUPORTE_TURNO do seu próprio turno.', 'FORBIDDEN');
+          if (!['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(targetPerfil) || turnKey(targetTurno) !== turnKey(session.Turno_Vinculado)) {
+            throw apiError('Líder de turno só pode cadastrar ou editar OPERADOR, SUPORTE_TURNO ou MOTORISTA do seu próprio turno.', 'FORBIDDEN');
           }
         }
 
@@ -927,10 +1383,10 @@ const DB = (() => {
       queueItem._queuedBy = String(session.Matricula);
     }
     const queue = getQueue();
-    const id = queueItem.ID_Apontamento || queueItem.ID_Lote || queueItem.ID_Viagem || queueItem.ID_Recurso;
-    if (id && !['editar_apontamento', 'reverse', 'estornar_apontamento', 'salvar_recurso'].includes(queueItem.action)) {
+    const id = queueItem.ID_Apontamento || queueItem.ID_Lote || queueItem.ID_Viagem || queueItem.ID_Recurso || queueItem.id_viagem;
+    if (id && !['editar_apontamento', 'reverse', 'estornar_apontamento', 'salvar_recurso', 'avancar_etapa_frota'].includes(queueItem.action)) {
       const sameItem = queue.some((item) =>
-        (item.ID_Apontamento || item.ID_Lote || item.ID_Viagem || item.ID_Recurso) === id && item.action === queueItem.action
+        (item.ID_Apontamento || item.ID_Lote || item.ID_Viagem || item.ID_Recurso || item.id_viagem) === id && item.action === queueItem.action
       );
       if (sameItem) return;
     }
@@ -942,8 +1398,8 @@ const DB = (() => {
     const activeSession = getSession();
     if (!activeSession) throw apiError('Faça login para continuar.', 'AUTH_REQUIRED');
 
-    if (['criar_viagem', 'criar_apontamento', 'salvar_lote', 'criar_lote', 'excluir_lote', 'deletar_lote'].includes(payload.action)) {
-      const targetTurn = payload.Turno_Vinculado || (Array.isArray(payload.itens) && payload.itens[0]?.Turno) || activeSession.Turno;
+    if (['criar_viagem', 'criar_apontamento', 'salvar_lote', 'criar_lote', 'excluir_lote', 'deletar_lote', 'iniciar_carregamento_frota'].includes(payload.action)) {
+      const targetTurn = payload.Turno_Vinculado || payload.turno || (Array.isArray(payload.itens) && payload.itens[0]?.Turno) || activeSession.Turno;
       await assertShiftOpenForOperator(activeSession, targetTurn, false);
     }
 
@@ -1024,6 +1480,14 @@ const DB = (() => {
     }));
   }
 
+  function getCachedConfigFrota() {
+    try {
+      return JSON.parse(localStorage.getItem(CONFIG_FROTA_CACHE_KEY) || 'null') || { meta_viagens_turno: 6 };
+    } catch (_) {
+      return { meta_viagens_turno: 6 };
+    }
+  }
+
   function offlineSnapshot() {
     return {
       Config_Usuarios: getCachedUsers(),
@@ -1033,6 +1497,9 @@ const DB = (() => {
       Progresso_Lotes: readArray(LOT_PROGRESS_KEY, []),
       TB_Apontamentos: getCache(),
       Controle_Turnos: getCachedShiftControls(),
+      Frotas_Patio: readArray(FROTAS_PATIO_CACHE_KEY, []),
+      Ciclos_Viagens: readArray(CICLOS_VIAGENS_CACHE_KEY, []),
+      Config_Frota: getCachedConfigFrota(),
       offline: true
     };
   }
@@ -1057,12 +1524,24 @@ const DB = (() => {
           await syncQueue().catch(() => 0);
         }
 
-        const [usersData, resourcesData, modelsData, lotsData, recordsData] = await Promise.all([
+        const [
+          usersData,
+          resourcesData,
+          modelsData,
+          lotsData,
+          recordsData,
+          frotasPatioData,
+          ciclosViagensData,
+          configFrotaData
+        ] = await Promise.all([
           restRequest('usuarios?select=*&order=nome.asc'),
           restRequest('recursos_turno?select=*&order=nome.asc'),
           restRequest('modelos?select=*&order=modelo_base.asc'),
           restRequest('lotes?select=*&ativo=eq.SIM&order=data_criacao.asc'),
-          restRequest('apontamentos?select=*&order=data_hora.desc&limit=800')
+          restRequest('apontamentos?select=*&order=data_hora.desc&limit=800'),
+          restRequest('frotas_patio?select=*&order=frota.asc').catch(() => []),
+          restRequest('ciclos_viagens?select=*&order=inicio_carregamento.desc&limit=400').catch(() => []),
+          restRequest('config_frota?select=*').catch(() => [])
         ]);
 
         const users = (usersData || []).map(mapUserRow);
@@ -1070,12 +1549,21 @@ const DB = (() => {
         const models = (modelsData || []).map(mapModelRow);
         const lots = (lotsData || []).map(mapLotRow);
         const records = (recordsData || []).map(mapRecordRow);
+        const frotasPatio = (frotasPatioData || []).map(mapFrotaPatioRow);
+        const ciclosViagens = (ciclosViagensData || []).map(mapCicloViagemRow);
+        const configFrota = { meta_viagens_turno: 6 };
+        (configFrotaData || []).forEach((item) => {
+          if (item.chave === 'meta_viagens_turno') configFrota.meta_viagens_turno = Number(item.valor) || 6;
+        });
 
         localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
         localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(resources));
         localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(models));
         localStorage.setItem(LOT_CACHE_KEY, JSON.stringify(lots));
         localStorage.setItem(LOCAL_LOTS_KEY, JSON.stringify(lots));
+        localStorage.setItem(FROTAS_PATIO_CACHE_KEY, JSON.stringify(frotasPatio));
+        localStorage.setItem(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(ciclosViagens));
+        localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(configFrota));
         setCache(records);
 
         return {
@@ -1085,6 +1573,9 @@ const DB = (() => {
           Cadastro_Lista_Lotes: lots,
           TB_Apontamentos: records,
           Controle_Turnos: shiftControls,
+          Frotas_Patio: frotasPatio,
+          Ciclos_Viagens: ciclosViagens,
+          Config_Frota: configFrota,
           offline: false
         };
       } catch (err) {
@@ -1168,6 +1659,9 @@ const DB = (() => {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'recursos_turno' }, triggerFastSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'usuarios' }, triggerFastSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'modelos' }, triggerFastSync)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'frotas_patio' }, triggerFastSync)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'ciclos_viagens' }, triggerFastSync)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'config_frota' }, triggerFastSync)
         .subscribe((status) => {
           realtimeConnected = status === 'SUBSCRIBED';
           if (realtimeConnected) {
@@ -1235,6 +1729,9 @@ const DB = (() => {
     stopRealtime,
     isRealtimeConnected,
     removeLotFromLocal,
-    getLotProgress: () => readArray(LOT_PROGRESS_KEY, [])
+    getLotProgress: () => readArray(LOT_PROGRESS_KEY, []),
+    getCachedFrotasPatio: () => readArray(FROTAS_PATIO_CACHE_KEY, []),
+    getCachedCiclosViagens: () => readArray(CICLOS_VIAGENS_CACHE_KEY, []),
+    getCachedConfigFrota
   };
 })();

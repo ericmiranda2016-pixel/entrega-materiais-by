@@ -147,6 +147,10 @@
     return session ? String(session.Perfil || '').toUpperCase() : '';
   }
 
+  function isDriver() {
+    return profile() === 'MOTORISTA';
+  }
+
   function isGeneralAdmin() {
     return profile() === 'ADMIN_GERAL';
   }
@@ -203,7 +207,7 @@
   }
 
   function isCurrentShiftClosedForOperator() {
-    if (profile() !== 'OPERADOR') return false;
+    if (!['OPERADOR', 'MOTORISTA'].includes(profile())) return false;
     return getShiftControl(currentShift()).Status === 'ENCERRADO';
   }
 
@@ -285,8 +289,8 @@
       return;
     }
     const confirmMsg = nextStatus === 'ENCERRADO'
-      ? `Confirma o ENCERRAMENTO do ${shift}?\n\nOs operadores ficarão bloqueados de criar lotes ou gravar novas viagens até que o turno seja aberto novamente.`
-      : `Confirma a ABERTURA do ${shift}?\n\nOs operadores voltarão a ter acesso livre para criar lotes e lançar viagens.`;
+      ? `Confirma o ENCERRAMENTO do ${shift}?\n\nOs operadores e motoristas ficarão bloqueados até que o turno seja aberto novamente.`
+      : `Confirma a ABERTURA do ${shift}?\n\nOs operadores e motoristas voltarão a ter acesso livre.`;
 
     if (!window.confirm(confirmMsg)) return;
 
@@ -361,7 +365,7 @@
     el('loginView').hidden = false;
     el('loginPin').value = '';
     loginError(message);
-    setTimeout(() => el('loginMatricula').focus(), 0);
+    setTimeout(() => el('loginPin').focus(), 0);
   }
 
   function renderSessionHeader() {
@@ -375,14 +379,24 @@
   }
 
   function renderAccess() {
+    const driver = isDriver();
     const admin = canOpenAdminViews();
     const cockpitAllowed = canOpenCockpit();
+
+    if (el('motoristaView')) el('motoristaView').hidden = !driver;
+    if (el('bottomNav')) el('bottomNav').hidden = driver;
+
     document.querySelectorAll('.admin-only').forEach((item) => { item.hidden = !admin; });
     document.querySelectorAll('.cockpit-only').forEach((item) => { item.hidden = !cockpitAllowed; });
     document.querySelectorAll('.admin-general-only').forEach((item) => { item.hidden = !isGeneralAdmin(); });
     document.querySelectorAll('.admin-general-only input, .admin-general-only select, .admin-general-only textarea, .admin-general-only button')
       .forEach((control) => { control.disabled = !isGeneralAdmin(); });
+
     document.querySelectorAll('[data-view="cockpit"]').forEach((item) => {
+      item.setAttribute('aria-hidden', String(!cockpitAllowed));
+      item.tabIndex = cockpitAllowed ? 0 : -1;
+    });
+    document.querySelectorAll('[data-view="frotas"]').forEach((item) => {
       item.setAttribute('aria-hidden', String(!cockpitAllowed));
       item.tabIndex = cockpitAllowed ? 0 : -1;
     });
@@ -390,12 +404,21 @@
       item.setAttribute('aria-hidden', String(!admin));
       item.tabIndex = admin ? 0 : -1;
     });
-    const visibleTabs = 1 + (cockpitAllowed ? 1 : 0) + (admin ? 1 : 0);
+
+    const visibleTabs = 1 + (cockpitAllowed ? 2 : 0) + (admin ? 1 : 0);
     el('navInner').style.gridTemplateColumns = `repeat(${visibleTabs}, minmax(0, 1fr))`;
+
     renderSessionHeader();
     applyUserFormPermissions();
     applyResourceFormPermissions();
-    if ((!cockpitAllowed && el('cockpitView').classList.contains('active')) ||
+
+    if (driver) {
+      document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
+      if (el('motoristaView')) el('motoristaView').classList.add('active');
+      return;
+    }
+
+    if ((!cockpitAllowed && (el('cockpitView').classList.contains('active') || el('frotasView')?.classList.contains('active'))) ||
         (!admin && el('settingsView').classList.contains('active'))) {
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       el('operationView').classList.add('active');
@@ -409,6 +432,12 @@
     el('loginView').hidden = true;
     el('appShell').hidden = false;
     renderAccess();
+    if (isDriver()) {
+      if (window.Frota && typeof Frota.init === 'function') {
+        Frota.init(session, {});
+      }
+      return;
+    }
     resetUserForm();
     resetResourceForm();
     mudarAba('operation');
@@ -432,10 +461,16 @@
     const matricula = el('loginMatricula').value.trim();
     const pin = el('loginPin').value.trim();
     const turno = el('loginShift').value;
-    if (!/^[A-Za-z0-9._-]{3,30}$/.test(matricula) || !/^\d{4}$/.test(pin)) {
-      loginError('Informe uma matrícula válida e PIN com 4 dígitos.');
+
+    if (!/^\d{4}$/.test(pin)) {
+      loginError('Informe o PIN de exatamente 4 dígitos.');
       return;
     }
+    if (matricula && !/^[A-Za-z0-9._-]{3,30}$/.test(matricula)) {
+      loginError('Informe uma matrícula válida ou deixe vazio se for motorista.');
+      return;
+    }
+
     button.disabled = true;
     loginError('Validando acesso no banco...');
     try {
@@ -478,6 +513,18 @@
     session = DB.getSession() || session;
     SESSAO = session;
     loadGovernanceConfig();
+    if (isDriver()) {
+      if (window.Frota && typeof Frota.init === 'function') {
+        Frota.init(session, {
+          Cadastro_Recursos_Turno: allResources,
+          Frotas_Patio: DB.getCachedFrotasPatio(),
+          Ciclos_Viagens: DB.getCachedCiclosViagens(),
+          Config_Frota: DB.getCachedConfigFrota()
+        });
+      }
+      startRealtimeAndPolling();
+      return;
+    }
     renderModelSelect();
     renderOperationResources();
     fillGovernanceForm();
@@ -499,7 +546,7 @@
     }
     if (isLeader()) {
       return users.filter((user) =>
-        ['OPERADOR', 'SUPORTE_TURNO'].includes(String(user.Perfil).toUpperCase()) &&
+        ['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase()) &&
         turnKey(user.Turno_Vinculado) === turnKey(linkedShift())
       );
     }
@@ -618,7 +665,13 @@
     if (Array.isArray(snapshot.Config_Usuarios)) adminUsers = visibleUsers(snapshot.Config_Usuarios);
     else if (canOpenAdminViews()) adminUsers = offlineUsers();
     adminDataOffline = Boolean(snapshot.offline);
+
+    if (window.Frota && typeof Frota.updateFromSnapshot === 'function') {
+      Frota.updateFromSnapshot(snapshot);
+    }
+
     renderAccess();
+    if (isDriver()) return;
     if (!hasAuthoritativeLots) mergeExistingLots(lotProgress);
     renderOperationResources();
     renderUsers();
@@ -1321,6 +1374,11 @@
   }
 
   function refreshViews() {
+    if (isDriver()) {
+      updateSyncStatus();
+      if (window.Frota && typeof Frota.render === 'function') Frota.render();
+      return;
+    }
     renderShiftControlBar();
     renderHistory();
     renderSelectedLot();
@@ -1330,6 +1388,9 @@
     updateSyncStatus();
     if (window.Cockpit && typeof Cockpit.update === 'function') {
       Cockpit.update(records, cockpitContext());
+    }
+    if (window.Frota && typeof Frota.render === 'function') {
+      Frota.render();
     }
   }
 
@@ -1569,6 +1630,14 @@
       else if (Array.isArray(result.records)) records = result.records;
       session = DB.getSession() || session;
       SESSAO = session;
+      if (isDriver()) {
+        if (window.Frota && typeof Frota.updateFromSnapshot === 'function') {
+          Frota.updateFromSnapshot(result.snapshot || {});
+        }
+        if (result.snapshot && !result.snapshot.offline) setLastRefreshTime();
+        showToast(`Sincronizado! ${result.sent || 0} pendência(s) enviada(s).`);
+        return;
+      }
       loadGovernanceConfig();
       fillGovernanceForm();
       mergeExistingLots(lotProgress);
@@ -1845,7 +1914,7 @@
     const list = visibleUsers(source);
     adminUsers = list;
     status.textContent = isLeader()
-      ? `Mostrando ${list.length} operador(es) e suporte(s) vinculados ao ${linkedShift()}.`
+      ? `Mostrando ${list.length} operador(es), motorista(s) e suporte(s) vinculados ao ${linkedShift()}.`
       : `Mostrando ${list.length} usuário(s) cadastrados.`;
     if (!list.length) {
       container.innerHTML = '<div class="empty-state">Nenhum funcionário encontrado para este filtro/turno.</div>';
@@ -1857,7 +1926,7 @@
       const self = user.Matricula === session.Matricula;
       const active = String(user.Ativo).toUpperCase() === 'SIM';
       const role = String(user.Perfil).toUpperCase();
-      const isAdminRole = role !== 'OPERADOR';
+      const isAdminRole = !['OPERADOR', 'MOTORISTA'].includes(role);
       return `<article class="user-row">
         <div>
           <div class="user-name">${escapeHtml(user.Nome)}${self ? ' (você)' : ''}</div>
@@ -1878,9 +1947,9 @@
     const turn = el('newUserShift');
     if (isLeader()) {
       [...role.options].forEach((opt) => {
-        opt.hidden = !['OPERADOR', 'SUPORTE_TURNO'].includes(opt.value);
+        opt.hidden = !['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(opt.value);
       });
-      if (!['OPERADOR', 'SUPORTE_TURNO'].includes(role.value)) role.value = 'OPERADOR';
+      if (!['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(role.value)) role.value = 'OPERADOR';
       role.disabled = false;
       turn.value = linkedShift();
       turn.disabled = true;
@@ -2033,7 +2102,7 @@
       Nome: el('newUserName').value.trim(),
       PIN: el('newUserPin').value.trim(),
       Perfil: isLeader()
-        ? (['OPERADOR', 'SUPORTE_TURNO'].includes(chosenRole) ? chosenRole : 'OPERADOR')
+        ? (['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(chosenRole) ? chosenRole : 'OPERADOR')
         : chosenRole,
       Turno_Vinculado: isLeader() ? linkedShift() : el('newUserShift').value,
       Ativo: el('newUserActive').value
@@ -2051,7 +2120,7 @@
       alert('Matrícula já cadastrada para outro funcionário.');
       return;
     }
-    if (!['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR'].includes(payload.Perfil)) {
+    if (!['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA'].includes(payload.Perfil)) {
       showToast('Perfil inválido.');
       return;
     }
@@ -2358,7 +2427,13 @@
       showLogin('Faça login para acessar o sistema.');
       return false;
     }
-    if (view === 'cockpit' && !canOpenCockpit()) {
+    if (isDriver()) {
+      document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
+      if (el('motoristaView')) el('motoristaView').classList.add('active');
+      if (window.Frota && typeof Frota.render === 'function') Frota.render();
+      return true;
+    }
+    if (['cockpit', 'frotas'].includes(view) && !canOpenCockpit()) {
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       el('operationView').classList.add('active');
       document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === 'operation'));
@@ -2372,13 +2447,26 @@
       showToast('Acesso restrito a ADMIN_GERAL ou LIDER_TURNO.', 4500);
       return false;
     }
-    const views = { operation: 'operationView', cockpit: 'cockpitView', settings: 'settingsView' };
-    if (!views[view]) return false;
+    const views = {
+      operation: 'operationView',
+      cockpit: 'cockpitView',
+      frotas: 'frotasView',
+      settings: 'settingsView'
+    };
+    if (!views[view] || !el(views[view])) return false;
     document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
     el(views[view]).classList.add('active');
     document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
     if (view === 'cockpit' && window.Cockpit && typeof Cockpit.update === 'function') {
       Cockpit.update(records, cockpitContext());
+    }
+    if (view === 'frotas' && window.Frota && typeof Frota.init === 'function') {
+      Frota.init(session, {
+        Cadastro_Recursos_Turno: allResources,
+        Frotas_Patio: DB.getCachedFrotasPatio(),
+        Ciclos_Viagens: DB.getCachedCiclosViagens(),
+        Config_Frota: DB.getCachedConfigFrota()
+      });
     }
     if (view === 'settings') {
       renderAccess();
@@ -2414,13 +2502,13 @@
       select.disabled = false;
       return;
     }
-    if (user && ['LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR'].includes(String(user.Perfil).toUpperCase())) {
+    if (user && ['LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())) {
       select.value = user.Turno_Vinculado;
       select.disabled = true;
       return;
     }
     select.disabled = false;
-    if (select.value === 'Geral') select.value = 'Turno A';
+    if (select.value === 'Geral') select.value = 'Turno B';
   }
 
   async function createLot(event) {
@@ -2602,7 +2690,7 @@
     showLogin('');
     el('loginMatricula').value = '';
     el('loginPin').value = '';
-    el('loginShift').value = 'Turno A';
+    el('loginShift').value = 'Turno B';
     el('loginShift').disabled = false;
     el('loginShift').querySelector('[data-admin-general="true"]').hidden = true;
   }
@@ -2737,7 +2825,7 @@
   async function restoreSession() {
     const saved = DB.getSession();
     const valid = saved && saved.Matricula && saved.Nome &&
-      ['OPERADOR', 'SUPORTE_TURNO', 'LIDER_TURNO', 'ADMIN_GERAL'].includes(saved.Perfil) &&
+      ['OPERADOR', 'SUPORTE_TURNO', 'LIDER_TURNO', 'ADMIN_GERAL', 'MOTORISTA'].includes(saved.Perfil) &&
       (saved.Perfil === 'ADMIN_GERAL'
         ? ['Turno A', 'Turno B', 'Turno C', 'Geral'].includes(saved.Turno)
         : ['Turno A', 'Turno B', 'Turno C'].includes(saved.Turno_Vinculado)) &&
