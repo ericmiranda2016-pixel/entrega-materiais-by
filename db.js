@@ -9,6 +9,11 @@ const DB = (() => {
   const DEFAULT_API_URL = '';
   const LEGACY_DEAD_SCRIPT_ID = 'AKfycbxhdG44T6jX-f7_iH1xH28Q0lT-q0y8P1B-3l2gR9s2wK60';
 
+  // Economia de Egress (Plano Free 5GB/mês): janela de leitura operacional em dias
+  const DATA_WINDOW_DAYS_GESTAO = 3;
+  const DATA_WINDOW_DAYS_MOTORISTA = 2;
+  const FALLBACK_POLL_INTERVAL_MS = 25000;
+
   const CONFIG_KEY = 'byd_apps_script_url';
   const CACHE_KEY = 'byd_records_cache_v1';
   const RECORD_CACHE_KEY = 'TB_Apontamentos';
@@ -65,6 +70,13 @@ const DB = (() => {
   let lifecycleListenersBound = false;
   let lastRealtimeHandlers = { onSnapshotUpdate: null, onStatusChange: null };
   let syncInFlight = null;
+
+  function dateDaysAgoStr(daysAgo = 3) {
+    const d = new Date();
+    d.setDate(d.getDate() - Math.max(0, Number(daysAgo) || 0));
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
 
   function hasValidSupabaseConfig() {
     const url = String(SUPABASE_URL || '').trim();
@@ -1524,6 +1536,10 @@ const DB = (() => {
           await syncQueue().catch(() => 0);
         }
 
+        const session = getSession();
+        const isDriver = String(session?.Perfil || '').toUpperCase() === 'MOTORISTA';
+        const minDate = dateDaysAgoStr(isDriver ? DATA_WINDOW_DAYS_MOTORISTA : DATA_WINDOW_DAYS_GESTAO);
+
         const [
           usersData,
           resourcesData,
@@ -1534,21 +1550,29 @@ const DB = (() => {
           ciclosViagensData,
           configFrotaData
         ] = await Promise.all([
-          restRequest('usuarios?select=*&order=nome.asc'),
+          isDriver
+            ? Promise.resolve(getCachedUsers())
+            : restRequest('usuarios?select=*&order=nome.asc'),
           restRequest('recursos_turno?select=*&order=nome.asc'),
-          restRequest('modelos?select=*&order=modelo_base.asc'),
-          restRequest('lotes?select=*&ativo=eq.SIM&order=data_criacao.asc'),
-          restRequest('apontamentos?select=*&order=data_hora.desc&limit=800'),
+          isDriver
+            ? Promise.resolve([])
+            : restRequest('modelos?select=*&order=modelo_base.asc'),
+          isDriver
+            ? Promise.resolve([])
+            : restRequest('lotes?select=*&ativo=eq.SIM&order=data_criacao.asc'),
+          isDriver
+            ? Promise.resolve([])
+            : restRequest(`apontamentos?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=data_hora.desc&limit=500`),
           restRequest('frotas_patio?select=*&order=frota.asc').catch(() => []),
-          restRequest('ciclos_viagens?select=*&order=inicio_carregamento.desc&limit=400').catch(() => []),
+          restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=inicio_carregamento.desc&limit=300`).catch(() => []),
           restRequest('config_frota?select=*').catch(() => [])
         ]);
 
-        const users = (usersData || []).map(mapUserRow);
+        const users = isDriver ? getCachedUsers() : (usersData || []).map(mapUserRow);
         const resources = (resourcesData || []).map(mapResourceRow);
-        const models = (modelsData || []).map(mapModelRow);
-        const lots = (lotsData || []).map(mapLotRow);
-        const records = (recordsData || []).map(mapRecordRow);
+        const models = isDriver ? readArray(MODEL_CACHE_KEY, []) : (modelsData || []).map(mapModelRow);
+        const lots = isDriver ? readArray(LOT_CACHE_KEY, []) : (lotsData || []).map(mapLotRow);
+        const records = isDriver ? getCache() : (recordsData || []).map(mapRecordRow);
         const frotasPatio = (frotasPatioData || []).map(mapFrotaPatioRow);
         const ciclosViagens = (ciclosViagensData || []).map(mapCicloViagemRow);
         const configFrota = { meta_viagens_turno: 6 };
@@ -1556,15 +1580,17 @@ const DB = (() => {
           if (item.chave === 'meta_viagens_turno') configFrota.meta_viagens_turno = Number(item.valor) || 6;
         });
 
-        localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
+        if (!isDriver) {
+          localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
+          localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(models));
+          localStorage.setItem(LOT_CACHE_KEY, JSON.stringify(lots));
+          localStorage.setItem(LOCAL_LOTS_KEY, JSON.stringify(lots));
+          setCache(records);
+        }
         localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(resources));
-        localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(models));
-        localStorage.setItem(LOT_CACHE_KEY, JSON.stringify(lots));
-        localStorage.setItem(LOCAL_LOTS_KEY, JSON.stringify(lots));
         localStorage.setItem(FROTAS_PATIO_CACHE_KEY, JSON.stringify(frotasPatio));
         localStorage.setItem(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(ciclosViagens));
         localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(configFrota));
-        setCache(records);
 
         return {
           Config_Usuarios: users,
@@ -1599,7 +1625,7 @@ const DB = (() => {
           lastRealtimeHandlers.onSnapshotUpdate(snapshot);
         }
       } catch (_) {}
-    }, 8000);
+    }, FALLBACK_POLL_INTERVAL_MS);
   }
 
   function stopFallbackPolling() {
@@ -1647,7 +1673,7 @@ const DB = (() => {
             lastRealtimeHandlers.onSnapshotUpdate(snapshot);
           }
         } catch (_) {}
-      }, 150);
+      }, 200);
     };
 
     try {
