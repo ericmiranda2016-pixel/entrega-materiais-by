@@ -1,5 +1,16 @@
-const CACHE_NAME = 'byd-entrega-v9';
-const ASSETS = ['./', './index.html', './db.js', './app.js', './cockpit.js', './manifest.json'];
+const CACHE_NAME = 'byd-entrega-v10';
+const ASSETS = [
+  './',
+  './index.html',
+  './db.js',
+  './app.js',
+  './cockpit.js',
+  './frota.js',
+  './manifest.json',
+  './icon-192.png',
+  './icon-512.png',
+  './apple-touch-icon.png'
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -24,7 +35,7 @@ self.addEventListener('fetch', (event) => {
   // Nunca intercepta Supabase, CDNs ou Google Sheets
   if (requestUrl.origin !== self.location.origin) return;
 
-  // Ignora o cache HTTP de 10 min do navegador para sempre baixar o db.js atualizado
+  // Ignora o cache HTTP de 10 min do navegador para sempre baixar os arquivos atualizados
   event.respondWith(
     fetch(event.request, { cache: 'no-store' })
       .then((response) => {
