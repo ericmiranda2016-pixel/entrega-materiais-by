@@ -53,7 +53,7 @@ const Frota = (() => {
     resources: [],
     frotasPatio: [],
     ciclosViagens: [],
-    configFrota: { meta_viagens_turno: 6 },
+    configFrota: { meta_viagens_turno: 6, 'Turno A': 6, 'Turno B': 6, 'Turno C': 6 },
     selectedFrota: '',
     selectedLocal: 'Tenda 10',
     customLocalText: '',
@@ -97,6 +97,16 @@ const Frota = (() => {
     if (!s || /^todos/i.test(s) || /^geral$/i.test(s)) return 'ALL';
     const m = s.match(/([ABC])$/i);
     return m ? `Turno ${m[1].toUpperCase()}` : s;
+  }
+
+  function getMetaForShift(shiftValue) {
+    const cfg = state.configFrota || {};
+    const fallback = Number(cfg.meta_viagens_turno) || 6;
+    const normalized = normTurn(shiftValue);
+    if (normalized !== 'ALL' && Number(cfg[normalized]) > 0) {
+      return Number(cfg[normalized]);
+    }
+    return fallback;
   }
 
   // Data operacional: para o Turno C (23:15 até 09:00, cobrindo hora extra aos sábados),
@@ -326,7 +336,7 @@ const Frota = (() => {
   }
 
   function computeShiftStats(targetDate, targetShift) {
-    const meta = Number(state.configFrota?.meta_viagens_turno) || 6;
+    const meta = getMetaForShift(targetShift);
     const valid = (state.ciclosViagens || []).filter((c) => {
       if (c.status === 'ESTORNADA') return false;
       if (targetDate && c.data_ref !== targetDate) return false;
@@ -346,8 +356,10 @@ const Frota = (() => {
       if (targetShift !== 'ALL' && rTurn !== 'ALL' && rTurn !== targetShift) return;
       const name = String(r.Nome || '').trim().toUpperCase();
       if (name && !byDriver.has(name)) {
+        const driverShift = rTurn !== 'ALL' ? rTurn : targetShift;
         byDriver.set(name, {
           motorista: name,
+          meta: getMetaForShift(driverShift),
           concluidas: 0,
           emCurso: 0,
           totalMin: 0,
@@ -365,8 +377,10 @@ const Frota = (() => {
       const name = String(c.motorista || '').trim().toUpperCase();
       if (!name) return;
       if (!byDriver.has(name)) {
+        const rowShift = normTurn(c.turno) !== 'ALL' ? normTurn(c.turno) : targetShift;
         byDriver.set(name, {
           motorista: name,
+          meta: getMetaForShift(rowShift),
           concluidas: 0,
           emCurso: 0,
           totalMin: 0,
@@ -415,7 +429,6 @@ const Frota = (() => {
 
     const ranking = [...byDriver.values()].map((d) => ({
       ...d,
-      meta,
       avgTotal: d.concluidas > 0 ? Math.round(d.totalMin / d.concluidas) : null,
       avgCarreg: d.concluidas > 0 ? Math.round(d.carregMin / d.concluidas) : null,
       avgTransito: d.concluidas > 0 ? Math.round(d.transitoMin / d.concluidas) : null,
@@ -439,7 +452,7 @@ const Frota = (() => {
       inProgressCount: inProgressTrips.length,
       totalOccurrences,
       occurrenceLogs,
-      metasBatidas: ranking.filter((r) => r.concluidas >= meta).length,
+      metasBatidas: ranking.filter((r) => r.concluidas >= (r.meta || meta)).length,
       totalDrivers: ranking.length,
       avgCycleMin: completedTrips.length ? Math.round(sumField(completedTrips, 'min_total') / completedTrips.length) : 0,
       avgLoadMin: completedTrips.length ? Math.round(sumField(completedTrips, 'min_carregamento') / completedTrips.length) : 0,
@@ -496,6 +509,7 @@ const Frota = (() => {
     const myStats = stats.ranking.find((r) => r.motorista === myName) || {
       concluidas: 0, emCurso: 0, meta: stats.meta, avgTotal: null, ocorrencias: 0
     };
+    const myMeta = myStats.meta || stats.meta;
     const myRankPos = stats.ranking.findIndex((r) => r.motorista === myName) + 1;
 
     const allFrotas = getCatalogFrotas('ALL');
@@ -508,7 +522,7 @@ const Frota = (() => {
     }
 
     const chosenFrotaObj = allFrotas.find((f) => f.frota === state.selectedFrota) || null;
-    const pctMeta = Math.min(100, Math.round((myStats.concluidas / Math.max(1, stats.meta)) * 100));
+    const pctMeta = Math.min(100, Math.round((myStats.concluidas / Math.max(1, myMeta)) * 100));
 
     let mainActionHtml = '';
 
@@ -811,8 +825,8 @@ const Frota = (() => {
       <article class="card">
         <div class="card-header">
           <h3 class="card-title">🎯 Minha Meta (${esc(myTurn)})</h3>
-          <span class="status-tag ${myStats.concluidas >= stats.meta ? 'ok' : ''}">
-            ${myStats.concluidas} de ${stats.meta} concluídas${myStats.emCurso > 0 ? ` (+${myStats.emCurso} em curso)` : ''}
+          <span class="status-tag ${myStats.concluidas >= myMeta ? 'ok' : ''}">
+            ${myStats.concluidas} de ${myMeta} concluídas${myStats.emCurso > 0 ? ` (+${myStats.emCurso} em curso)` : ''}
           </span>
         </div>
         <div class="pending-track" style="margin:10px 0;"><span style="width:${pctMeta}%"></span></div>
@@ -826,12 +840,13 @@ const Frota = (() => {
       <article class="card">
         <div class="card-header">
           <h3 class="card-title">🏆 Ranking do Turno (${esc(myTurn)})</h3>
-          <span style="font-size:.78rem;opacity:.75;">Meta: ${stats.meta} viagens</span>
+          <span style="font-size:.78rem;opacity:.75;">Meta: ${myMeta} viagens</span>
         </div>
         <div style="display:grid;gap:8px;margin-top:10px;">
           ${stats.ranking.length ? stats.ranking.map((r, idx) => {
             const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
             const isMe = r.motorista === myName;
+            const rowMeta = r.meta || myMeta;
             return `
               <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-radius:10px;background:${isMe ? 'rgba(56,189,248,.14)' : 'rgba(255,255,255,.03)'};border:1px solid ${isMe ? '#38BDF8' : 'var(--border)'};">
                 <div>
@@ -843,9 +858,9 @@ const Frota = (() => {
                   </div>
                 </div>
                 <div style="text-align:right;">
-                  <strong style="font-size:1rem;">${r.concluidas}/${r.meta}</strong>
-                  <div style="font-size:.72rem;color:${r.concluidas >= r.meta ? '#22C55E' : '#94A3B8'};">
-                    ${r.concluidas >= r.meta ? 'META BATIDA' : 'EM ANDAMENTO'}
+                  <strong style="font-size:1rem;">${r.concluidas}/${rowMeta}</strong>
+                  <div style="font-size:.72rem;color:${r.concluidas >= rowMeta ? '#22C55E' : '#94A3B8'};">
+                    ${r.concluidas >= rowMeta ? 'META BATIDA' : 'EM ANDAMENTO'}
                   </div>
                 </div>
               </div>`;
@@ -854,10 +869,10 @@ const Frota = (() => {
       </article>`;
 
     container.innerHTML = mainActionHtml + occurrenceModalHtml + handoverModalHtml + maintenanceModalHtml + progressAndRankingHtml;
-    bindDriverEvents(currentFrota, myStats);
+    bindDriverEvents(currentFrota, myStats, myMeta);
   }
 
-  function bindDriverEvents(currentFrota, myStats) {
+  function bindDriverEvents(currentFrota, myStats, myMeta) {
     document.querySelectorAll('[data-pick-frota]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const code = btn.getAttribute('data-pick-frota');
@@ -1164,7 +1179,7 @@ const Frota = (() => {
       state.showPostDeliveryChoice = false;
 
       const viagensFeitas = myStats?.concluidas ?? 0;
-      const metaTurno = myStats?.meta ?? 6;
+      const metaTurno = myMeta ?? 6;
       const mediaTxt = myStats?.avgTotal !== null ? ` · Média ${myStats.avgTotal}m` : '';
       const summaryMsg = `🅿️ Turno encerrado (${viagensFeitas}/${metaTurno} viagens${mediaTxt}). ${currentFrota.frota} em ${local}.`;
 
@@ -1235,6 +1250,10 @@ const Frota = (() => {
 
     const frotas = getCatalogFrotas('ALL');
     const stats = computeShiftStats(state.manageDate, state.manageShift);
+    const targetConfigShift = state.manageShift === 'ALL'
+      ? normTurn(s.Turno || s.Turno_Vinculado || 'Turno B')
+      : state.manageShift;
+    const metaLabelTurn = targetConfigShift === 'ALL' ? 'Turno B' : targetConfigShift;
 
     const emOperacao = frotas.filter((f) => ['DISPONIVEL', 'CARREGANDO', 'EM_ROTA', 'DESCARREGANDO'].includes(f.status)).length;
     const retornando = frotas.filter((f) => f.status === 'RETORNANDO').length;
@@ -1264,9 +1283,9 @@ const Frota = (() => {
             </select>
           </label>
           <label class="field">
-            <span>Meta Viagens / Turno</span>
+            <span>Meta Viagens (${esc(metaLabelTurn)})</span>
             <div style="display:flex;gap:6px;">
-              <input type="number" id="frotaMetaInput" min="1" max="30" value="${stats.meta}">
+              <input type="number" id="frotaMetaInput" min="1" max="30" value="${getMetaForShift(metaLabelTurn)}">
               <button type="button" id="btnSalvarMetaFrota" class="button button-primary">Salvar</button>
             </div>
           </label>
@@ -1353,11 +1372,13 @@ const Frota = (() => {
               </tr>
             </thead>
             <tbody>
-              ${stats.ranking.length ? stats.ranking.map((r, i) => `
+              ${stats.ranking.length ? stats.ranking.map((r, i) => {
+                const rowMeta = r.meta || stats.meta;
+                return `
                 <tr>
                   <td><strong>${i === 0 ? '🥇 1º' : i === 1 ? '🥈 2º' : i === 2 ? '🥉 3º' : `${i + 1}º`}</strong></td>
                   <td><strong>${esc(r.motorista)}</strong></td>
-                  <td><strong>${r.concluidas}/${r.meta}</strong>${r.emCurso > 0 ? ` <small>(+${r.emCurso} em curso)</small>` : ''}</td>
+                  <td><strong>${r.concluidas}/${rowMeta}</strong>${r.emCurso > 0 ? ` <small>(+${r.emCurso} em curso)</small>` : ''}</td>
                   <td>${r.avgCarreg !== null ? `${r.avgCarreg} min` : '--'}</td>
                   <td>${r.avgTransito !== null ? `${r.avgTransito} min` : '--'}</td>
                   <td>${r.avgDescarga !== null ? `${r.avgDescarga} min` : '--'}</td>
@@ -1365,11 +1386,12 @@ const Frota = (() => {
                   <td><strong>${r.avgTotal !== null ? `${r.avgTotal} min` : '--'}</strong></td>
                   <td>${r.ocorrencias > 0 ? `<span style="color:#F59E0B;font-weight:800;">⚠️ ${r.ocorrencias}</span>` : '0'}</td>
                   <td>
-                    <span class="status-tag ${r.concluidas >= r.meta ? 'ok' : ''}">
-                      ${r.concluidas >= r.meta ? 'META BATIDA' : (r.concluidas > 0 || r.emCurso > 0 ? 'EM ANDAMENTO' : 'AGUARDANDO')}
+                    <span class="status-tag ${r.concluidas >= rowMeta ? 'ok' : ''}">
+                      ${r.concluidas >= rowMeta ? 'META BATIDA' : (r.concluidas > 0 || r.emCurso > 0 ? 'EM ANDAMENTO' : 'AGUARDANDO')}
                     </span>
                   </td>
-                </tr>`).join('') : '<tr><td colspan="10" class="empty-state">Sem motoristas cadastrados neste filtro.</td></tr>'}
+                </tr>`;
+              }).join('') : '<tr><td colspan="10" class="empty-state">Sem motoristas cadastrados neste filtro.</td></tr>'}
             </tbody>
           </table>
         </div>
@@ -1391,10 +1413,10 @@ const Frota = (() => {
         </div>
       </article>`;
 
-    bindManagementEvents();
+    bindManagementEvents(metaLabelTurn);
   }
 
-  function bindManagementEvents() {
+  function bindManagementEvents(metaLabelTurn) {
     document.getElementById('frotaManageDate')?.addEventListener('change', (e) => {
       state.manageDate = e.target.value;
       render();
@@ -1406,7 +1428,11 @@ const Frota = (() => {
     });
     document.getElementById('btnSalvarMetaFrota')?.addEventListener('click', () => {
       const val = Number(document.getElementById('frotaMetaInput')?.value) || 6;
-      runAction({ action: 'salvar_config_frota', meta_viagens_turno: val });
+      runAction({
+        action: 'salvar_config_frota',
+        turno: metaLabelTurn,
+        meta_viagens_turno: val
+      });
     });
     document.querySelectorAll('[data-liberar-frota]').forEach((btn) => {
       btn.addEventListener('click', () => {

@@ -371,6 +371,44 @@ const DB = (() => {
     return Boolean(found && found.Status === 'ENCERRADO');
   }
 
+  function parseConfigFrotaRows(rows) {
+    const base = {
+      meta_viagens_turno: 6,
+      'Turno A': 6,
+      'Turno B': 6,
+      'Turno C': 6
+    };
+    (Array.isArray(rows) ? rows : []).forEach((item) => {
+      const val = Number(item.valor);
+      if (!val || val < 1) return;
+      if (item.chave === 'meta_viagens_turno') {
+        base.meta_viagens_turno = val;
+      } else if (item.chave === 'meta_viagens_turno_a') {
+        base['Turno A'] = val;
+      } else if (item.chave === 'meta_viagens_turno_b') {
+        base['Turno B'] = val;
+      } else if (item.chave === 'meta_viagens_turno_c') {
+        base['Turno C'] = val;
+      }
+    });
+    return base;
+  }
+
+  function getCachedConfigFrota() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(CONFIG_FROTA_CACHE_KEY) || 'null');
+      return {
+        meta_viagens_turno: 6,
+        'Turno A': 6,
+        'Turno B': 6,
+        'Turno C': 6,
+        ...(saved && typeof saved === 'object' ? saved : {})
+      };
+    } catch (_) {
+      return { meta_viagens_turno: 6, 'Turno A': 6, 'Turno B': 6, 'Turno C': 6 };
+    }
+  }
+
   // =========================================================================
   // 3. SESSÃO E AUTENTICAÇÃO
   // =========================================================================
@@ -1115,17 +1153,32 @@ const DB = (() => {
 
       if (payload.action === 'salvar_config_frota') {
         assertPermission(session, () => isAdmin || isLeader, 'Apenas Liderança ou Admin podem editar a meta de viagens.');
+        const targetTurn = normalizeShiftForSql(payload.turno || session.Turno || session.Turno_Vinculado);
+        if (isLeader && turnKey(targetTurn) !== turnKey(session.Turno_Vinculado)) {
+          throw apiError('Você só pode alterar a meta de viagens do seu próprio turno.', 'FORBIDDEN');
+        }
+
+        const keySuffix = turnKey(targetTurn).toLowerCase();
+        const chaveConfig = ['a', 'b', 'c'].includes(keySuffix)
+          ? `meta_viagens_turno_${keySuffix}`
+          : 'meta_viagens_turno';
         const meta = Math.max(1, Number(payload.meta_viagens_turno) || 6);
+
         await restRequest('config_frota?on_conflict=chave', {
           method: 'POST',
           headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
           body: {
-            chave: 'meta_viagens_turno',
+            chave: chaveConfig,
             valor: String(meta),
             atualizado_em: new Date().toISOString()
           }
         });
-        return { ok: true, meta_viagens_turno: meta, mensagem: `Meta atualizada para ${meta} viagens/turno.` };
+        return {
+          ok: true,
+          turno: targetTurn,
+          meta_viagens_turno: meta,
+          mensagem: `Meta do ${targetTurn} atualizada para ${meta} viagens/turno.`
+        };
       }
 
       // ---------------------------------------------------------------------
@@ -1492,14 +1545,6 @@ const DB = (() => {
     }));
   }
 
-  function getCachedConfigFrota() {
-    try {
-      return JSON.parse(localStorage.getItem(CONFIG_FROTA_CACHE_KEY) || 'null') || { meta_viagens_turno: 6 };
-    } catch (_) {
-      return { meta_viagens_turno: 6 };
-    }
-  }
-
   function offlineSnapshot() {
     return {
       Config_Usuarios: getCachedUsers(),
@@ -1575,10 +1620,7 @@ const DB = (() => {
         const records = isDriver ? getCache() : (recordsData || []).map(mapRecordRow);
         const frotasPatio = (frotasPatioData || []).map(mapFrotaPatioRow);
         const ciclosViagens = (ciclosViagensData || []).map(mapCicloViagemRow);
-        const configFrota = { meta_viagens_turno: 6 };
-        (configFrotaData || []).forEach((item) => {
-          if (item.chave === 'meta_viagens_turno') configFrota.meta_viagens_turno = Number(item.valor) || 6;
-        });
+        const configFrota = parseConfigFrotaRows(configFrotaData);
 
         if (!isDriver) {
           localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
