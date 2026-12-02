@@ -12,6 +12,7 @@ const Cockpit = (() => {
   let latestRecords = [];
   let latestContext = {};
   let eventsBound = false;
+  let lastGeneratedPng = { dataUrl: '', filename: 'cockpit-byd.png', shiftDisplay: '' };
 
   const el = (id) => document.getElementById(id);
   const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g,
@@ -71,7 +72,53 @@ const Cockpit = (() => {
     if (!toast) return;
     toast.textContent = msg;
     toast.classList.add('visible');
-    setTimeout(() => toast.classList.remove('visible'), 3200);
+    setTimeout(() => toast.classList.remove('visible'), 3600);
+  }
+
+  function dataUrlToBlob(dataUrl) {
+    const parts = String(dataUrl || '').split(',');
+    const mimeMatch = parts[0].match(/:(.*?);/);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+    const binary = atob(parts[1] || '');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  }
+
+  async function saveOrSharePng(dataUrl, filename, shiftLabel = '', preferShare = true) {
+    const blob = dataUrlToBlob(dataUrl);
+    const file = new File([blob], filename, { type: 'image/png' });
+
+    if (preferShare && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          files: [file],
+          title: `Cockpit Logístico BYD${shiftLabel ? ` - ${shiftLabel}` : ''}`
+        });
+        showToast(`✅ Imagem pronta (${shiftLabel || 'PNG'})!`);
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = filename;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+
+    showToast(`⬇️ Baixando ${filename} (verifique Downloads ou segure na imagem abaixo)`);
+
+    setTimeout(() => {
+      if (link.parentNode) link.parentNode.removeChild(link);
+      URL.revokeObjectURL(blobUrl);
+    }, 15000);
   }
 
   function catalogMap(context) {
@@ -105,7 +152,7 @@ const Cockpit = (() => {
       imgBtn.type = 'button';
       imgBtn.className = 'button button-primary';
       imgBtn.textContent = '🖼️ Gerar Imagem (PNG)';
-      imgBtn.addEventListener('click', () => generateCockpitImage(true));
+      imgBtn.addEventListener('click', () => generateCockpitImage(true, true));
 
       wrapper.appendChild(imgBtn);
       wrapper.appendChild(copyBtn);
@@ -118,9 +165,15 @@ const Cockpit = (() => {
       card.className = 'card';
       card.hidden = true;
       card.innerHTML = `
-        <div class="card-header">
-          <h3 class="card-title">Imagem do Cockpit Gerada (PNG)</h3>
-          <button id="downloadCockpitImageAgain" class="button button-cyan" type="button">⬇️ Baixar PNG</button>
+        <div class="card-header" style="flex-wrap:wrap;gap:8px;">
+          <div>
+            <h3 class="card-title">Imagem do Cockpit Gerada (PNG)</h3>
+            <p class="card-sub" style="margin-top:2px;">Toque em Compartilhar/Salvar ou segure o dedo sobre a imagem para salvar na Galeria.</p>
+          </div>
+          <div class="action-row">
+            <button id="shareCockpitImageBtn" class="button button-primary" type="button">📤 Compartilhar / Salvar</button>
+            <button id="downloadCockpitImageAgain" class="button button-cyan" type="button">⬇️ Baixar PNG</button>
+          </div>
         </div>
         <img id="cockpitGeneratedImg" alt="Cockpit Logístico BYD" style="width:100%;border-radius:12px;margin-top:12px;border:1px solid var(--border);display:block;">
       `;
@@ -130,7 +183,20 @@ const Cockpit = (() => {
       } else {
         cockpitView.appendChild(card);
       }
-      el('downloadCockpitImageAgain')?.addEventListener('click', () => generateCockpitImage(true));
+      el('shareCockpitImageBtn')?.addEventListener('click', () => {
+        if (lastGeneratedPng.dataUrl) {
+          saveOrSharePng(lastGeneratedPng.dataUrl, lastGeneratedPng.filename, lastGeneratedPng.shiftDisplay, true);
+        } else {
+          generateCockpitImage(true, true);
+        }
+      });
+      el('downloadCockpitImageAgain')?.addEventListener('click', () => {
+        if (lastGeneratedPng.dataUrl) {
+          saveOrSharePng(lastGeneratedPng.dataUrl, lastGeneratedPng.filename, lastGeneratedPng.shiftDisplay, false);
+        } else {
+          generateCockpitImage(true, false);
+        }
+      });
     }
   }
 
@@ -349,7 +415,7 @@ const Cockpit = (() => {
     ctx.closePath();
   }
 
-  function generateCockpitImage(download = false) {
+  function generateCockpitImage(download = false, preferShare = true) {
     const catalog = catalogMap(latestContext);
     const dayRecords = filterRecordsList(false);
     const lots = buildLotStats(catalog);
@@ -655,6 +721,10 @@ const Cockpit = (() => {
     ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 30, footY);
 
     const dataUrl = canvas.toDataURL('image/png');
+    const slugShift = m.shiftDisplay.toLowerCase().replace(/\s+/g, '-');
+    const filename = `cockpit-byd-${m.targetDate.replace(/-/g, '')}-${slugShift}.png`;
+    lastGeneratedPng = { dataUrl, filename, shiftDisplay: m.shiftDisplay };
+
     const previewCard = el('cockpitImagePreviewCard');
     const previewImg = el('cockpitGeneratedImg');
     if (previewCard && previewImg) {
@@ -663,14 +733,7 @@ const Cockpit = (() => {
     }
 
     if (download) {
-      const slugShift = m.shiftDisplay.toLowerCase().replace(/\s+/g, '-');
-      const link = document.createElement('a');
-      link.download = `cockpit-byd-${m.targetDate.replace(/-/g, '')}-${slugShift}.png`;
-      link.href = dataUrl;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      showToast(`🖼️ Imagem gerada (${m.shiftDisplay})!`);
+      saveOrSharePng(dataUrl, filename, m.shiftDisplay, preferShare);
     }
   }
 
@@ -924,7 +987,7 @@ const Cockpit = (() => {
     bindEvents();
   }
 
-  return { update, render, generateImage: () => generateCockpitImage(true) };
+  return { update, render, generateImage: () => generateCockpitImage(true, true) };
 })();
 
 window.Cockpit = Cockpit;
