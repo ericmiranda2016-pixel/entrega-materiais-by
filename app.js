@@ -1225,6 +1225,7 @@
     if (!Array.isArray(items) || !items.length) throw new Error('Adicione ao menos um material para compartilhar a viagem.');
     const text = reportText(items, driver, fleet);
     const copied = copyText(text);
+
     if (file) {
       if (!navigator.share || !navigator.canShare || !navigator.canShare({ files: [file] })) {
         await copied;
@@ -1240,7 +1241,26 @@
       }
       return;
     }
-    window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+
+    const isMobileOrApp = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      window.matchMedia('(display-mode: standalone)').matches;
+
+    if (navigator.share && isMobileOrApp) {
+      try {
+        const [copySucceeded] = await Promise.all([copied, navigator.share({ text })]);
+        if (!copySucceeded) showToast('Relatório compartilhado.');
+        return;
+      } catch (error) {
+        if (error && error.name === 'AbortError') return;
+      }
+    }
+
+    if (isMobileOrApp) {
+      window.location.href = `whatsapp://send?text=${encodeURIComponent(text)}`;
+    } else {
+      window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+    }
+
     if (!await copied) showToast('WhatsApp aberto; a cópia automática falhou neste navegador.');
   }
 
