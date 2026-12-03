@@ -162,12 +162,58 @@ const Cockpit = (() => {
     return map;
   }
 
+  function ensureResponsiveStyles() {
+    if (el('cockpitResponsiveStyles')) return;
+    const style = document.createElement('style');
+    style.id = 'cockpitResponsiveStyles';
+    style.textContent = `
+      #cockpitView .card-header {
+        flex-wrap: wrap;
+        gap: 10px;
+        max-width: 100%;
+      }
+      #cockpitView .cockpit-actions-wrap {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        width: 100%;
+        box-sizing: border-box;
+      }
+      #cockpitView .cockpit-actions-wrap .button {
+        flex: 1 1 auto;
+        min-width: 0;
+        max-width: 100%;
+        white-space: normal;
+        text-align: center;
+        line-height: 1.25;
+        padding: 10px 10px;
+        box-sizing: border-box;
+      }
+      @media (max-width: 640px) {
+        #cockpitView .cockpit-actions-wrap {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 8px;
+          width: 100%;
+        }
+        #cockpitView .cockpit-actions-wrap .button {
+          width: 100%;
+          font-size: 0.82rem;
+          padding: 10px 8px;
+        }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
   function ensureImageControls() {
+    ensureResponsiveStyles();
+
     const copyBtn = el('copyChineseReportButton');
     if (copyBtn && !el('generateCockpitDarkBtn')) {
       const header = copyBtn.parentElement;
       const wrapper = document.createElement('div');
-      wrapper.className = 'action-row';
+      wrapper.className = 'action-row cockpit-actions-wrap';
       header.replaceChild(wrapper, copyBtn);
 
       const darkBtn = document.createElement('button');
@@ -188,7 +234,7 @@ const Cockpit = (() => {
       pendingBtn.id = 'generatePendingBilingualBtn';
       pendingBtn.type = 'button';
       pendingBtn.className = 'button button-danger';
-      pendingBtn.textContent = '⚠️ Pendências (PT/ZH)';
+      pendingBtn.textContent = '⚠️ Pendências PT/ZH';
       pendingBtn.addEventListener('click', () => {
         const currentTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'white' : 'dark';
         generateReportImage('pending', currentTheme, true, true);
@@ -207,12 +253,12 @@ const Cockpit = (() => {
       card.className = 'card';
       card.hidden = true;
       card.innerHTML = `
-        <div class="card-header" style="flex-wrap:wrap;gap:8px;">
-          <div>
+        <div class="card-header">
+          <div style="min-width:0;width:100%;">
             <h3 id="cockpitPreviewTitle" class="card-title">Imagem do Relatório Gerada (PNG)</h3>
-            <p class="card-sub" style="margin-top:2px;">Alterne entre Dark/White ou Geral/Pendências abaixo e toque em Baixar ou Compartilhar.</p>
+            <p class="card-sub" style="margin-top:2px;">Alterne entre Dark/White ou Geral/Pendências e baixe ou compartilhe.</p>
           </div>
-          <div class="action-row">
+          <div class="action-row cockpit-actions-wrap">
             <button id="previewModeGeneralBtn" class="button button-ghost" type="button">📊 Geral</button>
             <button id="previewModePendingBtn" class="button button-ghost" type="button">⚠️ Pendências</button>
             <button id="previewThemeDarkBtn" class="button button-ghost" type="button">🌙 Dark</button>
@@ -221,7 +267,7 @@ const Cockpit = (() => {
             <button id="downloadCockpitImageAgain" class="button button-cyan" type="button">⬇️ Baixar PNG</button>
           </div>
         </div>
-        <img id="cockpitGeneratedImg" alt="Relatório Logístico BYD" style="width:100%;border-radius:12px;margin-top:12px;border:1px solid var(--border);display:block;">
+        <img id="cockpitGeneratedImg" alt="Relatório Logístico BYD" style="width:100%;max-width:100%;border-radius:12px;margin-top:12px;border:1px solid var(--border);display:block;">
       `;
       const bilingualCard = el('cockpitBilingualCard')?.closest('.card');
       if (bilingualCard && bilingualCard.parentNode) {
@@ -596,11 +642,9 @@ const Cockpit = (() => {
   }
 
   function drawReportHeader(ctx, W, pal, font, m, isPendingMode) {
-    // Fundo principal
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, W, ctx.canvas.height);
 
-    // Logo BYD (canto superior esquerdo)
     ctx.save();
     ctx.fillStyle = pal.isWhite ? '#CBD5E1' : '#FFFFFF';
     ctx.beginPath();
@@ -617,7 +661,6 @@ const Cockpit = (() => {
     ctx.fillText('BYD', 92, 63);
     ctx.restore();
 
-    // Título central
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = pal.title;
@@ -640,7 +683,6 @@ const Cockpit = (() => {
       84
     );
 
-    // Banner
     roundRect(ctx, 30, 112, W - 60, 48, 12);
     ctx.fillStyle = isPendingMode ? pal.pendingBannerBg : pal.bannerBg;
     ctx.fill();
@@ -658,7 +700,6 @@ const Cockpit = (() => {
       142
     );
 
-    // 5 Cards de Metadados (Bilíngue PT / ZH)
     const metaCards = [
       { label: 'DATA / 日期', value: formatShortDate(m.targetDate) },
       { label: 'COORDENADOR / 协调员', value: m.coordinator },
@@ -706,7 +747,6 @@ const Cockpit = (() => {
 
     drawReportHeader(ctx, W, pal, font, m, false);
 
-    // 6 Cards de KPIs (2 linhas x 3 colunas)
     const gap = 16;
     const kpis = [
       {
@@ -786,14 +826,12 @@ const Cockpit = (() => {
       ctx.fillText(k.sub, x + 22, y + 114);
     });
 
-    // Título da Tabela de Lotes
     const tableTitleY = 582;
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.title;
     ctx.font = `900 17px ${font}`;
     ctx.fillText('ACOMPANHAMENTO DOS LOTES / 批次跟踪表', 30, tableTitleY);
 
-    // Container da Tabela
     const tableY = tableTitleY + 14;
     roundRect(ctx, 30, tableY, W - 60, tableH, 14);
     ctx.fillStyle = pal.tableBg;
@@ -802,7 +840,6 @@ const Cockpit = (() => {
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Cabeçalho da Tabela
     roundRect(ctx, 30, tableY, W - 60, 44, 14);
     ctx.fillStyle = pal.tableHeaderBg;
     ctx.fill();
@@ -870,7 +907,6 @@ const Cockpit = (() => {
       });
     }
 
-    // Card de Observações Operacionais
     const obsY = tableY + tableH + 22;
     const obsH = 195;
     roundRect(ctx, 30, obsY, W - 60, obsH, 16);
@@ -926,7 +962,6 @@ const Cockpit = (() => {
     const gap = 16;
     const openLots = m.openLots;
 
-    // Calcula altura dinâmica dos cards detalhados por lote pendente
     const lotCardsHeights = openLots.map((lot) => {
       const compCount = Math.max(1, lot.items.length);
       return 64 + compCount * 42 + 16;
@@ -948,7 +983,6 @@ const Cockpit = (() => {
 
     drawReportHeader(ctx, W, pal, font, m, true);
 
-    // 3 KPIs focados nas pendências
     const pendingKpis = [
       {
         title: 'LOTES EM ABERTO',
@@ -1003,7 +1037,6 @@ const Cockpit = (() => {
       ctx.fillText(k.sub, x + 22, y + 112);
     });
 
-    // Título da seção
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.title;
     ctx.font = `900 17px ${font}`;
@@ -1036,7 +1069,6 @@ const Cockpit = (() => {
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
-        // Cabeçalho do Card do Lote
         roundRect(ctx, 30, curY, W - 60, 56, 14);
         ctx.fillStyle = pal.tableHeaderBg;
         ctx.fill();
@@ -1047,7 +1079,6 @@ const Cockpit = (() => {
         const shiftTag = lot.shift ? `  [${lot.shift}]` : '';
         ctx.fillText(`#${String(idx + 1).padStart(2, '0')}  ${lot.label}${shiftTag}`, 52, curY + 35);
 
-        // Barra de progresso no cabeçalho do lote
         const barW = 240;
         const barH = 12;
         const barX = 760;
@@ -1066,7 +1097,6 @@ const Cockpit = (() => {
         ctx.font = `800 14px ${font}`;
         ctx.fillText(`${lot.pctText} (${lot.sent}/${lot.meta})`, barX + barW + 14, curY + 33);
 
-        // Badge de Saldo Pendente do Lote
         const badgeW = 220;
         const badgeH = 30;
         const bx = W - 52 - badgeW;
@@ -1080,7 +1110,6 @@ const Cockpit = (() => {
         ctx.font = `800 12.5px ${font}`;
         ctx.fillText(`FALTA: ${lot.balance} PAL. / 缺 ${lot.balance}`, bx + badgeW / 2, by + 20);
 
-        // Linhas dos componentes do lote
         lot.items.forEach((comp, cIdx) => {
           const cy = curY + 64 + cIdx * 42;
           if (cIdx > 0) {
@@ -1104,7 +1133,6 @@ const Cockpit = (() => {
           ctx.fillText(`Meta / 目标: ${comp.meta}`, 680, cy + 26);
           ctx.fillText(`Enviado / 已发: ${comp.sent}`, 900, cy + 26);
 
-          // Destaque do Saldo do Componente
           const statusW = 240;
           const statusH = 26;
           const sx = W - 52 - statusW;
@@ -1126,7 +1154,6 @@ const Cockpit = (() => {
       });
     }
 
-    // Card de Resumo Executivo Bilíngue
     roundRect(ctx, 30, obsY, W - 60, obsH, 16);
     ctx.fillStyle = pal.obsBg;
     ctx.fill();
