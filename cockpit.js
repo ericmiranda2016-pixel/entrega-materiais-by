@@ -9,14 +9,37 @@ const Cockpit = (() => {
     PBP: { total: 387, components: [{ name: 'Aramados altos e baixos', meta: 60 }, { name: 'Caixarias', meta: 87 }, { name: 'Jantes', meta: 240 }] }
   };
 
+  const COMPONENT_ZH = {
+    'aramados baixos': '低矮网箱',
+    'aramados altos': '高款网箱',
+    'aramados altos e baixos': '高低网箱',
+    'aramados de caixas': '箱式网架',
+    'caixarias': '木箱/纸箱料',
+    'escapamentos': '排气管',
+    'barcas': '料架/船型架',
+    'motores / eixos': '发动机/车桥',
+    'jantes': '轮毂'
+  };
+
   let latestRecords = [];
   let latestContext = {};
   let eventsBound = false;
-  let lastGeneratedPng = { dataUrl: '', filename: 'cockpit-byd.png', shiftDisplay: '' };
+  let lastGeneratedPng = {
+    dataUrl: '',
+    filename: 'cockpit-byd.png',
+    shiftDisplay: '',
+    mode: 'general',
+    theme: 'dark'
+  };
 
   const el = (id) => document.getElementById(id);
   const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+
+  function translateComponentZh(name) {
+    const key = String(name || '').trim().toLowerCase();
+    return COMPONENT_ZH[key] || '物料组件';
+  }
 
   function todayStr(date = new Date()) {
     const p = (n) => String(n).padStart(2, '0');
@@ -141,20 +164,39 @@ const Cockpit = (() => {
 
   function ensureImageControls() {
     const copyBtn = el('copyChineseReportButton');
-    if (copyBtn && !el('generateCockpitImageButton')) {
+    if (copyBtn && !el('generateCockpitDarkBtn')) {
       const header = copyBtn.parentElement;
       const wrapper = document.createElement('div');
       wrapper.className = 'action-row';
       header.replaceChild(wrapper, copyBtn);
 
-      const imgBtn = document.createElement('button');
-      imgBtn.id = 'generateCockpitImageButton';
-      imgBtn.type = 'button';
-      imgBtn.className = 'button button-primary';
-      imgBtn.textContent = '🖼️ Gerar Imagem (PNG)';
-      imgBtn.addEventListener('click', () => generateCockpitImage(true, true));
+      const darkBtn = document.createElement('button');
+      darkBtn.id = 'generateCockpitDarkBtn';
+      darkBtn.type = 'button';
+      darkBtn.className = 'button button-primary';
+      darkBtn.textContent = '🌙 Cockpit Dark';
+      darkBtn.addEventListener('click', () => generateReportImage('general', 'dark', true, true));
 
-      wrapper.appendChild(imgBtn);
+      const whiteBtn = document.createElement('button');
+      whiteBtn.id = 'generateCockpitWhiteBtn';
+      whiteBtn.type = 'button';
+      whiteBtn.className = 'button button-ghost';
+      whiteBtn.textContent = '☀️ Cockpit White';
+      whiteBtn.addEventListener('click', () => generateReportImage('general', 'white', true, true));
+
+      const pendingBtn = document.createElement('button');
+      pendingBtn.id = 'generatePendingBilingualBtn';
+      pendingBtn.type = 'button';
+      pendingBtn.className = 'button button-danger';
+      pendingBtn.textContent = '⚠️ Pendências (PT/ZH)';
+      pendingBtn.addEventListener('click', () => {
+        const currentTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'white' : 'dark';
+        generateReportImage('pending', currentTheme, true, true);
+      });
+
+      wrapper.appendChild(darkBtn);
+      wrapper.appendChild(whiteBtn);
+      wrapper.appendChild(pendingBtn);
       wrapper.appendChild(copyBtn);
     }
 
@@ -167,15 +209,19 @@ const Cockpit = (() => {
       card.innerHTML = `
         <div class="card-header" style="flex-wrap:wrap;gap:8px;">
           <div>
-            <h3 class="card-title">Imagem do Cockpit Gerada (PNG)</h3>
-            <p class="card-sub" style="margin-top:2px;">Toque em Compartilhar/Salvar ou segure o dedo sobre a imagem para salvar na Galeria.</p>
+            <h3 id="cockpitPreviewTitle" class="card-title">Imagem do Relatório Gerada (PNG)</h3>
+            <p class="card-sub" style="margin-top:2px;">Alterne entre Dark/White ou Geral/Pendências abaixo e toque em Baixar ou Compartilhar.</p>
           </div>
           <div class="action-row">
-            <button id="shareCockpitImageBtn" class="button button-primary" type="button">📤 Compartilhar / Salvar</button>
+            <button id="previewModeGeneralBtn" class="button button-ghost" type="button">📊 Geral</button>
+            <button id="previewModePendingBtn" class="button button-ghost" type="button">⚠️ Pendências</button>
+            <button id="previewThemeDarkBtn" class="button button-ghost" type="button">🌙 Dark</button>
+            <button id="previewThemeWhiteBtn" class="button button-ghost" type="button">☀️ White</button>
+            <button id="shareCockpitImageBtn" class="button button-primary" type="button">📤 Compartilhar</button>
             <button id="downloadCockpitImageAgain" class="button button-cyan" type="button">⬇️ Baixar PNG</button>
           </div>
         </div>
-        <img id="cockpitGeneratedImg" alt="Cockpit Logístico BYD" style="width:100%;border-radius:12px;margin-top:12px;border:1px solid var(--border);display:block;">
+        <img id="cockpitGeneratedImg" alt="Relatório Logístico BYD" style="width:100%;border-radius:12px;margin-top:12px;border:1px solid var(--border);display:block;">
       `;
       const bilingualCard = el('cockpitBilingualCard')?.closest('.card');
       if (bilingualCard && bilingualCard.parentNode) {
@@ -183,21 +229,51 @@ const Cockpit = (() => {
       } else {
         cockpitView.appendChild(card);
       }
+
+      el('previewModeGeneralBtn')?.addEventListener('click', () => {
+        generateReportImage('general', lastGeneratedPng.theme, false, false);
+      });
+      el('previewModePendingBtn')?.addEventListener('click', () => {
+        generateReportImage('pending', lastGeneratedPng.theme, false, false);
+      });
+      el('previewThemeDarkBtn')?.addEventListener('click', () => {
+        generateReportImage(lastGeneratedPng.mode, 'dark', false, false);
+      });
+      el('previewThemeWhiteBtn')?.addEventListener('click', () => {
+        generateReportImage(lastGeneratedPng.mode, 'white', false, false);
+      });
       el('shareCockpitImageBtn')?.addEventListener('click', () => {
         if (lastGeneratedPng.dataUrl) {
           saveOrSharePng(lastGeneratedPng.dataUrl, lastGeneratedPng.filename, lastGeneratedPng.shiftDisplay, true);
         } else {
-          generateCockpitImage(true, true);
+          generateReportImage('general', 'dark', true, true);
         }
       });
       el('downloadCockpitImageAgain')?.addEventListener('click', () => {
         if (lastGeneratedPng.dataUrl) {
           saveOrSharePng(lastGeneratedPng.dataUrl, lastGeneratedPng.filename, lastGeneratedPng.shiftDisplay, false);
         } else {
-          generateCockpitImage(true, false);
+          generateReportImage('general', 'dark', true, false);
         }
       });
     }
+  }
+
+  function updatePreviewToolbarState() {
+    const isGeneral = lastGeneratedPng.mode === 'general';
+    const isDark = lastGeneratedPng.theme === 'dark';
+
+    const titleEl = el('cockpitPreviewTitle');
+    if (titleEl) {
+      const modeName = isGeneral ? 'Cockpit Geral' : 'Pendências de Lotes (PT/ZH)';
+      const themeName = isDark ? 'Dark' : 'White';
+      titleEl.textContent = `${modeName} · Versão ${themeName} (PNG)`;
+    }
+
+    el('previewModeGeneralBtn')?.classList.toggle('button-cyan', isGeneral);
+    el('previewModePendingBtn')?.classList.toggle('button-cyan', !isGeneral);
+    el('previewThemeDarkBtn')?.classList.toggle('button-cyan', isDark);
+    el('previewThemeWhiteBtn')?.classList.toggle('button-cyan', !isDark);
   }
 
   function bindEvents() {
@@ -356,15 +432,31 @@ const Cockpit = (() => {
       totalSent += sent;
       return {
         index: String(idx + 1).padStart(2, '0'),
+        name: l.name,
+        model: l.model,
+        shift: l.shift,
         label: l.name.toUpperCase().includes(l.model) ? l.name : `${l.name} - ${l.model}`,
         meta,
         sent,
         balance,
+        pctNum,
         pctText: `${pctNum % 1 === 0 ? pctNum.toFixed(0) : pctNum.toFixed(1).replace('.', ',')}%`,
         isDone,
+        items: l.items.map((c) => ({
+          name: c.name,
+          zh: translateComponentZh(c.name),
+          meta: Number(c.meta) || 0,
+          sent: Number(c.sent) || 0,
+          balance: Math.max(0, (Number(c.meta) || 0) - (Number(c.sent) || 0))
+        })),
         status: isDone ? 'CONCLUÍDO / 已完成' : (sent > 0 ? 'EM ANDAMENTO / 进行中' : 'PENDENTE / 待发')
       };
     });
+
+    const openLots = lotRows.filter((r) => !r.isDone);
+    const openLotsMeta = openLots.reduce((s, r) => s + r.meta, 0);
+    const openLotsSent = openLots.reduce((s, r) => s + r.sent, 0);
+    const openLotsBalance = openLots.reduce((s, r) => s + r.balance, 0);
 
     const balance = Math.max(0, totalMeta - totalSent);
     const pendingLots = Math.max(0, lots.length - doneLots);
@@ -400,7 +492,95 @@ const Cockpit = (() => {
       pctStr,
       palletsPerHour,
       totalTrips,
-      lotRows
+      lotRows,
+      openLots,
+      openLotsMeta,
+      openLotsSent,
+      openLotsBalance
+    };
+  }
+
+  function getPalette(theme = 'dark') {
+    if (theme === 'white') {
+      return {
+        isWhite: true,
+        bg: '#F1F5F9',
+        title: '#0F172A',
+        subtitle: '#475569',
+        bannerBg: '#FEF3C7',
+        bannerBorder: '#F59E0B',
+        bannerText: '#92400E',
+        pendingBannerBg: '#FEE2E2',
+        pendingBannerBorder: '#EF4444',
+        pendingBannerText: '#991B1B',
+        metaBg: '#FFFFFF',
+        metaBorder: '#CBD5E1',
+        metaLabel: '#64748B',
+        metaValue: '#0F172A',
+        tableBg: '#FFFFFF',
+        tableHeaderBg: '#E2E8F0',
+        tableBorder: '#CBD5E1',
+        tableHeaderText: '#334155',
+        tableText: '#0F172A',
+        mutedText: '#475569',
+        trackBg: '#E2E8F0',
+        obsBg: '#FFFFFF',
+        obsBorder: '#CBD5E1',
+        obsTitle: '#0F172A',
+        obsText: '#1E293B',
+        obsLine: '#E2E8F0',
+        watermark: '#FEE2E2',
+        footerText: '#475569',
+        kpis: {
+          slate: { bg: '#E2E8F0', border: '#94A3B8', title: '#1E293B', zh: '#475569', val: '#0F172A', sub: '#334155' },
+          green: { bg: '#DCFCE7', border: '#22C55E', title: '#14532D', zh: '#166534', val: '#15803D', sub: '#166534' },
+          red: { bg: '#FEE2E2', border: '#EF4444', title: '#7F1D1D', zh: '#991B1B', val: '#B91C1C', sub: '#991B1B' },
+          purple: { bg: '#F3E8FF', border: '#A855F7', title: '#4C1D95', zh: '#5B21B6', val: '#6D28D9', sub: '#5B21B6' },
+          teal: { bg: '#CCFBF1', border: '#14B8A6', title: '#134E4A', zh: '#115E59', val: '#0F766E', sub: '#115E59' },
+          blue: { bg: '#DBEAFE', border: '#3B82F6', title: '#1E3A8A', zh: '#1D4ED8', val: '#1D4ED8', sub: '#1E40AF' },
+          amber: { bg: '#FEF3C7', border: '#F59E0B', title: '#78350F', zh: '#92400E', val: '#B45309', sub: '#92400E' }
+        }
+      };
+    }
+
+    return {
+      isWhite: false,
+      bg: '#070C17',
+      title: '#FFFFFF',
+      subtitle: '#94A3B8',
+      bannerBg: '#6C370C',
+      bannerBorder: '#C26D1F',
+      bannerText: '#FEF3C7',
+      pendingBannerBg: '#7F1D1D',
+      pendingBannerBorder: '#EF4444',
+      pendingBannerText: '#FEE2E2',
+      metaBg: '#FFFFFF',
+      metaBorder: '#E2E8F0',
+      metaLabel: '#64748B',
+      metaValue: '#0F172A',
+      tableBg: '#0D1526',
+      tableHeaderBg: '#141E33',
+      tableBorder: '#1E293B',
+      tableHeaderText: '#94A3B8',
+      tableText: '#E2E8F0',
+      mutedText: '#94A3B8',
+      trackBg: '#1E293B',
+      obsBg: '#FFFFFF',
+      obsBorder: '#E2E8F0',
+      obsTitle: '#0F172A',
+      obsText: '#1E293B',
+      obsLine: '#E2E8F0',
+      watermark: '#F1D4D6',
+      footerText: '#94A3B8',
+      kpis: {
+        slate: { bg: '#3B4859', border: '#64748B', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
+        green: { bg: '#165B33', border: '#22C55E', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
+        red: { bg: '#7F1D1D', border: '#EF4444', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
+        purple: { bg: '#4C1D95', border: '#A855F7', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
+        teal: { bg: '#0F5E4E', border: '#14B8A6', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
+        blue: { bg: '#1E3A8A', border: '#3B82F6', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
+        amber: { bg: '#78350F', border: '#F59E0B', title: '#FEF3C7', zh: '#FDE68A', val: '#FFFFFF', sub: '#FDE68A' }
+      }
     };
   }
 
@@ -415,32 +595,14 @@ const Cockpit = (() => {
     ctx.closePath();
   }
 
-  function generateCockpitImage(download = false, preferShare = true) {
-    const catalog = catalogMap(latestContext);
-    const dayRecords = filterRecordsList(false);
-    const lots = buildLotStats(catalog);
-    const m = computeMetrics(dayRecords, lots);
-
-    const W = 1400;
-    const rowH = 46;
-    const rowsCount = Math.max(1, m.lotRows.length);
-    const tableBodyH = rowsCount * rowH + 16;
-    const tableH = 44 + tableBodyH;
-    const H = 640 + tableH + 250;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = W;
-    canvas.height = H;
-    const ctx = canvas.getContext('2d');
-    const font = '"Segoe UI", Roboto, "Microsoft YaHei", Arial, sans-serif';
-
+  function drawReportHeader(ctx, W, pal, font, m, isPendingMode) {
     // Fundo principal
-    ctx.fillStyle = '#070C17';
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, W, ctx.canvas.height);
 
     // Logo BYD (canto superior esquerdo)
     ctx.save();
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = pal.isWhite ? '#CBD5E1' : '#FFFFFF';
     ctx.beginPath();
     ctx.ellipse(92, 62, 62, 34, 0, 0, Math.PI * 2);
     ctx.fill();
@@ -458,27 +620,45 @@ const Cockpit = (() => {
     // Título central
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = pal.title;
     ctx.font = `900 30px ${font}`;
-    ctx.fillText('COCKPIT LOGÍSTICO - ENTREGA DE MATERIAIS', W / 2, 56);
+    ctx.fillText(
+      isPendingMode
+        ? 'RELATÓRIO DE PENDÊNCIAS DE LOTES - ENTREGA DE MATERIAIS'
+        : 'COCKPIT LOGÍSTICO - ENTREGA DE MATERIAIS',
+      W / 2,
+      56
+    );
 
-    ctx.fillStyle = '#94A3B8';
+    ctx.fillStyle = pal.subtitle;
     ctx.font = `700 18px ${font}`;
-    ctx.fillText('物流驾驶舱 - 物料配送', W / 2, 84);
+    ctx.fillText(
+      isPendingMode
+        ? '物流驾驶舱 · 批次待发物料报告 (中葡双语版)'
+        : '物流驾驶舱 - 物料配送',
+      W / 2,
+      84
+    );
 
-    // Banner Relatório Diário
+    // Banner
     roundRect(ctx, 30, 112, W - 60, 48, 12);
-    ctx.fillStyle = '#6C370C';
+    ctx.fillStyle = isPendingMode ? pal.pendingBannerBg : pal.bannerBg;
     ctx.fill();
-    ctx.strokeStyle = '#C26D1F';
+    ctx.strokeStyle = isPendingMode ? pal.pendingBannerBorder : pal.bannerBorder;
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    ctx.fillStyle = '#FEF3C7';
+    ctx.fillStyle = isPendingMode ? pal.pendingBannerText : pal.bannerText;
     ctx.font = `800 18px ${font}`;
-    ctx.fillText('RELATÓRIO DIÁRIO DE EXPEDIÇÃO / 每日发运报告', W / 2, 142);
+    ctx.fillText(
+      isPendingMode
+        ? 'PENDÊNCIAS EM ABERTO PARA PASSAGEM / COBRANÇA · 待处理未完成批次明细'
+        : 'RELATÓRIO DIÁRIO DE EXPEDIÇÃO / 每日发运报告',
+      W / 2,
+      142
+    );
 
-    // 5 Cards brancos de Metadados (Bilíngue PT / ZH)
+    // 5 Cards de Metadados (Bilíngue PT / ZH)
     const metaCards = [
       { label: 'DATA / 日期', value: formatShortDate(m.targetDate) },
       { label: 'COORDENADOR / 协调员', value: m.coordinator },
@@ -492,68 +672,84 @@ const Cockpit = (() => {
       const x = 30 + i * (metaW + gap);
       const y = 178;
       roundRect(ctx, x, y, metaW, 82, 14);
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = pal.metaBg;
       ctx.fill();
+      if (pal.isWhite) {
+        ctx.strokeStyle = pal.metaBorder;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
 
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#64748B';
+      ctx.fillStyle = pal.metaLabel;
       ctx.font = `800 12px ${font}`;
       ctx.fillText(c.label, x + 18, y + 28);
 
-      ctx.fillStyle = '#0F172A';
+      ctx.fillStyle = pal.metaValue;
       ctx.font = `800 22px ${font}`;
       ctx.fillText(String(c.value).slice(0, 20), x + 18, y + 60);
     });
+  }
+
+  function drawGeneralCockpitCanvas(m, pal, font) {
+    const W = 1400;
+    const rowH = 46;
+    const rowsCount = Math.max(1, m.lotRows.length);
+    const tableBodyH = rowsCount * rowH + 16;
+    const tableH = 44 + tableBodyH;
+    const H = 640 + tableH + 250;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+
+    drawReportHeader(ctx, W, pal, font, m, false);
 
     // 6 Cards de KPIs (2 linhas x 3 colunas)
+    const gap = 16;
     const kpis = [
       {
         title: 'TOTAL PALETES PROGRAMADOS',
         zh: '计划总托盘数',
         val: String(m.totalMeta),
         sub: 'Paletes / 托盘',
-        bg: '#3B4859',
-        border: '#64748B'
+        style: pal.kpis.slate
       },
       {
         title: 'ENVIADO PARA O PISO',
         zh: '已发运至产线',
         val: String(m.totalSent),
         sub: `Paletes / 托盘 (Hoje: ${m.todayPallets})`,
-        bg: '#165B33',
-        border: '#22C55E'
+        style: pal.kpis.green
       },
       {
         title: 'SALDO PENDENTE GERAL',
         zh: '总待发余额',
         val: String(m.balance),
         sub: 'Paletes / 托盘',
-        bg: '#7F1D1D',
-        border: '#EF4444'
+        style: pal.kpis.red
       },
       {
         title: 'LOTES CONCLUÍDOS',
         zh: '已完成批次',
         val: `${m.doneLots} de ${m.totalLots}`,
         sub: 'Lotes / 批次',
-        bg: '#4C1D95',
-        border: '#A855F7'
+        style: pal.kpis.purple
       },
       {
         title: 'PROGRESSO GERAL',
         zh: '总体进度',
         val: `${m.pctStr}%`,
         sub: 'Meta consolidada / 综合达成率',
-        bg: '#0F5E4E',
-        border: '#14B8A6'
+        style: pal.kpis.teal
       },
       {
         title: 'PALETES / HORA',
         zh: '每小时发运',
         val: String(m.palletsPerHour),
         sub: `Paletes / 小时 (${m.totalTrips} viagens / 车次)`,
-        bg: '#1E3A8A',
-        border: '#3B82F6'
+        style: pal.kpis.blue
       }
     ];
 
@@ -566,26 +762,26 @@ const Cockpit = (() => {
       const y = 282 + row * (kpiH + gap);
 
       roundRect(ctx, x, y, kpiW, kpiH, 16);
-      ctx.fillStyle = k.bg;
+      ctx.fillStyle = k.style.bg;
       ctx.fill();
-      ctx.strokeStyle = k.border;
+      ctx.strokeStyle = k.style.border;
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#E2E8F0';
+      ctx.fillStyle = k.style.title;
       ctx.font = `800 13px ${font}`;
       ctx.fillText(k.title, x + 22, y + 28);
 
-      ctx.fillStyle = '#CBD5E1';
+      ctx.fillStyle = k.style.zh;
       ctx.font = `600 13px ${font}`;
       ctx.fillText(k.zh, x + 22, y + 48);
 
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = k.style.val;
       ctx.font = `900 40px ${font}`;
       ctx.fillText(k.val, x + 22, y + 92);
 
-      ctx.fillStyle = '#CBD5E1';
+      ctx.fillStyle = k.style.sub;
       ctx.font = `600 13px ${font}`;
       ctx.fillText(k.sub, x + 22, y + 114);
     });
@@ -593,22 +789,22 @@ const Cockpit = (() => {
     // Título da Tabela de Lotes
     const tableTitleY = 582;
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = pal.title;
     ctx.font = `900 17px ${font}`;
     ctx.fillText('ACOMPANHAMENTO DOS LOTES / 批次跟踪表', 30, tableTitleY);
 
     // Container da Tabela
     const tableY = tableTitleY + 14;
     roundRect(ctx, 30, tableY, W - 60, tableH, 14);
-    ctx.fillStyle = '#0D1526';
+    ctx.fillStyle = pal.tableBg;
     ctx.fill();
-    ctx.strokeStyle = '#1E293B';
+    ctx.strokeStyle = pal.tableBorder;
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
     // Cabeçalho da Tabela
     roundRect(ctx, 30, tableY, W - 60, 44, 14);
-    ctx.fillStyle = '#141E33';
+    ctx.fillStyle = pal.tableHeaderBg;
     ctx.fill();
 
     const cols = [
@@ -621,7 +817,7 @@ const Cockpit = (() => {
       { label: 'STATUS OPERACIONAL / 运行状态', x: 1225, align: 'center' }
     ];
 
-    ctx.fillStyle = '#94A3B8';
+    ctx.fillStyle = pal.tableHeaderText;
     ctx.font = `800 13px ${font}`;
     cols.forEach((c) => {
       ctx.textAlign = c.align;
@@ -630,21 +826,21 @@ const Cockpit = (() => {
 
     if (!m.lotRows.length) {
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#94A3B8';
+      ctx.fillStyle = pal.mutedText;
       ctx.font = `600 15px ${font}`;
       ctx.fillText('Nenhum lote ativo cadastrado para este turno/filtro.', W / 2, tableY + 44 + tableBodyH / 2 + 5);
     } else {
       m.lotRows.forEach((r, idx) => {
         const ry = tableY + 44 + idx * rowH;
         if (idx > 0) {
-          ctx.strokeStyle = '#1E293B';
+          ctx.strokeStyle = pal.tableBorder;
           ctx.beginPath();
           ctx.moveTo(46, ry);
           ctx.lineTo(W - 46, ry);
           ctx.stroke();
         }
 
-        ctx.fillStyle = '#E2E8F0';
+        ctx.fillStyle = pal.tableText;
         ctx.font = `700 14px ${font}`;
         ctx.textAlign = 'center';
         ctx.fillText(r.index, 75, ry + 29);
@@ -660,13 +856,12 @@ const Cockpit = (() => {
         ctx.fillText(String(r.balance), 860, ry + 29);
         ctx.fillText(r.pctText, 1020, ry + 29);
 
-        // Badge de Status
         const badgeW = 210;
         const badgeH = 28;
         const bx = 1225 - badgeW / 2;
         const by = ry + 10;
         roundRect(ctx, bx, by, badgeW, badgeH, 6);
-        ctx.fillStyle = r.isDone ? '#15803D' : (r.sent > 0 ? '#1D4ED8' : '#92400E');
+        ctx.fillStyle = r.isDone ? '#15803D' : (r.sent > 0 ? '#1D4ED8' : '#B45309');
         ctx.fill();
 
         ctx.fillStyle = '#FFFFFF';
@@ -675,25 +870,30 @@ const Cockpit = (() => {
       });
     }
 
-    // Card Branco de Observações Operacionais
+    // Card de Observações Operacionais
     const obsY = tableY + tableH + 22;
     const obsH = 195;
     roundRect(ctx, 30, obsY, W - 60, obsH, 16);
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = pal.obsBg;
     ctx.fill();
+    if (pal.isWhite) {
+      ctx.strokeStyle = pal.obsBorder;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#0F172A';
+    ctx.fillStyle = pal.obsTitle;
     ctx.font = `900 16px ${font}`;
     ctx.fillText('OBSERVAÇÕES OPERACIONAIS / 运行备注', 58, obsY + 34);
 
-    ctx.fillStyle = '#1E293B';
+    ctx.fillStyle = pal.obsText;
     ctx.font = `600 14px ${font}`;
     ctx.fillText(`Atingido: ${m.pctStr}% do programado (${m.totalSent} de ${m.totalMeta} paletes).`, 58, obsY + 62);
     ctx.fillText(`Lotes concluídos: ${m.doneLots} de ${m.totalLots}.`, 58, obsY + 84);
     ctx.fillText(`Lotes com saldo pendente: ${m.pendingLots} (${m.balance} paletes).`, 58, obsY + 106);
 
-    ctx.strokeStyle = '#E2E8F0';
+    ctx.strokeStyle = pal.obsLine;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(58, obsY + 118);
@@ -704,37 +904,334 @@ const Cockpit = (() => {
     ctx.fillText(`已完成批次：${m.doneLots} / ${m.totalLots}。`, 58, obsY + 162);
     ctx.fillText(`待发批次：${m.pendingLots}，总待发余额：${m.balance} 托盘。`, 58, obsY + 184);
 
-    // Marca d'água BYD no card branco
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#F1D4D6';
+    ctx.fillStyle = pal.watermark;
     ctx.font = `900 34px ${font}`;
     ctx.fillText('BYD', W - 60, obsY + 178);
 
-    // Rodapé externo
     const footY = obsY + obsH + 24;
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#94A3B8';
+    ctx.fillStyle = pal.footerText;
     ctx.font = `800 13px ${font}`;
     ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL', 30, footY);
 
     ctx.textAlign = 'right';
     ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 30, footY);
 
+    return canvas;
+  }
+
+  function drawPendingLotsBilingualCanvas(m, pal, font) {
+    const W = 1400;
+    const gap = 16;
+    const openLots = m.openLots;
+
+    // Calcula altura dinâmica dos cards detalhados por lote pendente
+    const lotCardsHeights = openLots.map((lot) => {
+      const compCount = Math.max(1, lot.items.length);
+      return 64 + compCount * 42 + 16;
+    });
+    const totalCardsAreaH = openLots.length
+      ? lotCardsHeights.reduce((sum, h) => sum + h + 16, 0)
+      : 110;
+
+    const sectionTitleY = 442;
+    const listStartY = sectionTitleY + 18;
+    const obsY = listStartY + totalCardsAreaH + 10;
+    const obsH = 175;
+    const H = obsY + obsH + 46;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+
+    drawReportHeader(ctx, W, pal, font, m, true);
+
+    // 3 KPIs focados nas pendências
+    const pendingKpis = [
+      {
+        title: 'LOTES EM ABERTO',
+        zh: '待完成批次数量',
+        val: `${openLots.length} lote(s)`,
+        sub: `De ${m.totalLots} lotes ativos / 共 ${m.totalLots} 批次`,
+        style: pal.kpis.amber
+      },
+      {
+        title: 'SALDO TOTAL PENDENTE',
+        zh: '总待发托盘余额',
+        val: `${m.openLotsBalance} paletes`,
+        sub: 'Faltam entregar ao piso / 剩余待配送托盘',
+        style: pal.kpis.red
+      },
+      {
+        title: 'JÁ ENVIADO (NOS ABERTOS)',
+        zh: '未完成批次已发数量',
+        val: `${m.openLotsSent} / ${m.openLotsMeta}`,
+        sub: `Paletes atendidos / 已配送比例`,
+        style: pal.kpis.blue
+      }
+    ];
+
+    const kpiW = (W - 60 - gap * 2) / 3;
+    const kpiH = 124;
+    pendingKpis.forEach((k, i) => {
+      const x = 30 + i * (kpiW + gap);
+      const y = 282;
+      roundRect(ctx, x, y, kpiW, kpiH, 16);
+      ctx.fillStyle = k.style.bg;
+      ctx.fill();
+      ctx.strokeStyle = k.style.border;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = k.style.title;
+      ctx.font = `800 13px ${font}`;
+      ctx.fillText(k.title, x + 22, y + 28);
+
+      ctx.fillStyle = k.style.zh;
+      ctx.font = `600 13px ${font}`;
+      ctx.fillText(k.zh, x + 22, y + 48);
+
+      ctx.fillStyle = k.style.val;
+      ctx.font = `900 36px ${font}`;
+      ctx.fillText(k.val, x + 22, y + 90);
+
+      ctx.fillStyle = k.style.sub;
+      ctx.font = `600 12.5px ${font}`;
+      ctx.fillText(k.sub, x + 22, y + 112);
+    });
+
+    // Título da seção
+    ctx.textAlign = 'left';
+    ctx.fillStyle = pal.title;
+    ctx.font = `900 17px ${font}`;
+    ctx.fillText('DETALHAMENTO DOS LOTES EM ABERTO POR COMPONENTE / 待发批次及物料明细', 30, sectionTitleY);
+
+    if (!openLots.length) {
+      roundRect(ctx, 30, listStartY, W - 60, 90, 14);
+      ctx.fillStyle = pal.kpis.green.bg;
+      ctx.fill();
+      ctx.strokeStyle = pal.kpis.green.border;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = pal.kpis.green.val;
+      ctx.font = `900 18px ${font}`;
+      ctx.fillText(
+        '✅ NENHUM LOTE PENDENTE NO PÁTIO · 现场无待发批次 (100% Concluído)',
+        W / 2,
+        listStartY + 52
+      );
+    } else {
+      let curY = listStartY;
+      openLots.forEach((lot, idx) => {
+        const cardH = lotCardsHeights[idx];
+        roundRect(ctx, 30, curY, W - 60, cardH, 14);
+        ctx.fillStyle = pal.tableBg;
+        ctx.fill();
+        ctx.strokeStyle = pal.tableBorder;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Cabeçalho do Card do Lote
+        roundRect(ctx, 30, curY, W - 60, 56, 14);
+        ctx.fillStyle = pal.tableHeaderBg;
+        ctx.fill();
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = pal.title;
+        ctx.font = `900 17px ${font}`;
+        const shiftTag = lot.shift ? `  [${lot.shift}]` : '';
+        ctx.fillText(`#${String(idx + 1).padStart(2, '0')}  ${lot.label}${shiftTag}`, 52, curY + 35);
+
+        // Barra de progresso no cabeçalho do lote
+        const barW = 240;
+        const barH = 12;
+        const barX = 760;
+        const barY = curY + 22;
+        roundRect(ctx, barX, barY, barW, barH, 6);
+        ctx.fillStyle = pal.trackBg;
+        ctx.fill();
+        if (lot.pctNum > 0) {
+          roundRect(ctx, barX, barY, Math.max(10, (barW * lot.pctNum) / 100), barH, 6);
+          ctx.fillStyle = '#0EA5E9';
+          ctx.fill();
+        }
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = pal.tableText;
+        ctx.font = `800 14px ${font}`;
+        ctx.fillText(`${lot.pctText} (${lot.sent}/${lot.meta})`, barX + barW + 14, curY + 33);
+
+        // Badge de Saldo Pendente do Lote
+        const badgeW = 220;
+        const badgeH = 30;
+        const bx = W - 52 - badgeW;
+        const by = curY + 13;
+        roundRect(ctx, bx, by, badgeW, badgeH, 7);
+        ctx.fillStyle = '#DC2626';
+        ctx.fill();
+
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `800 12.5px ${font}`;
+        ctx.fillText(`FALTA: ${lot.balance} PAL. / 缺 ${lot.balance}`, bx + badgeW / 2, by + 20);
+
+        // Linhas dos componentes do lote
+        lot.items.forEach((comp, cIdx) => {
+          const cy = curY + 64 + cIdx * 42;
+          if (cIdx > 0) {
+            ctx.strokeStyle = pal.tableBorder;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(52, cy);
+            ctx.lineTo(W - 52, cy);
+            ctx.stroke();
+          }
+
+          const hasPending = comp.balance > 0;
+          ctx.textAlign = 'left';
+          ctx.fillStyle = hasPending ? pal.tableText : pal.mutedText;
+          ctx.font = `800 14px ${font}`;
+          ctx.fillText(`• ${comp.name}  (${comp.zh})`, 56, cy + 26);
+
+          ctx.textAlign = 'center';
+          ctx.fillStyle = pal.mutedText;
+          ctx.font = `700 13.5px ${font}`;
+          ctx.fillText(`Meta / 目标: ${comp.meta}`, 680, cy + 26);
+          ctx.fillText(`Enviado / 已发: ${comp.sent}`, 900, cy + 26);
+
+          // Destaque do Saldo do Componente
+          const statusW = 240;
+          const statusH = 26;
+          const sx = W - 52 - statusW;
+          const sy = cy + 8;
+          roundRect(ctx, sx, sy, statusW, statusH, 6);
+          ctx.fillStyle = hasPending ? (pal.isWhite ? '#FEE2E2' : '#7F1D1D') : (pal.isWhite ? '#DCFCE7' : '#14532D');
+          ctx.fill();
+
+          ctx.fillStyle = hasPending ? (pal.isWhite ? '#B91C1C' : '#FCA5A5') : (pal.isWhite ? '#15803D' : '#86EFAC');
+          ctx.font = `800 12.5px ${font}`;
+          ctx.fillText(
+            hasPending ? `PENDENTE: ${comp.balance} / 待发 ${comp.balance}` : 'OK · CONCLUÍDO / 已完成',
+            sx + statusW / 2,
+            sy + 17
+          );
+        });
+
+        curY += cardH + 16;
+      });
+    }
+
+    // Card de Resumo Executivo Bilíngue
+    roundRect(ctx, 30, obsY, W - 60, obsH, 16);
+    ctx.fillStyle = pal.obsBg;
+    ctx.fill();
+    if (pal.isWhite) {
+      ctx.strokeStyle = pal.obsBorder;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = pal.obsTitle;
+    ctx.font = `900 16px ${font}`;
+    ctx.fillText('RESUMO DE PENDÊNCIAS PARA GESTÃO / 管理层待发物料汇总', 58, obsY + 34);
+
+    ctx.fillStyle = pal.obsText;
+    ctx.font = `600 14px ${font}`;
+    ctx.fillText(
+      `Total de lotes em aberto: ${openLots.length} lote(s) | Saldo total a entregar: ${m.openLotsBalance} paletes.`,
+      58,
+      obsY + 62
+    );
+    ctx.fillText(
+      `Progresso nos lotes abertos: ${m.openLotsSent} de ${m.openLotsMeta} paletes já enviados ao piso.`,
+      58,
+      obsY + 84
+    );
+
+    ctx.strokeStyle = pal.obsLine;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(58, obsY + 98);
+    ctx.lineTo(W - 180, obsY + 98);
+    ctx.stroke();
+
+    ctx.fillText(
+      `当前未完成批次共 ${openLots.length} 个，总待发物料余额为 ${m.openLotsBalance} 托盘。`,
+      58,
+      obsY + 124
+    );
+    ctx.fillText(
+      `未完成批次已配送 ${m.openLotsSent} / ${m.openLotsMeta} 托盘，请下一班次优先安排发运。`,
+      58,
+      obsY + 148
+    );
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = pal.watermark;
+    ctx.font = `900 34px ${font}`;
+    ctx.fillText('BYD', W - 60, obsY + 156);
+
+    const footY = obsY + obsH + 24;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = pal.footerText;
+    ctx.font = `800 13px ${font}`;
+    ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL · RELATÓRIO DE PENDÊNCIAS', 30, footY);
+
+    ctx.textAlign = 'right';
+    ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 30, footY);
+
+    return canvas;
+  }
+
+  function generateReportImage(mode = 'general', theme = 'dark', download = false, preferShare = true) {
+    const normalizedMode = mode === 'pending' ? 'pending' : 'general';
+    const normalizedTheme = theme === 'white' ? 'white' : 'dark';
+
+    const catalog = catalogMap(latestContext);
+    const dayRecords = filterRecordsList(false);
+    const lots = buildLotStats(catalog);
+    const m = computeMetrics(dayRecords, lots);
+    const pal = getPalette(normalizedTheme);
+    const font = '"Segoe UI", Roboto, "Microsoft YaHei", Arial, sans-serif';
+
+    const canvas = normalizedMode === 'pending'
+      ? drawPendingLotsBilingualCanvas(m, pal, font)
+      : drawGeneralCockpitCanvas(m, pal, font);
+
     const dataUrl = canvas.toDataURL('image/png');
     const slugShift = m.shiftDisplay.toLowerCase().replace(/\s+/g, '-');
-    const filename = `cockpit-byd-${m.targetDate.replace(/-/g, '')}-${slugShift}.png`;
-    lastGeneratedPng = { dataUrl, filename, shiftDisplay: m.shiftDisplay };
+    const prefix = normalizedMode === 'pending' ? 'pendencias-lotes-byd' : 'cockpit-byd-geral';
+    const filename = `${prefix}-${normalizedTheme}-${m.targetDate.replace(/-/g, '')}-${slugShift}.png`;
+
+    lastGeneratedPng = {
+      dataUrl,
+      filename,
+      shiftDisplay: m.shiftDisplay,
+      mode: normalizedMode,
+      theme: normalizedTheme
+    };
 
     const previewCard = el('cockpitImagePreviewCard');
     const previewImg = el('cockpitGeneratedImg');
     if (previewCard && previewImg) {
       previewImg.src = dataUrl;
       previewCard.hidden = false;
+      updatePreviewToolbarState();
     }
 
     if (download) {
       saveOrSharePng(dataUrl, filename, m.shiftDisplay, preferShare);
     }
+  }
+
+  function generateCockpitImage(download = false, preferShare = true) {
+    generateReportImage(lastGeneratedPng.mode || 'general', lastGeneratedPng.theme || 'dark', download, preferShare);
   }
 
   function renderHeaderMeta(dayRecords, lots) {
@@ -971,7 +1468,7 @@ const Cockpit = (() => {
     renderAuditTable(allDayRecords);
 
     if (el('cockpitImagePreviewCard') && !el('cockpitImagePreviewCard').hidden) {
-      generateCockpitImage(false);
+      generateReportImage(lastGeneratedPng.mode, lastGeneratedPng.theme, false, false);
     }
   }
 
@@ -987,7 +1484,12 @@ const Cockpit = (() => {
     bindEvents();
   }
 
-  return { update, render, generateImage: () => generateCockpitImage(true, true) };
+  return {
+    update,
+    render,
+    generateImage: () => generateCockpitImage(true, true),
+    generateReportImage
+  };
 })();
 
 window.Cockpit = Cockpit;
