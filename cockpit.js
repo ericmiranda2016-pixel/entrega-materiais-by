@@ -564,6 +564,7 @@ const Cockpit = (() => {
         metaLabel: '#64748B',
         metaValue: '#0F172A',
         tableBg: '#FFFFFF',
+        tableRowAlt: '#F8FAFC',
         tableHeaderBg: '#E2E8F0',
         tableBorder: '#CBD5E1',
         tableHeaderText: '#334155',
@@ -605,10 +606,11 @@ const Cockpit = (() => {
       metaLabel: '#64748B',
       metaValue: '#0F172A',
       tableBg: '#0D1526',
-      tableHeaderBg: '#141E33',
+      tableRowAlt: '#111C33',
+      tableHeaderBg: '#16223B',
       tableBorder: '#1E293B',
-      tableHeaderText: '#94A3B8',
-      tableText: '#E2E8F0',
+      tableHeaderText: '#CBD5E1',
+      tableText: '#F1F5F9',
       mutedText: '#94A3B8',
       trackBg: '#1E293B',
       obsBg: '#FFFFFF',
@@ -645,45 +647,48 @@ const Cockpit = (() => {
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, W, ctx.canvas.height);
 
+    // Logo BYD (canto superior esquerdo)
     ctx.save();
     ctx.fillStyle = pal.isWhite ? '#CBD5E1' : '#FFFFFF';
     ctx.beginPath();
-    ctx.ellipse(92, 62, 62, 34, 0, 0, Math.PI * 2);
+    ctx.ellipse(90, 62, 60, 33, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#D91A21';
     ctx.beginPath();
-    ctx.ellipse(92, 62, 58, 30, 0, 0, Math.PI * 2);
+    ctx.ellipse(90, 62, 56, 29, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = `900 26px ${font}`;
+    ctx.font = `900 25px ${font}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('BYD', 92, 63);
+    ctx.fillText('BYD', 90, 63);
     ctx.restore();
 
+    // Título central
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = pal.title;
-    ctx.font = `900 30px ${font}`;
+    ctx.font = `900 29px ${font}`;
     ctx.fillText(
       isPendingMode
         ? 'RELATÓRIO DE PENDÊNCIAS DE LOTES - ENTREGA DE MATERIAIS'
         : 'COCKPIT LOGÍSTICO - ENTREGA DE MATERIAIS',
-      W / 2,
+      W / 2 + 25,
       56
     );
 
     ctx.fillStyle = pal.subtitle;
-    ctx.font = `700 18px ${font}`;
+    ctx.font = `700 19px ${font}`;
     ctx.fillText(
       isPendingMode
         ? '物流驾驶舱 · 批次待发物料报告 (中葡双语版)'
         : '物流驾驶舱 - 物料配送',
-      W / 2,
-      84
+      W / 2 + 25,
+      86
     );
 
-    roundRect(ctx, 30, 112, W - 60, 48, 12);
+    // Banner
+    roundRect(ctx, 28, 114, W - 56, 50, 12);
     ctx.fillStyle = isPendingMode ? pal.pendingBannerBg : pal.bannerBg;
     ctx.fill();
     ctx.strokeStyle = isPendingMode ? pal.pendingBannerBorder : pal.bannerBorder;
@@ -691,15 +696,16 @@ const Cockpit = (() => {
     ctx.stroke();
 
     ctx.fillStyle = isPendingMode ? pal.pendingBannerText : pal.bannerText;
-    ctx.font = `800 18px ${font}`;
+    ctx.font = `800 19px ${font}`;
     ctx.fillText(
       isPendingMode
         ? 'PENDÊNCIAS EM ABERTO PARA PASSAGEM / COBRANÇA · 待处理未完成批次明细'
         : 'RELATÓRIO DIÁRIO DE EXPEDIÇÃO / 每日发运报告',
       W / 2,
-      142
+      146
     );
 
+    // 5 Cards de Metadados (Bilíngue PT / ZH)
     const metaCards = [
       { label: 'DATA / 日期', value: formatShortDate(m.targetDate) },
       { label: 'COORDENADOR / 协调员', value: m.coordinator },
@@ -707,12 +713,12 @@ const Cockpit = (() => {
       { label: 'RESPONSÁVEL / 负责人', value: m.responsible },
       { label: 'TURNO / 班次', value: m.shiftDisplay }
     ];
-    const gap = 16;
-    const metaW = (W - 60 - gap * 4) / 5;
+    const gap = 14;
+    const metaW = (W - 56 - gap * 4) / 5;
     metaCards.forEach((c, i) => {
-      const x = 30 + i * (metaW + gap);
-      const y = 178;
-      roundRect(ctx, x, y, metaW, 82, 14);
+      const x = 28 + i * (metaW + gap);
+      const y = 180;
+      roundRect(ctx, x, y, metaW, 88, 14);
       ctx.fillStyle = pal.metaBg;
       ctx.fill();
       if (pal.isWhite) {
@@ -723,22 +729,23 @@ const Cockpit = (() => {
 
       ctx.textAlign = 'left';
       ctx.fillStyle = pal.metaLabel;
-      ctx.font = `800 12px ${font}`;
-      ctx.fillText(c.label, x + 18, y + 28);
+      ctx.font = `800 13px ${font}`;
+      ctx.fillText(c.label, x + 16, y + 30);
 
       ctx.fillStyle = pal.metaValue;
       ctx.font = `800 22px ${font}`;
-      ctx.fillText(String(c.value).slice(0, 20), x + 18, y + 60);
+      ctx.fillText(String(c.value).slice(0, 18), x + 16, y + 66);
     });
   }
 
   function drawGeneralCockpitCanvas(m, pal, font) {
-    const W = 1400;
-    const rowH = 46;
+    const W = 1240;
+    const rowH = 60;
+    const headerH = 54;
     const rowsCount = Math.max(1, m.lotRows.length);
     const tableBodyH = rowsCount * rowH + 16;
-    const tableH = 44 + tableBodyH;
-    const H = 640 + tableH + 250;
+    const tableH = headerH + tableBodyH;
+    const H = 665 + tableH + 295;
 
     const canvas = document.createElement('canvas');
     canvas.width = W;
@@ -747,7 +754,8 @@ const Cockpit = (() => {
 
     drawReportHeader(ctx, W, pal, font, m, false);
 
-    const gap = 16;
+    // 6 Cards de KPIs (2 linhas x 3 colunas)
+    const gap = 14;
     const kpis = [
       {
         title: 'TOTAL PALETES PROGRAMADOS',
@@ -793,13 +801,13 @@ const Cockpit = (() => {
       }
     ];
 
-    const kpiW = (W - 60 - gap * 2) / 3;
-    const kpiH = 128;
+    const kpiW = (W - 56 - gap * 2) / 3;
+    const kpiH = 136;
     kpis.forEach((k, i) => {
       const col = i % 3;
       const row = Math.floor(i / 3);
-      const x = 30 + col * (kpiW + gap);
-      const y = 282 + row * (kpiH + gap);
+      const x = 28 + col * (kpiW + gap);
+      const y = 288 + row * (kpiH + gap);
 
       roundRect(ctx, x, y, kpiW, kpiH, 16);
       ctx.fillStyle = k.style.bg;
@@ -810,106 +818,122 @@ const Cockpit = (() => {
 
       ctx.textAlign = 'left';
       ctx.fillStyle = k.style.title;
-      ctx.font = `800 13px ${font}`;
-      ctx.fillText(k.title, x + 22, y + 28);
+      ctx.font = `800 14.5px ${font}`;
+      ctx.fillText(k.title, x + 20, y + 30);
 
       ctx.fillStyle = k.style.zh;
-      ctx.font = `600 13px ${font}`;
-      ctx.fillText(k.zh, x + 22, y + 48);
+      ctx.font = `600 14.5px ${font}`;
+      ctx.fillText(k.zh, x + 20, y + 52);
 
       ctx.fillStyle = k.style.val;
-      ctx.font = `900 40px ${font}`;
-      ctx.fillText(k.val, x + 22, y + 92);
+      ctx.font = `900 44px ${font}`;
+      ctx.fillText(k.val, x + 20, y + 98);
 
       ctx.fillStyle = k.style.sub;
-      ctx.font = `600 13px ${font}`;
-      ctx.fillText(k.sub, x + 22, y + 114);
+      ctx.font = `600 14.5px ${font}`;
+      ctx.fillText(k.sub, x + 20, y + 122);
     });
 
-    const tableTitleY = 582;
+    // Título da Tabela de Lotes
+    const tableTitleY = 606;
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.title;
-    ctx.font = `900 17px ${font}`;
-    ctx.fillText('ACOMPANHAMENTO DOS LOTES / 批次跟踪表', 30, tableTitleY);
+    ctx.font = `900 20px ${font}`;
+    ctx.fillText('ACOMPANHAMENTO DOS LOTES / 批次跟踪表', 28, tableTitleY);
 
+    // Container da Tabela
     const tableY = tableTitleY + 14;
-    roundRect(ctx, 30, tableY, W - 60, tableH, 14);
+    roundRect(ctx, 28, tableY, W - 56, tableH, 14);
     ctx.fillStyle = pal.tableBg;
     ctx.fill();
     ctx.strokeStyle = pal.tableBorder;
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    roundRect(ctx, 30, tableY, W - 60, 44, 14);
+    // Cabeçalho da Tabela
+    roundRect(ctx, 28, tableY, W - 56, headerH, 14);
     ctx.fillStyle = pal.tableHeaderBg;
     ctx.fill();
 
     const cols = [
-      { label: 'N° / 序号', x: 75, align: 'center' },
-      { label: 'LOTE ID / 批次号', x: 170, align: 'left' },
-      { label: 'META / 目标', x: 540, align: 'center' },
-      { label: 'ENVIADO / 已发', x: 700, align: 'center' },
-      { label: 'SALDO / 待发', x: 860, align: 'center' },
-      { label: '% CONCLUSÃO', x: 1020, align: 'center' },
-      { label: 'STATUS OPERACIONAL / 运行状态', x: 1225, align: 'center' }
+      { label: 'N° / 序号', x: 68, align: 'center' },
+      { label: 'LOTE / 批次号', x: 125, align: 'left' },
+      { label: 'META / 目标', x: 515, align: 'center' },
+      { label: 'ENVIADO / 已发', x: 645, align: 'center' },
+      { label: 'SALDO / 待发', x: 775, align: 'center' },
+      { label: '% CONCL.', x: 895, align: 'center' },
+      { label: 'STATUS / 运行状态', x: 1085, align: 'center' }
     ];
 
     ctx.fillStyle = pal.tableHeaderText;
-    ctx.font = `800 13px ${font}`;
+    ctx.font = `800 15px ${font}`;
     cols.forEach((c) => {
       ctx.textAlign = c.align;
-      ctx.fillText(c.label, c.x, tableY + 27);
+      ctx.fillText(c.label, c.x, tableY + 34);
     });
 
     if (!m.lotRows.length) {
       ctx.textAlign = 'center';
       ctx.fillStyle = pal.mutedText;
-      ctx.font = `600 15px ${font}`;
-      ctx.fillText('Nenhum lote ativo cadastrado para este turno/filtro.', W / 2, tableY + 44 + tableBodyH / 2 + 5);
+      ctx.font = `700 18px ${font}`;
+      ctx.fillText('Nenhum lote ativo cadastrado para este turno/filtro.', W / 2, tableY + headerH + tableBodyH / 2 + 6);
     } else {
       m.lotRows.forEach((r, idx) => {
-        const ry = tableY + 44 + idx * rowH;
+        const ry = tableY + headerH + idx * rowH;
+
+        if (idx % 2 === 1) {
+          ctx.fillStyle = pal.tableRowAlt;
+          ctx.fillRect(30, ry, W - 60, rowH);
+        }
+
         if (idx > 0) {
           ctx.strokeStyle = pal.tableBorder;
+          ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.moveTo(46, ry);
-          ctx.lineTo(W - 46, ry);
+          ctx.moveTo(40, ry);
+          ctx.lineTo(W - 40, ry);
           ctx.stroke();
         }
 
         ctx.fillStyle = pal.tableText;
-        ctx.font = `700 14px ${font}`;
+        ctx.font = `800 19px ${font}`;
         ctx.textAlign = 'center';
-        ctx.fillText(r.index, 75, ry + 29);
+        ctx.fillText(r.index, 68, ry + 37);
 
         ctx.textAlign = 'left';
-        ctx.font = `800 14px ${font}`;
-        ctx.fillText(r.label.slice(0, 32), 170, ry + 29);
+        ctx.font = `900 20px ${font}`;
+        ctx.fillText(r.label.slice(0, 26), 125, ry + 37);
 
         ctx.textAlign = 'center';
-        ctx.font = `700 14px ${font}`;
-        ctx.fillText(String(r.meta), 540, ry + 29);
-        ctx.fillText(String(r.sent), 700, ry + 29);
-        ctx.fillText(String(r.balance), 860, ry + 29);
-        ctx.fillText(r.pctText, 1020, ry + 29);
+        ctx.font = `800 21px ${font}`;
+        ctx.fillText(String(r.meta), 515, ry + 37);
+        ctx.fillText(String(r.sent), 645, ry + 37);
 
-        const badgeW = 210;
-        const badgeH = 28;
-        const bx = 1225 - badgeW / 2;
-        const by = ry + 10;
-        roundRect(ctx, bx, by, badgeW, badgeH, 6);
+        ctx.fillStyle = r.balance > 0 ? (pal.isWhite ? '#B91C1C' : '#FCA5A5') : pal.tableText;
+        ctx.fillText(String(r.balance), 775, ry + 37);
+
+        ctx.fillStyle = pal.tableText;
+        ctx.fillText(r.pctText, 895, ry + 37);
+
+        // Badge de Status
+        const badgeW = 228;
+        const badgeH = 36;
+        const bx = 1085 - badgeW / 2;
+        const by = ry + 12;
+        roundRect(ctx, bx, by, badgeW, badgeH, 8);
         ctx.fillStyle = r.isDone ? '#15803D' : (r.sent > 0 ? '#1D4ED8' : '#B45309');
         ctx.fill();
 
         ctx.fillStyle = '#FFFFFF';
-        ctx.font = `800 12px ${font}`;
-        ctx.fillText(r.status, 1225, by + 18);
+        ctx.font = `800 15px ${font}`;
+        ctx.fillText(r.status, 1085, by + 24);
       });
     }
 
+    // Card de Observações Operacionais
     const obsY = tableY + tableH + 22;
-    const obsH = 195;
-    roundRect(ctx, 30, obsY, W - 60, obsH, 16);
+    const obsH = 235;
+    roundRect(ctx, 28, obsY, W - 56, obsH, 16);
     ctx.fillStyle = pal.obsBg;
     ctx.fill();
     if (pal.isWhite) {
@@ -920,61 +944,61 @@ const Cockpit = (() => {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.obsTitle;
-    ctx.font = `900 16px ${font}`;
-    ctx.fillText('OBSERVAÇÕES OPERACIONAIS / 运行备注', 58, obsY + 34);
+    ctx.font = `900 19px ${font}`;
+    ctx.fillText('OBSERVAÇÕES OPERACIONAIS / 运行备注', 54, obsY + 36);
 
     ctx.fillStyle = pal.obsText;
-    ctx.font = `600 14px ${font}`;
-    ctx.fillText(`Atingido: ${m.pctStr}% do programado (${m.totalSent} de ${m.totalMeta} paletes).`, 58, obsY + 62);
-    ctx.fillText(`Lotes concluídos: ${m.doneLots} de ${m.totalLots}.`, 58, obsY + 84);
-    ctx.fillText(`Lotes com saldo pendente: ${m.pendingLots} (${m.balance} paletes).`, 58, obsY + 106);
+    ctx.font = `700 17.5px ${font}`;
+    ctx.fillText(`Atingido: ${m.pctStr}% do programado (${m.totalSent} de ${m.totalMeta} paletes).`, 54, obsY + 70);
+    ctx.fillText(`Lotes concluídos: ${m.doneLots} de ${m.totalLots}.`, 54, obsY + 98);
+    ctx.fillText(`Lotes com saldo pendente: ${m.pendingLots} (${m.balance} paletes).`, 54, obsY + 126);
 
     ctx.strokeStyle = pal.obsLine;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(58, obsY + 118);
-    ctx.lineTo(W - 180, obsY + 118);
+    ctx.moveTo(54, obsY + 142);
+    ctx.lineTo(W - 160, obsY + 142);
     ctx.stroke();
 
-    ctx.fillText(`达成率：${m.pctStr}%（已发运 ${m.totalSent} / 计划 ${m.totalMeta} 托盘）。`, 58, obsY + 140);
-    ctx.fillText(`已完成批次：${m.doneLots} / ${m.totalLots}。`, 58, obsY + 162);
-    ctx.fillText(`待发批次：${m.pendingLots}，总待发余额：${m.balance} 托盘。`, 58, obsY + 184);
+    ctx.fillText(`达成率：${m.pctStr}%（已发运 ${m.totalSent} / 计划 ${m.totalMeta} 托盘）。`, 54, obsY + 170);
+    ctx.fillText(`已完成批次：${m.doneLots} / ${m.totalLots}。`, 54, obsY + 196);
+    ctx.fillText(`待发批次：${m.pendingLots}，总待发余额：${m.balance} 托盘。`, 54, obsY + 222);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = pal.watermark;
-    ctx.font = `900 34px ${font}`;
-    ctx.fillText('BYD', W - 60, obsY + 178);
+    ctx.font = `900 38px ${font}`;
+    ctx.fillText('BYD', W - 54, obsY + 216);
 
-    const footY = obsY + obsH + 24;
+    const footY = obsY + obsH + 26;
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.footerText;
-    ctx.font = `800 13px ${font}`;
-    ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL', 30, footY);
+    ctx.font = `800 15px ${font}`;
+    ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL', 28, footY);
 
     ctx.textAlign = 'right';
-    ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 30, footY);
+    ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 28, footY);
 
     return canvas;
   }
 
   function drawPendingLotsBilingualCanvas(m, pal, font) {
-    const W = 1400;
-    const gap = 16;
+    const W = 1240;
+    const gap = 14;
     const openLots = m.openLots;
 
     const lotCardsHeights = openLots.map((lot) => {
       const compCount = Math.max(1, lot.items.length);
-      return 64 + compCount * 42 + 16;
+      return 74 + compCount * 54 + 16;
     });
     const totalCardsAreaH = openLots.length
-      ? lotCardsHeights.reduce((sum, h) => sum + h + 16, 0)
-      : 110;
+      ? lotCardsHeights.reduce((sum, h) => sum + h + 18, 0)
+      : 120;
 
-    const sectionTitleY = 442;
+    const sectionTitleY = 466;
     const listStartY = sectionTitleY + 18;
     const obsY = listStartY + totalCardsAreaH + 10;
-    const obsH = 175;
-    const H = obsY + obsH + 46;
+    const obsH = 210;
+    const H = obsY + obsH + 48;
 
     const canvas = document.createElement('canvas');
     canvas.width = W;
@@ -1002,16 +1026,16 @@ const Cockpit = (() => {
         title: 'JÁ ENVIADO (NOS ABERTOS)',
         zh: '未完成批次已发数量',
         val: `${m.openLotsSent} / ${m.openLotsMeta}`,
-        sub: `Paletes atendidos / 已配送比例`,
+        sub: 'Paletes atendidos / 已配送比例',
         style: pal.kpis.blue
       }
     ];
 
-    const kpiW = (W - 60 - gap * 2) / 3;
-    const kpiH = 124;
+    const kpiW = (W - 56 - gap * 2) / 3;
+    const kpiH = 132;
     pendingKpis.forEach((k, i) => {
-      const x = 30 + i * (kpiW + gap);
-      const y = 282;
+      const x = 28 + i * (kpiW + gap);
+      const y = 288;
       roundRect(ctx, x, y, kpiW, kpiH, 16);
       ctx.fillStyle = k.style.bg;
       ctx.fill();
@@ -1021,29 +1045,29 @@ const Cockpit = (() => {
 
       ctx.textAlign = 'left';
       ctx.fillStyle = k.style.title;
-      ctx.font = `800 13px ${font}`;
-      ctx.fillText(k.title, x + 22, y + 28);
+      ctx.font = `800 14.5px ${font}`;
+      ctx.fillText(k.title, x + 20, y + 30);
 
       ctx.fillStyle = k.style.zh;
-      ctx.font = `600 13px ${font}`;
-      ctx.fillText(k.zh, x + 22, y + 48);
+      ctx.font = `600 14.5px ${font}`;
+      ctx.fillText(k.zh, x + 20, y + 52);
 
       ctx.fillStyle = k.style.val;
-      ctx.font = `900 36px ${font}`;
-      ctx.fillText(k.val, x + 22, y + 90);
+      ctx.font = `900 38px ${font}`;
+      ctx.fillText(k.val, x + 20, y + 96);
 
       ctx.fillStyle = k.style.sub;
-      ctx.font = `600 12.5px ${font}`;
-      ctx.fillText(k.sub, x + 22, y + 112);
+      ctx.font = `600 14px ${font}`;
+      ctx.fillText(k.sub, x + 20, y + 120);
     });
 
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.title;
-    ctx.font = `900 17px ${font}`;
-    ctx.fillText('DETALHAMENTO DOS LOTES EM ABERTO POR COMPONENTE / 待发批次及物料明细', 30, sectionTitleY);
+    ctx.font = `900 20px ${font}`;
+    ctx.fillText('DETALHAMENTO DOS LOTES EM ABERTO POR COMPONENTE / 待发批次及物料明细', 28, sectionTitleY);
 
     if (!openLots.length) {
-      roundRect(ctx, 30, listStartY, W - 60, 90, 14);
+      roundRect(ctx, 28, listStartY, W - 56, 100, 14);
       ctx.fillStyle = pal.kpis.green.bg;
       ctx.fill();
       ctx.strokeStyle = pal.kpis.green.border;
@@ -1052,109 +1076,109 @@ const Cockpit = (() => {
 
       ctx.textAlign = 'center';
       ctx.fillStyle = pal.kpis.green.val;
-      ctx.font = `900 18px ${font}`;
+      ctx.font = `900 21px ${font}`;
       ctx.fillText(
         '✅ NENHUM LOTE PENDENTE NO PÁTIO · 现场无待发批次 (100% Concluído)',
         W / 2,
-        listStartY + 52
+        listStartY + 58
       );
     } else {
       let curY = listStartY;
       openLots.forEach((lot, idx) => {
         const cardH = lotCardsHeights[idx];
-        roundRect(ctx, 30, curY, W - 60, cardH, 14);
+        roundRect(ctx, 28, curY, W - 56, cardH, 14);
         ctx.fillStyle = pal.tableBg;
         ctx.fill();
         ctx.strokeStyle = pal.tableBorder;
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
-        roundRect(ctx, 30, curY, W - 60, 56, 14);
+        roundRect(ctx, 28, curY, W - 56, 64, 14);
         ctx.fillStyle = pal.tableHeaderBg;
         ctx.fill();
 
         ctx.textAlign = 'left';
         ctx.fillStyle = pal.title;
-        ctx.font = `900 17px ${font}`;
-        const shiftTag = lot.shift ? `  [${lot.shift}]` : '';
-        ctx.fillText(`#${String(idx + 1).padStart(2, '0')}  ${lot.label}${shiftTag}`, 52, curY + 35);
+        ctx.font = `900 21px ${font}`;
+        const shiftTag = lot.shift ? ` [${lot.shift}]` : '';
+        ctx.fillText(`#${String(idx + 1).padStart(2, '0')} ${lot.label}${shiftTag}`.slice(0, 34), 48, curY + 40);
 
-        const barW = 240;
-        const barH = 12;
-        const barX = 760;
-        const barY = curY + 22;
-        roundRect(ctx, barX, barY, barW, barH, 6);
+        const barW = 160;
+        const barH = 14;
+        const barX = 620;
+        const barY = curY + 25;
+        roundRect(ctx, barX, barY, barW, barH, 7);
         ctx.fillStyle = pal.trackBg;
         ctx.fill();
         if (lot.pctNum > 0) {
-          roundRect(ctx, barX, barY, Math.max(10, (barW * lot.pctNum) / 100), barH, 6);
+          roundRect(ctx, barX, barY, Math.max(12, (barW * lot.pctNum) / 100), barH, 7);
           ctx.fillStyle = '#0EA5E9';
           ctx.fill();
         }
 
         ctx.textAlign = 'left';
         ctx.fillStyle = pal.tableText;
-        ctx.font = `800 14px ${font}`;
-        ctx.fillText(`${lot.pctText} (${lot.sent}/${lot.meta})`, barX + barW + 14, curY + 33);
+        ctx.font = `800 17px ${font}`;
+        ctx.fillText(`${lot.pctText} (${lot.sent}/${lot.meta})`, barX + barW + 12, curY + 38);
 
-        const badgeW = 220;
-        const badgeH = 30;
-        const bx = W - 52 - badgeW;
-        const by = curY + 13;
-        roundRect(ctx, bx, by, badgeW, badgeH, 7);
+        const badgeW = 228;
+        const badgeH = 36;
+        const bx = W - 48 - badgeW;
+        const by = curY + 14;
+        roundRect(ctx, bx, by, badgeW, badgeH, 8);
         ctx.fillStyle = '#DC2626';
         ctx.fill();
 
         ctx.textAlign = 'center';
         ctx.fillStyle = '#FFFFFF';
-        ctx.font = `800 12.5px ${font}`;
-        ctx.fillText(`FALTA: ${lot.balance} PAL. / 缺 ${lot.balance}`, bx + badgeW / 2, by + 20);
+        ctx.font = `800 15px ${font}`;
+        ctx.fillText(`FALTA: ${lot.balance} PAL. / 缺 ${lot.balance}`, bx + badgeW / 2, by + 24);
 
         lot.items.forEach((comp, cIdx) => {
-          const cy = curY + 64 + cIdx * 42;
+          const cy = curY + 74 + cIdx * 54;
           if (cIdx > 0) {
             ctx.strokeStyle = pal.tableBorder;
             ctx.lineWidth = 1;
             ctx.beginPath();
-            ctx.moveTo(52, cy);
-            ctx.lineTo(W - 52, cy);
+            ctx.moveTo(48, cy);
+            ctx.lineTo(W - 48, cy);
             ctx.stroke();
           }
 
           const hasPending = comp.balance > 0;
           ctx.textAlign = 'left';
           ctx.fillStyle = hasPending ? pal.tableText : pal.mutedText;
-          ctx.font = `800 14px ${font}`;
-          ctx.fillText(`• ${comp.name}  (${comp.zh})`, 56, cy + 26);
+          ctx.font = `800 19px ${font}`;
+          ctx.fillText(`• ${comp.name} (${comp.zh})`, 52, cy + 34);
 
           ctx.textAlign = 'center';
           ctx.fillStyle = pal.mutedText;
-          ctx.font = `700 13.5px ${font}`;
-          ctx.fillText(`Meta / 目标: ${comp.meta}`, 680, cy + 26);
-          ctx.fillText(`Enviado / 已发: ${comp.sent}`, 900, cy + 26);
+          ctx.font = `700 17.5px ${font}`;
+          ctx.fillText(`Meta / 目标: ${comp.meta}`, 625, cy + 34);
+          ctx.fillText(`Enviado / 已发: ${comp.sent}`, 825, cy + 34);
 
-          const statusW = 240;
-          const statusH = 26;
-          const sx = W - 52 - statusW;
-          const sy = cy + 8;
-          roundRect(ctx, sx, sy, statusW, statusH, 6);
+          const statusW = 250;
+          const statusH = 34;
+          const sx = W - 48 - statusW;
+          const sy = cy + 10;
+          roundRect(ctx, sx, sy, statusW, statusH, 7);
           ctx.fillStyle = hasPending ? (pal.isWhite ? '#FEE2E2' : '#7F1D1D') : (pal.isWhite ? '#DCFCE7' : '#14532D');
           ctx.fill();
 
           ctx.fillStyle = hasPending ? (pal.isWhite ? '#B91C1C' : '#FCA5A5') : (pal.isWhite ? '#15803D' : '#86EFAC');
-          ctx.font = `800 12.5px ${font}`;
+          ctx.font = `800 15px ${font}`;
           ctx.fillText(
             hasPending ? `PENDENTE: ${comp.balance} / 待发 ${comp.balance}` : 'OK · CONCLUÍDO / 已完成',
             sx + statusW / 2,
-            sy + 17
+            sy + 23
           );
         });
 
-        curY += cardH + 16;
+        curY += cardH + 18;
       });
     }
 
-    roundRect(ctx, 30, obsY, W - 60, obsH, 16);
+    roundRect(ctx, 28, obsY, W - 56, obsH, 16);
     ctx.fillStyle = pal.obsBg;
     ctx.fill();
     if (pal.isWhite) {
@@ -1165,53 +1189,53 @@ const Cockpit = (() => {
 
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.obsTitle;
-    ctx.font = `900 16px ${font}`;
-    ctx.fillText('RESUMO DE PENDÊNCIAS PARA GESTÃO / 管理层待发物料汇总', 58, obsY + 34);
+    ctx.font = `900 19px ${font}`;
+    ctx.fillText('RESUMO DE PENDÊNCIAS PARA GESTÃO / 管理层待发物料汇总', 54, obsY + 36);
 
     ctx.fillStyle = pal.obsText;
-    ctx.font = `600 14px ${font}`;
+    ctx.font = `700 17.5px ${font}`;
     ctx.fillText(
       `Total de lotes em aberto: ${openLots.length} lote(s) | Saldo total a entregar: ${m.openLotsBalance} paletes.`,
-      58,
-      obsY + 62
+      54,
+      obsY + 70
     );
     ctx.fillText(
       `Progresso nos lotes abertos: ${m.openLotsSent} de ${m.openLotsMeta} paletes já enviados ao piso.`,
-      58,
-      obsY + 84
+      54,
+      obsY + 98
     );
 
     ctx.strokeStyle = pal.obsLine;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(58, obsY + 98);
-    ctx.lineTo(W - 180, obsY + 98);
+    ctx.moveTo(54, obsY + 114);
+    ctx.lineTo(W - 160, obsY + 114);
     ctx.stroke();
 
     ctx.fillText(
       `当前未完成批次共 ${openLots.length} 个，总待发物料余额为 ${m.openLotsBalance} 托盘。`,
-      58,
-      obsY + 124
+      54,
+      obsY + 144
     );
     ctx.fillText(
       `未完成批次已配送 ${m.openLotsSent} / ${m.openLotsMeta} 托盘，请下一班次优先安排发运。`,
-      58,
-      obsY + 148
+      54,
+      obsY + 174
     );
 
     ctx.textAlign = 'right';
     ctx.fillStyle = pal.watermark;
-    ctx.font = `900 34px ${font}`;
-    ctx.fillText('BYD', W - 60, obsY + 156);
+    ctx.font = `900 38px ${font}`;
+    ctx.fillText('BYD', W - 54, obsY + 190);
 
-    const footY = obsY + obsH + 24;
+    const footY = obsY + obsH + 26;
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.footerText;
-    ctx.font = `800 13px ${font}`;
-    ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL · RELATÓRIO DE PENDÊNCIAS', 30, footY);
+    ctx.font = `800 15px ${font}`;
+    ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL · RELATÓRIO DE PENDÊNCIAS', 28, footY);
 
     ctx.textAlign = 'right';
-    ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 30, footY);
+    ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 28, footY);
 
     return canvas;
   }
