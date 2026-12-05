@@ -21,6 +21,9 @@ const Cockpit = (() => {
     'jantes': '轮毂'
   };
 
+  // Fator de multiplicação de resolução (3x = 3720px Ultra-HD para máxima nitidez no WhatsApp)
+  const HD_SCALE = 3;
+
   let latestRecords = [];
   let latestContext = {};
   let eventsBound = false;
@@ -120,7 +123,7 @@ const Cockpit = (() => {
           files: [file],
           title: `Cockpit Logístico BYD${shiftLabel ? ` - ${shiftLabel}` : ''}`
         });
-        showToast(`✅ Imagem pronta (${shiftLabel || 'PNG'})!`);
+        showToast(`✅ Imagem HD pronta (${shiftLabel || 'PNG'})!`);
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
@@ -136,7 +139,7 @@ const Cockpit = (() => {
     document.body.appendChild(link);
     link.click();
 
-    showToast(`⬇️ Baixando ${filename} (verifique Downloads ou segure na imagem abaixo)`);
+    showToast(`⬇️ Baixando ${filename} em Alta Definição`);
 
     setTimeout(() => {
       if (link.parentNode) link.parentNode.removeChild(link);
@@ -255,7 +258,7 @@ const Cockpit = (() => {
       card.innerHTML = `
         <div class="card-header">
           <div style="min-width:0;width:100%;">
-            <h3 id="cockpitPreviewTitle" class="card-title">Imagem do Relatório Gerada (PNG)</h3>
+            <h3 id="cockpitPreviewTitle" class="card-title">Imagem do Relatório Gerada (PNG HD)</h3>
             <p class="card-sub" style="margin-top:2px;">Alterne entre Dark/White ou Geral/Pendências e baixe ou compartilhe.</p>
           </div>
           <div class="action-row cockpit-actions-wrap">
@@ -313,7 +316,7 @@ const Cockpit = (() => {
     if (titleEl) {
       const modeName = isGeneral ? 'Cockpit Geral' : 'Pendências de Lotes (PT/ZH)';
       const themeName = isDark ? 'Dark' : 'White';
-      titleEl.textContent = `${modeName} · Versão ${themeName} (PNG)`;
+      titleEl.textContent = `${modeName} · Versão ${themeName} (PNG HD)`;
     }
 
     el('previewModeGeneralBtn')?.classList.toggle('button-cyan', isGeneral);
@@ -632,6 +635,17 @@ const Cockpit = (() => {
     };
   }
 
+  function createHdCanvas(logicalW, logicalH) {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(logicalW * HD_SCALE);
+    canvas.height = Math.round(logicalH * HD_SCALE);
+    const ctx = canvas.getContext('2d');
+    ctx.scale(HD_SCALE, HD_SCALE);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    return { canvas, ctx };
+  }
+
   function roundRect(ctx, x, y, w, h, r) {
     const radius = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
@@ -643,9 +657,9 @@ const Cockpit = (() => {
     ctx.closePath();
   }
 
-  function drawReportHeader(ctx, W, pal, font, m, isPendingMode) {
+  function drawReportHeader(ctx, W, H, pal, font, m, isPendingMode) {
     ctx.fillStyle = pal.bg;
-    ctx.fillRect(0, 0, W, ctx.canvas.height);
+    ctx.fillRect(0, 0, W, H);
 
     // Logo BYD (canto superior esquerdo)
     ctx.save();
@@ -747,12 +761,9 @@ const Cockpit = (() => {
     const tableH = headerH + tableBodyH;
     const H = 665 + tableH + 295;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = W;
-    canvas.height = H;
-    const ctx = canvas.getContext('2d');
+    const { canvas, ctx } = createHdCanvas(W, H);
 
-    drawReportHeader(ctx, W, pal, font, m, false);
+    drawReportHeader(ctx, W, H, pal, font, m, false);
 
     // 6 Cards de KPIs (2 linhas x 3 colunas)
     const gap = 14;
@@ -1000,12 +1011,9 @@ const Cockpit = (() => {
     const obsH = 210;
     const H = obsY + obsH + 48;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = W;
-    canvas.height = H;
-    const ctx = canvas.getContext('2d');
+    const { canvas, ctx } = createHdCanvas(W, H);
 
-    drawReportHeader(ctx, W, pal, font, m, true);
+    drawReportHeader(ctx, W, H, pal, font, m, true);
 
     const pendingKpis = [
       {
