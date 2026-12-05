@@ -4,6 +4,19 @@ const Frota = (() => {
   const DEFAULT_LOCATIONS = ['Tenda 1', 'Tenda 10', 'Fábrica 1', 'Fábrica 8', 'Fábrica 14'];
   const CUSTOM_LOCAL_VALUE = '__OUTRO_LOCAL__';
 
+  // SLA do Ciclo Completo (Saída/Trânsito + Espera/Descarga + Retorno)
+  const CYCLE_SLA_LIMIT_MIN = 50;
+  const CYCLE_SLA_WARN_MIN = 40;
+
+  const DELAY_REASONS = [
+    'Fila de espera para descarregar na linha.',
+    'Falta de empilhadeira / operador na descarga.',
+    'Área de descarga / doca congestionada.',
+    'Atraso na conferência / recebimento.',
+    'Retenção no retorno / desvio operacional.',
+    'Troca de bateria / abastecimento.'
+  ];
+
   const OCCURRENCES_BY_STAGE = {
     CARREGANDO: [
       'Aguardando separação de material.',
@@ -42,9 +55,9 @@ const Frota = (() => {
     AGUARDANDO_TURNO: { label: 'AGUARDANDO TURNO', icon: '⏳', color: '#94A3B8', bg: 'rgba(148,163,184,.16)' },
     DISPONIVEL: { label: 'DISPONÍVEL', icon: '🟢', color: '#22C55E', bg: 'rgba(34,197,94,.16)' },
     CARREGANDO: { label: 'CARREGANDO', icon: '📦', color: '#38BDF8', bg: 'rgba(56,189,248,.16)' },
-    EM_ROTA: { label: 'EM ROTA', icon: '🚛', color: '#F59E0B', bg: 'rgba(245,158,11,.16)' },
-    DESCARREGANDO: { label: 'DESCARREGANDO', icon: '📍', color: '#A855F7', bg: 'rgba(168,85,247,.16)' },
-    RETORNANDO: { label: 'RETORNANDO', icon: '🔄', color: '#2DD4BF', bg: 'rgba(45,212,191,.16)' },
+    EM_ROTA: { label: '1. SAÍDA / EM ROTA', icon: '🚛', color: '#F59E0B', bg: 'rgba(245,158,11,.16)' },
+    DESCARREGANDO: { label: '2. ESPERA / DESCARGA', icon: '📍', color: '#A855F7', bg: 'rgba(168,85,247,.16)' },
+    RETORNANDO: { label: '3. RETORNANDO', icon: '🔄', color: '#2DD4BF', bg: 'rgba(45,212,191,.16)' },
     MANUTENCAO: { label: 'MANUTENÇÃO', icon: '🔧', color: '#EF4444', bg: 'rgba(239,68,68,.18)' }
   };
 
@@ -79,6 +92,11 @@ const Frota = (() => {
     maintenanceReason: 'Problemas técnicos com a frota.',
     manageDate: '',
     manageShift: '',
+    soundEnabled: localStorage.getItem('byd_frota_sound') !== 'off',
+    alertedTripKeys: new Set(),
+    delayModalTarget: null,
+    selectedDelayReason: DELAY_REASONS[0],
+    customDelayReason: '',
     busy: false
   };
 
@@ -109,8 +127,6 @@ const Frota = (() => {
     return fallback;
   }
 
-  // Data operacional: para o Turno C (23:15 até 09:00, cobrindo hora extra aos sábados),
-  // horários entre 00:00 e 09:00 pertencem ao dia em que o turno iniciou (dia anterior).
   function operationalDateStr(shiftValue, now = new Date()) {
     const shift = normTurn(shiftValue);
     const d = new Date(now.getTime());
@@ -146,7 +162,6 @@ const Frota = (() => {
       .filter(Boolean);
   }
 
-  // Lista dinâmica de locais: padrão + cadastrados em Recursos (Tipo LOCAL) + usados no pátio/viagens
   function getAvailableLocations(extraLocals = []) {
     const seen = new Map();
     const addLoc = (val) => {
@@ -209,20 +224,65 @@ const Frota = (() => {
     return `${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
-  function formatElapsed(isoStart) {
-    const ms = Date.now() - new Date(isoStart || '').getTime();
-    if (Number.isNaN(ms) || ms < 0) return '00:00';
-    const totalSec = Math.floor(ms / 1000);
-    const h = Math.floor(totalSec / 3600);
-    const m = Math.floor((totalSec % 3600) / 60);
-    const s = totalSec % 60;
+  function formatSecondsMMSS(totalSeconds) {
+    const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
     const p = (n) => String(n).padStart(2, '0');
     return h > 0 ? `${p(h)}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
   }
 
-  function elapsedMinutes(isoStart) {
+  function formatElapsed(isoStart, offsetSec = 0) {
     const ms = Date.now() - new Date(isoStart || '').getTime();
-    return Number.isNaN(ms) || ms < 0 ? 0 : Math.floor(ms / 60000);
+    const baseSec = Number.isNaN(ms) || ms < 0 ? 0 : Math.floor(ms / 1000);
+    return formatSecondsMMSS(baseSec + (Number(offsetSec) || 0));
+  }
+
+  function elapsedSeconds(isoStart) {
+    const ms = Date.now() - new Date(isoStart || '').getTime();
+    return Number.isNaN(ms) || ms < 0 ? 0 : Math.floor(ms / 1000);
+  }
+
+  function playBottleneckBeep() {
+    if (!state.soundEnabled) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      [0, 0.22].forEach((delay) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(880, ctx.currentTime + delay);
+        gain.gain.setValueAtTime(0.14, ctx.currentTime + delay);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + delay);
+        osc.stop(ctx.currentTime + delay + 0.17);
+      });
+    } catch (_) {}
+  }
+
+  function copyTextToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+    }
+    fallbackCopy(text);
+    return Promise.resolve();
+  }
+
+  function fallbackCopy(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    ta.remove();
   }
 
   function toast(msg, duration = 3800) {
@@ -233,12 +293,131 @@ const Frota = (() => {
     setTimeout(() => el.classList.remove('visible'), duration);
   }
 
+  // =========================================================================
+  // CÁLCULO DOS 3 TEMPOS DO CICLO (SAÍDA/TRÂNSITO + ESPERA/DESCARGA + RETORNO)
+  // =========================================================================
+  function analyzeActiveFleetCycle(frotaObj) {
+    const activeStatuses = ['EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'];
+    const isTrackedCycle = activeStatuses.includes(frotaObj.status);
+
+    const trip = frotaObj.viagem_atual_id
+      ? (state.ciclosViagens || []).find((c) => c.id_viagem === frotaObj.viagem_atual_id)
+      : null;
+
+    if (!isTrackedCycle) {
+      return {
+        isTrackedCycle: false,
+        trip,
+        transitoMin: 0,
+        descargaMin: 0,
+        retornoMin: 0,
+        totalMin: 0,
+        totalSec: 0,
+        priorSec: 0,
+        bottleneckStage: '',
+        severity: 'IDLE',
+        pctSla: 0,
+        occurrences: trip ? splitOccurrenceEntries(trip.ocorrencia || trip.descricao_ocorrencia) : []
+      };
+    }
+
+    const stageSec = elapsedSeconds(frotaObj.etapa_inicio);
+    const stageMin = Math.floor(stageSec / 60);
+
+    let transitoSec = 0;
+    let descargaSec = 0;
+    let retornoSec = 0;
+
+    if (frotaObj.status === 'EM_ROTA') {
+      transitoSec = stageSec;
+    } else if (frotaObj.status === 'DESCARREGANDO') {
+      const savedTransito = Number(trip?.min_transito);
+      if (savedTransito > 0) {
+        transitoSec = savedTransito * 60;
+      } else if (trip?.hora_saida && frotaObj.etapa_inicio) {
+        const diff = Math.floor((new Date(frotaObj.etapa_inicio).getTime() - new Date(trip.hora_saida).getTime()) / 1000);
+        transitoSec = diff > 0 ? diff : 0;
+      }
+      descargaSec = stageSec;
+    } else if (frotaObj.status === 'RETORNANDO') {
+      const savedTransito = Number(trip?.min_transito) || 0;
+      const savedDescarga = Number(trip?.min_descarga) || 0;
+      transitoSec = savedTransito * 60;
+      descargaSec = savedDescarga * 60;
+      retornoSec = stageSec;
+    }
+
+    const transitoMin = Math.floor(transitoSec / 60);
+    const descargaMin = Math.floor(descargaSec / 60);
+    const retornoMin = Math.floor(retornoSec / 60);
+    const totalSec = transitoSec + descargaSec + retornoSec;
+    const totalMin = Math.floor(totalSec / 60);
+    const priorSec = Math.max(0, totalSec - stageSec);
+
+    let bottleneckStage = '1. Saída / Rota';
+    let maxStage = transitoSec;
+    if (descargaSec > maxStage) {
+      maxStage = descargaSec;
+      bottleneckStage = '2. Espera / Descarga';
+    }
+    if (retornoSec > maxStage) {
+      maxStage = retornoSec;
+      bottleneckStage = '3. Retorno';
+    }
+
+    let severity = 'OK';
+    if (totalMin >= CYCLE_SLA_LIMIT_MIN) severity = 'CRITICAL';
+    else if (totalMin >= CYCLE_SLA_WARN_MIN) severity = 'WARN';
+
+    const pctSla = Math.min(100, Math.round((totalMin / CYCLE_SLA_LIMIT_MIN) * 100));
+    const occurrences = trip ? splitOccurrenceEntries(trip.ocorrencia || trip.descricao_ocorrencia) : [];
+
+    return {
+      isTrackedCycle: true,
+      trip,
+      transitoMin,
+      descargaMin,
+      retornoMin,
+      stageMin,
+      totalMin,
+      totalSec,
+      priorSec,
+      bottleneckStage,
+      severity,
+      pctSla,
+      occurrences
+    };
+  }
+
+  function evaluateBottleneckAlerts(frotas) {
+    let newlyExceeded = null;
+    frotas.forEach((f) => {
+      const cycle = analyzeActiveFleetCycle(f);
+      if (cycle.isTrackedCycle && cycle.severity === 'CRITICAL') {
+        const key = `${f.frota}|${f.viagem_atual_id || f.etapa_inicio}`;
+        if (!state.alertedTripKeys.has(key)) {
+          state.alertedTripKeys.add(key);
+          newlyExceeded = { frota: f, cycle };
+        }
+      }
+    });
+
+    if (newlyExceeded) {
+      playBottleneckBeep();
+      toast(
+        `🚨 ALERTA GARGALO (+${CYCLE_SLA_LIMIT_MIN}m): ${newlyExceeded.frota.frota} (${newlyExceeded.frota.motorista_atual || 'Motorista'}) atingiu ${newlyExceeded.cycle.totalMin} min!`,
+        6000
+      );
+    }
+  }
+
   function startTicker() {
     if (tickerId) return;
     tickerId = setInterval(() => {
       document.querySelectorAll('[data-frota-timer]').forEach((node) => {
         const start = node.getAttribute('data-frota-timer');
-        if (start) node.textContent = formatElapsed(start);
+        const offset = Number(node.getAttribute('data-frota-offset') || 0);
+        if (start) node.textContent = formatElapsed(start, offset);
       });
     }, 1000);
   }
@@ -253,6 +432,7 @@ const Frota = (() => {
     state.showOccurrenceModal = false;
     state.showMaintenanceModal = false;
     state.showPostDeliveryChoice = false;
+    state.delayModalTarget = null;
 
     if (typeof window.AppLogout === 'function') {
       window.AppLogout(message);
@@ -361,9 +541,9 @@ const Frota = (() => {
 
     const byDriver = new Map();
     const occurrenceLogs = [];
+    const delayedTrips = [];
     let totalOccurrences = 0;
 
-    // Garante que motoristas cadastrados no turno apareçam mesmo com 0 viagens
     (state.resources || []).forEach((r) => {
       if (String(r.Tipo || '').toUpperCase() !== 'MOTORISTA') return;
       if (String(r.Ativo || 'SIM').toUpperCase() !== 'SIM') return;
@@ -383,7 +563,8 @@ const Frota = (() => {
           descargaMin: 0,
           retornoMin: 0,
           retornoCount: 0,
-          ocorrencias: 0
+          ocorrencias: 0,
+          atrasos50: 0
         });
       }
     });
@@ -404,19 +585,46 @@ const Frota = (() => {
           descargaMin: 0,
           retornoMin: 0,
           retornoCount: 0,
-          ocorrencias: 0
+          ocorrencias: 0,
+          atrasos50: 0
         });
       }
       const d = byDriver.get(name);
+      const tTransito = Number(c.min_transito) || 0;
+      const tDescarga = Number(c.min_descarga) || 0;
+      const tRetorno = Number(c.min_retorno) || 0;
+      const soma3Etapas = tTransito + tDescarga + tRetorno;
+      const cicloRef = soma3Etapas > 0 ? soma3Etapas : (Number(c.min_total) || 0);
+
       if (c.status === 'CONCLUIDA') {
         d.concluidas += 1;
-        d.totalMin += Number(c.min_total) || 0;
+        d.totalMin += cicloRef;
         d.carregMin += Number(c.min_carregamento) || 0;
-        d.transitoMin += Number(c.min_transito) || 0;
-        d.descargaMin += Number(c.min_descarga) || 0;
-        if (Number(c.min_retorno) > 0) {
-          d.retornoMin += Number(c.min_retorno);
+        d.transitoMin += tTransito;
+        d.descargaMin += tDescarga;
+        if (tRetorno > 0) {
+          d.retornoMin += tRetorno;
           d.retornoCount += 1;
+        }
+        if (cicloRef >= CYCLE_SLA_LIMIT_MIN) {
+          d.atrasos50 += 1;
+          let maiorEtapa = '1. Saída / Rota';
+          let maiorValor = tTransito;
+          if (tDescarga > maiorValor) { maiorValor = tDescarga; maiorEtapa = '2. Espera / Descarga'; }
+          if (tRetorno > maiorValor) { maiorValor = tRetorno; maiorEtapa = '3. Retorno'; }
+          delayedTrips.push({
+            id_viagem: c.id_viagem || '',
+            frota: c.frota || '',
+            motorista: name,
+            turno: normTurn(c.turno),
+            rota: `${c.origem || '?'} → ${c.destino || '?'}`,
+            transito: tTransito,
+            descarga: tDescarga,
+            retorno: tRetorno,
+            total: cicloRef,
+            maiorEtapa,
+            justificativa: c.ocorrencia || c.descricao_ocorrencia || 'Sem justificativa registrada'
+          });
         }
       } else if (c.status === 'EM_CURSO') {
         d.emCurso += 1;
@@ -459,6 +667,10 @@ const Frota = (() => {
     const completedTrips = valid.filter((c) => c.status === 'CONCLUIDA');
     const inProgressTrips = valid.filter((c) => c.status === 'EM_CURSO');
     const sumField = (arr, field) => arr.reduce((s, x) => s + (Number(x[field]) || 0), 0);
+    const sum3Cycle = completedTrips.reduce((s, x) => {
+      const t3 = (Number(x.min_transito) || 0) + (Number(x.min_descarga) || 0) + (Number(x.min_retorno) || 0);
+      return s + (t3 > 0 ? t3 : (Number(x.min_total) || 0));
+    }, 0);
 
     return {
       meta,
@@ -467,12 +679,14 @@ const Frota = (() => {
       inProgressCount: inProgressTrips.length,
       totalOccurrences,
       occurrenceLogs,
+      delayedTrips,
       metasBatidas: ranking.filter((r) => r.concluidas >= (r.meta || meta)).length,
       totalDrivers: ranking.length,
-      avgCycleMin: completedTrips.length ? Math.round(sumField(completedTrips, 'min_total') / completedTrips.length) : 0,
+      avgCycleMin: completedTrips.length ? Math.round(sum3Cycle / completedTrips.length) : 0,
       avgLoadMin: completedTrips.length ? Math.round(sumField(completedTrips, 'min_carregamento') / completedTrips.length) : 0,
       avgTransitMin: completedTrips.length ? Math.round(sumField(completedTrips, 'min_transito') / completedTrips.length) : 0,
       avgUnloadMin: completedTrips.length ? Math.round(sumField(completedTrips, 'min_descarga') / completedTrips.length) : 0,
+      avgReturnMin: completedTrips.length ? Math.round(sumField(completedTrips, 'min_retorno') / completedTrips.length) : 0,
       ranking
     };
   }
@@ -501,7 +715,6 @@ const Frota = (() => {
         return;
       }
       toast(err.message || 'Erro ao registrar operação.');
-      // Sincroniza imediatamente para refletir bloqueios/mudanças feitas por outros motoristas
       const snapshot = await DB.sincronizarLeitura().catch(() => null);
       if (snapshot) updateFromSnapshot(snapshot);
     } finally {
@@ -529,7 +742,6 @@ const Frota = (() => {
     const allFrotas = getCatalogFrotas('ALL');
     const currentFrota = getDriverCurrentFrota();
 
-    // Se a frota selecionada foi assumida por outro motorista em tempo real, desmarca ou troca para uma livre
     const currentSelectedObj = allFrotas.find((f) => f.frota === state.selectedFrota) || null;
     if (!currentSelectedObj || isFrotaLockedForOther(currentSelectedObj, s)) {
       const freeOne = allFrotas.find((f) => !isFrotaLockedForOther(f, s) && f.status !== 'MANUTENCAO')
@@ -547,7 +759,6 @@ const Frota = (() => {
 
     let mainActionHtml = '';
 
-    // CASO A: Motorista ainda não assumiu frota no turno -> Tela de Passagem de Turno / Disponibilidade
     if (!currentFrota) {
       mainActionHtml = `
         <article class="card" style="border:1px solid rgba(34,197,94,.35);">
@@ -624,7 +835,6 @@ const Frota = (() => {
           </div>
         </article>`;
     } else {
-      // CASO B: Motorista já está operando uma frota -> Máquina de Estados em 1 Toque
       const st = STATUS_META[currentFrota.status] || STATUS_META.DISPONIVEL;
       const elapsed = formatElapsed(currentFrota.etapa_inicio);
       const tripLocked = hasOpenTrip(currentFrota);
@@ -747,7 +957,6 @@ const Frota = (() => {
         </article>`;
     }
 
-    // Modal de Ocorrência (Contextual por etapa + campo opcional + acúmulo na viagem)
     const ctxOcc = getContextualOccurrences(currentFrota?.status);
     if (!state.selectedOccurrence || !ctxOcc.all.includes(state.selectedOccurrence)) {
       state.selectedOccurrence = ctxOcc.all[0] || OCCURRENCES_BY_STAGE.GERAL[0];
@@ -797,7 +1006,6 @@ const Frota = (() => {
         </button>
       </article>` : '';
 
-    // Modal de Passagem de Turno (inclui Material/Carga deixado na frota)
     const handoverModalHtml = (state.showHandoverModal && currentFrota) ? `
       <article class="card" style="border:1px solid #38BDF8;">
         <div class="card-header">
@@ -840,7 +1048,6 @@ const Frota = (() => {
         </button>
       </article>` : '';
 
-    // Modal de Manutenção
     const maintenanceModalHtml = (state.showMaintenanceModal && currentFrota) ? `
       <article class="card" style="border:1px solid #EF4444;">
         <div class="card-header">
@@ -862,7 +1069,6 @@ const Frota = (() => {
         </button>
       </article>` : '';
 
-    // Card de Meta Pessoal + Ranking Ao Vivo
     const progressAndRankingHtml = `
       <article class="card">
         <div class="card-header">
@@ -1131,7 +1337,6 @@ const Frota = (() => {
       }, '🟢 Chegada confirmada! Frota disponível.');
     });
 
-    // Ocorrência (acumula com horário no histórico da viagem)
     document.getElementById('btnFrotaOpenOcorrencia')?.addEventListener('click', () => {
       const ctx = getContextualOccurrences(currentFrota?.status);
       state.selectedOccurrence = ctx.all[0] || OCCURRENCES_BY_STAGE.GERAL[0];
@@ -1179,7 +1384,6 @@ const Frota = (() => {
       }, `⚠️ Ocorrência registrada (${prevEntries.length + 1}ª na viagem)!`);
     });
 
-    // Passagem de Turno (inclui condição e material/carga na frota)
     document.getElementById('btnFrotaOpenPassarTurno')?.addEventListener('click', () => {
       if (hasOpenTrip(currentFrota)) {
         toast('⚠️ Finalize a entrega em andamento antes de passar o turno!');
@@ -1251,7 +1455,6 @@ const Frota = (() => {
       );
     });
 
-    // Manutenção
     document.getElementById('btnFrotaOpenManutencao')?.addEventListener('click', () => {
       state.maintLocal = currentFrota.local_atual;
       state.customMaintLocalText = '';
@@ -1291,7 +1494,7 @@ const Frota = (() => {
   }
 
   // =========================================================================
-  // RENDERIZAÇÃO 2: PAINEL DA GESTÃO (ABA 🚛 FROTAS)
+  // RENDERIZAÇÃO 2: PAINEL DA GESTÃO (ABA 🚛 FROTAS - CARDS MOBILE-FIRST)
   // =========================================================================
   function renderManagementPanel(container) {
     const s = state.session;
@@ -1303,24 +1506,107 @@ const Frota = (() => {
     }
 
     const frotas = getCatalogFrotas('ALL');
+    evaluateBottleneckAlerts(frotas);
+
     const stats = computeShiftStats(state.manageDate, state.manageShift);
     const targetConfigShift = state.manageShift === 'ALL'
       ? normTurn(s.Turno || s.Turno_Vinculado || 'Turno B')
       : state.manageShift;
     const metaLabelTurn = targetConfigShift === 'ALL' ? 'Turno B' : targetConfigShift;
 
+    // Ordenação: Frotas em ciclo ativo (do maior tempo para o menor) -> Disponíveis/Carregando -> Aguardando/Manutenção
+    const fleetCards = frotas.map((f) => ({
+      frotaObj: f,
+      cycle: analyzeActiveFleetCycle(f)
+    })).sort((a, b) => {
+      if (a.cycle.isTrackedCycle !== b.cycle.isTrackedCycle) {
+        return a.cycle.isTrackedCycle ? -1 : 1;
+      }
+      if (a.cycle.isTrackedCycle && b.cycle.isTrackedCycle) {
+        return b.cycle.totalSec - a.cycle.totalSec;
+      }
+      return a.frotaObj.frota.localeCompare(b.frotaObj.frota, 'pt-BR');
+    });
+
+    const criticalFrotas = fleetCards.filter((r) => r.cycle.isTrackedCycle && r.cycle.severity === 'CRITICAL');
+    const warnFrotas = fleetCards.filter((r) => r.cycle.isTrackedCycle && r.cycle.severity === 'WARN');
+    const okActiveFrotas = fleetCards.filter((r) => r.cycle.isTrackedCycle && r.cycle.severity === 'OK');
+
     const emOperacao = frotas.filter((f) => ['DISPONIVEL', 'CARREGANDO', 'EM_ROTA', 'DESCARREGANDO'].includes(f.status)).length;
     const retornando = frotas.filter((f) => f.status === 'RETORNANDO').length;
     const aguardandoTurno = frotas.filter((f) => f.status === 'AGUARDANDO_TURNO').length;
     const emManutencao = frotas.filter((f) => f.status === 'MANUTENCAO').length;
 
+    const alertBannerHtml = criticalFrotas.length ? `
+      <article class="card" style="border:2px solid #EF4444;background:rgba(220,38,38,.14);">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong style="color:#FCA5A5;font-size:.98rem;">🚨 ALERTA DE GARGALO (${criticalFrotas.length} FROTA(S) ≥ ${CYCLE_SLA_LIMIT_MIN} MIN)</strong>
+            <div style="font-size:.84rem;margin-top:6px;display:grid;gap:4px;">
+              ${criticalFrotas.map((r) => `
+                <div>
+                  • <strong>${esc(r.frotaObj.frota)}</strong> (${esc(r.frotaObj.motorista_atual || 'Motorista')}):
+                  <strong>${r.cycle.totalMin} min</strong> (Saída ${r.cycle.transitoMin}m + Desc. ${r.cycle.descargaMin}m + Ret. ${r.cycle.retornoMin}m) — Maior retenção: <strong>${esc(r.cycle.bottleneckStage)}</strong>.
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          <button type="button" id="btnTestarBeepFrota" class="button button-danger" style="font-size:.78rem;">
+            ${state.soundEnabled ? '🔔 Som Ativo' : '🔕 Som Silenciado'}
+          </button>
+        </div>
+      </article>` : '';
+
+    const delayModalHtml = state.delayModalTarget ? `
+      <article class="card" style="border:2px solid #EF4444;background:var(--surface);">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">🚨 Cobrar & Justificar — ${esc(state.delayModalTarget.frota)}</h3>
+            <p class="card-sub">
+              Motorista: <strong>${esc(state.delayModalTarget.motorista)}</strong> ·
+              Total: <strong>${state.delayModalTarget.totalMin} min</strong>
+              (Saída ${state.delayModalTarget.transitoMin}m + Desc. ${state.delayModalTarget.descargaMin}m + Ret. ${state.delayModalTarget.retornoMin}m)
+            </p>
+          </div>
+          <button type="button" id="btnCloseDelayModal" class="button">Fechar</button>
+        </div>
+
+        <div style="display:grid;gap:6px;margin-top:12px;">
+          ${DELAY_REASONS.map((reason) => `
+            <button type="button" data-pick-delay-reason="${esc(reason)}"
+              style="text-align:left;padding:10px 12px;border-radius:10px;border:1px solid ${state.selectedDelayReason === reason ? '#EF4444' : 'var(--border)'};background:${state.selectedDelayReason === reason ? 'rgba(239,68,68,.16)' : 'transparent'};color:inherit;cursor:pointer;font-size:.86rem;">
+              ${esc(reason)}
+            </button>`).join('')}
+        </div>
+
+        <label class="field" style="margin-top:10px;">
+          <span>Detalhe / Justificativa informada pelo motorista</span>
+          <input type="text" id="frotaCustomDelayInput" placeholder="Ex.: Linha parada aguardando empilhadeira / Fila com 3 carretas" value="${esc(state.customDelayReason)}">
+        </label>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
+          <button type="button" id="btnCopyDelayCharge" class="button button-cyan">
+            📋 Copiar Cobrança
+          </button>
+          <button type="button" id="btnSaveDelayReason" class="button button-danger" ${state.busy ? 'disabled' : ''}>
+            ✅ Salvar Motivo
+          </button>
+        </div>
+      </article>` : '';
+
     container.innerHTML = `
+      ${alertBannerHtml}
+      ${delayModalHtml}
+
       <article class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">🚛 Gestão de Frotas & Ciclos de Viagem</h2>
-            <p class="card-sub">Localização física das frotas (inclusive na troca de turno), lead time por etapa e ranking.</p>
+            <h2 class="card-title">🚛 Controle de Frotas & Radar de Gargalos</h2>
+            <p class="card-sub">Monitoramento mobile da soma: <strong>1. Saída + 2. Descarga + 3. Retorno</strong> (Limite: ${CYCLE_SLA_LIMIT_MIN}m).</p>
           </div>
+          <button type="button" id="btnToggleFrotaSound" class="button ${state.soundEnabled ? 'button-cyan' : 'button-ghost'}" style="font-size:.78rem;">
+            ${state.soundEnabled ? '🔔 Som: ON' : '🔕 Som: OFF'}
+          </button>
         </div>
         <div class="field-grid" style="margin-top:12px;">
           <label class="field">
@@ -1347,69 +1633,207 @@ const Frota = (() => {
       </article>
 
       <div class="kpi-grid">
-        <article class="kpi-card">
-          <div class="kpi-label">Viagens no Turno</div>
-          <div class="kpi-value">${stats.completedCount}</div>
-          <div class="kpi-sub">${stats.inProgressCount} em curso · ${stats.metasBatidas}/${stats.totalDrivers} metas · ⚠️ ${stats.totalOccurrences} ocorrências</div>
+        <article class="kpi-card" style="border-left-color:${criticalFrotas.length ? '#EF4444' : '#22C55E'};">
+          <div class="kpi-label">Gargalos Ativos (≥ ${CYCLE_SLA_LIMIT_MIN}m)</div>
+          <div class="kpi-value" style="color:${criticalFrotas.length ? '#FCA5A5' : '#86EFAC'};">${criticalFrotas.length}</div>
+          <div class="kpi-sub">🟡 ${warnFrotas.length} atenção (40–49m) · 🟢 ${okActiveFrotas.length} no prazo</div>
         </article>
         <article class="kpi-card">
-          <div class="kpi-label">Status das Frotas (${frotas.length})</div>
-          <div class="kpi-value">${emOperacao} ativas · ${retornando} retornando</div>
-          <div class="kpi-sub">⏳ ${aguardandoTurno} aguardando turno · 🔧 ${emManutencao} manutenção</div>
-        </article>
-        <article class="kpi-card">
-          <div class="kpi-label">Lead Time Médio</div>
+          <div class="kpi-label">Ciclo Médio (3 Etapas)</div>
           <div class="kpi-value">${stats.avgCycleMin} min</div>
-          <div class="kpi-sub">Carreg: ${stats.avgLoadMin}m · Rota: ${stats.avgTransitMin}m · Desc: ${stats.avgUnloadMin}m</div>
+          <div class="kpi-sub">Saída: ${stats.avgTransitMin}m · Desc: ${stats.avgUnloadMin}m · Ret: ${stats.avgReturnMin}m</div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label">Viagens & Frotas (${frotas.length})</div>
+          <div class="kpi-value">${stats.completedCount} feitas · ${stats.inProgressCount} em curso</div>
+          <div class="kpi-sub">🚛 ${emOperacao} ativas · 🔄 ${retornando} ret. · ⏳ ${aguardandoTurno} livres · 🔧 ${emManutencao} manut.</div>
         </article>
       </div>
 
       <article class="card">
         <div class="card-header">
-          <h3 class="card-title">📍 Radar de Frotas no Pátio (Tempo Real)</h3>
+          <div>
+            <h3 class="card-title">📍 Radar de Frotas no Pátio & Ciclos (Tempo Real)</h3>
+            <p class="card-sub">Visualização frota por frota com horários, localização, ponto de referência e soma das 3 etapas.</p>
+          </div>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:12px;">
-          ${frotas.length ? frotas.map((f) => {
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;margin-top:12px;">
+          ${fleetCards.length ? fleetCards.map(({ frotaObj: f, cycle }) => {
             const st = STATUS_META[f.status] || STATUS_META.AGUARDANDO_TURNO;
             const isWaiting = f.status === 'AGUARDANDO_TURNO';
             const isMaint = f.status === 'MANUTENCAO';
-            const mins = elapsedMinutes(f.etapa_inicio);
-            const alertSlow = !isWaiting && ['CARREGANDO', 'DESCARREGANDO', 'EM_ROTA'].includes(f.status) && mins >= 25;
-            const parkedAt = formatTimeHM(f.etapa_inicio);
-            const timeRowHtml = isWaiting
-              ? `<span>${parkedAt ? `Estacionada às <strong>${parkedAt}</strong>` : 'Aguardando início de turno'}</span>`
-              : `<span>Tempo na etapa: <strong data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong></span>`;
-            const actionBtnHtml = isMaint
-              ? `<button type="button" data-liberar-frota="${esc(f.frota)}" class="button" style="padding:4px 8px;font-size:.72rem;">Liberar</button>`
-              : (!isWaiting
-                ? `<button type="button" data-forcar-passagem="${esc(f.frota)}" data-frota-local="${esc(f.local_atual)}" class="button button-danger" style="padding:4px 8px;font-size:.72rem;" title="Destravar frota caso o motorista tenha esquecido a passagem de turno">🔓 Encerrar Turno</button>`
-                : '');
+            const startedAt = formatTimeHM(f.etapa_inicio);
+            const tripStartAt = formatTimeHM(cycle.trip?.hora_saida || cycle.trip?.hora_inicio || f.etapa_inicio);
+
+            // Cores do card por criticidade do ciclo de 50 min
+            let cardBorder = 'var(--border)';
+            let cardBg = 'var(--surface-2)';
+            let accentColor = st.color;
+
+            if (cycle.isTrackedCycle) {
+              if (cycle.severity === 'CRITICAL') {
+                cardBorder = '#EF4444';
+                cardBg = 'rgba(239,68,68,.10)';
+                accentColor = '#EF4444';
+              } else if (cycle.severity === 'WARN') {
+                cardBorder = '#F59E0B';
+                cardBg = 'rgba(245,158,11,.08)';
+                accentColor = '#F59E0B';
+              } else {
+                cardBorder = 'rgba(34,197,94,.45)';
+                accentColor = '#22C55E';
+              }
+            } else if (isMaint) {
+              cardBorder = 'rgba(239,68,68,.55)';
+              cardBg = 'rgba(239,68,68,.07)';
+            }
+
+            const slaPillHtml = cycle.isTrackedCycle
+              ? (cycle.severity === 'CRITICAL'
+                ? `<span style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:900;background:rgba(239,68,68,.24);color:#FCA5A5;">🚨 ATRASADO +${cycle.totalMin - CYCLE_SLA_LIMIT_MIN}m</span>`
+                : (cycle.severity === 'WARN'
+                  ? `<span style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:900;background:rgba(245,158,11,.24);color:#FCD34D;">⚠️ ATENÇÃO (${cycle.totalMin}m)</span>`
+                  : `<span style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:800;background:rgba(34,197,94,.20);color:#86EFAC;">🟢 NO PRAZO</span>`))
+              : '';
+
+            // Bloco visual dos 3 tempos (quando a frota está em ciclo de entrega/retorno)
+            const threeStagesBlockHtml = cycle.isTrackedCycle ? `
+              <div style="margin-top:10px;padding:10px;border-radius:10px;background:rgba(0,0,0,.22);border:1px solid var(--border);">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                  <span style="font-size:.74rem;font-weight:800;text-transform:uppercase;opacity:.85;">Ciclo Total (Meta ≤ ${CYCLE_SLA_LIMIT_MIN}m)</span>
+                  <strong style="font-family:monospace;font-size:1.15rem;color:${accentColor};"
+                    data-frota-timer="${esc(f.etapa_inicio)}" data-frota-offset="${cycle.priorSec}">
+                    ${formatSecondsMMSS(cycle.totalSec)}
+                  </strong>
+                </div>
+
+                <div class="pending-track" style="height:8px;margin-bottom:8px;">
+                  <span style="width:${cycle.pctSla}%;background:${accentColor};"></span>
+                </div>
+
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center;">
+                  <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'EM_ROTA' ? '#F59E0B' : 'var(--border)'};">
+                    <div style="font-size:.66rem;opacity:.75;font-weight:700;">1. SAÍDA</div>
+                    <strong style="font-size:.88rem;">${cycle.transitoMin} min</strong>
+                  </div>
+                  <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'DESCARREGANDO' ? '#A855F7' : 'var(--border)'};">
+                    <div style="font-size:.66rem;opacity:.75;font-weight:700;">2. DESCARGA</div>
+                    <strong style="font-size:.88rem;color:${cycle.descargaMin >= 25 ? '#FCA5A5' : 'inherit'};">${cycle.descargaMin} min</strong>
+                  </div>
+                  <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'RETORNANDO' ? '#2DD4BF' : 'var(--border)'};">
+                    <div style="font-size:.66rem;opacity:.75;font-weight:700;">3. RETORNO</div>
+                    <strong style="font-size:.88rem;">${cycle.retornoMin} min</strong>
+                  </div>
+                </div>
+
+                <div style="display:flex;justify-content:space-between;font-size:.74rem;opacity:.82;margin-top:7px;">
+                  <span>${tripStartAt ? `Saída: <strong>${tripStartAt}</strong>` : ''}</span>
+                  <span>Etapa atual: <strong data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong></span>
+                </div>
+              </div>` : `
+              <div style="margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-size:.8rem;">
+                ${isWaiting
+                  ? `<span>${startedAt ? `🅿️ Estacionada às <strong>${startedAt}</strong>` : '⏳ Aguardando início de turno'}</span>`
+                  : `<span>⏱️ Na etapa desde <strong>${startedAt || '--:--'}</strong></span>
+                     <strong style="font-family:monospace;font-size:.95rem;" data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong>`}
+              </div>`;
+
+            const canCharge = cycle.isTrackedCycle && (cycle.severity === 'CRITICAL' || cycle.severity === 'WARN');
+
             return `
-              <div style="padding:12px;border-radius:12px;border:1px solid ${alertSlow ? '#EF4444' : 'var(--border)'};background:rgba(255,255,255,.02);">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                  <strong style="font-size:1rem;">🚛 ${esc(f.frota)}</strong>
-                  <span style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:800;background:${st.bg};color:${st.color};">
-                    ${st.icon} ${st.label}
-                  </span>
+              <div style="padding:14px;border-radius:14px;border:2px solid ${cardBorder};background:${cardBg};display:flex;flex-direction:column;justify-content:space-between;gap:8px;box-shadow:var(--shadow-card);">
+                <!-- Cabeçalho do Card: Frota + Status -->
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong style="font-size:1.12rem;letter-spacing:-0.01em;">🚛 ${esc(f.frota)}</strong>
+                    <span style="padding:4px 9px;border-radius:999px;font-size:.74rem;font-weight:800;background:${st.bg};color:${st.color};">
+                      ${st.icon} ${st.label}
+                    </span>
+                  </div>
+
+                  ${slaPillHtml ? `<div style="margin-top:6px;">${slaPillHtml}</div>` : ''}
+
+                  <!-- Motorista / Último Turno -->
+                  <div style="font-size:.86rem;margin-top:8px;">
+                    ${f.motorista_atual
+                      ? `👷 <strong>${esc(f.motorista_atual)}</strong> <span style="opacity:.78;">(${esc(f.turno_atual)})</span>`
+                      : `⏳ <em>Livre no pátio</em>${f.ultimo_motorista ? ` · Último: <strong>${esc(f.ultimo_motorista)}</strong> (${esc(f.ultimo_turno || '')})` : ''}`}
+                  </div>
+
+                  <!-- Localização, Destino e Ponto de Referência -->
+                  <div style="font-size:.85rem;margin-top:5px;line-height:1.4;">
+                    📍 Local: <strong>${esc(f.local_atual)}</strong>
+                    ${f.destino ? `<br>🎯 Destino: <strong>${esc(f.destino)}</strong>` : ''}
+                    ${f.ponto_referencia ? `<br>🏷️ Ref.: <em>${esc(f.ponto_referencia)}</em>` : ''}
+                  </div>
+
+                  <!-- Ocorrências / Observações -->
+                  ${cycle.occurrences.length > 0
+                    ? `<div style="margin-top:7px;padding:7px 9px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.35);font-size:.78rem;color:#FCD34D;">
+                        ⚠️ ${esc(cycle.occurrences[cycle.occurrences.length - 1])}
+                      </div>`
+                    : (f.observacao ? `<div style="margin-top:7px;font-size:.78rem;color:#F59E0B;">⚠️ ${esc(f.observacao)}</div>` : '')}
+
+                  <!-- Bloco de Tempos (3 Etapas ou Tempo Parado) -->
+                  ${threeStagesBlockHtml}
                 </div>
-                <div style="font-size:.86rem;margin-top:6px;">
-                  ${f.motorista_atual
-                    ? `🔒 <strong>${esc(f.motorista_atual)}</strong> (${esc(f.turno_atual)})`
-                    : `⏳ <em>Livre no pátio</em>${f.ultimo_motorista ? ` · Último: ${esc(f.ultimo_motorista)}` : ''}`}
+
+                <!-- Botões de Ação Mobile -->
+                <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;">
+                  ${canCharge ? `
+                    <button type="button"
+                      data-open-delay-modal="${esc(f.frota)}"
+                      data-delay-motorista="${esc(f.motorista_atual || 'Motorista')}"
+                      data-delay-viagem="${esc(f.viagem_atual_id || '')}"
+                      data-delay-transito="${cycle.transitoMin}"
+                      data-delay-descarga="${cycle.descargaMin}"
+                      data-delay-retorno="${cycle.retornoMin}"
+                      data-delay-total="${cycle.totalMin}"
+                      data-delay-stage="${esc(cycle.bottleneckStage)}"
+                      class="button button-danger" style="flex:1;min-height:40px;font-size:.8rem;">
+                      🚨 Cobrar Atraso
+                    </button>` : ''}
+                  ${isMaint ? `
+                    <button type="button" data-liberar-frota="${esc(f.frota)}" class="button button-cyan" style="flex:1;min-height:40px;font-size:.8rem;">
+                      🔧 Liberar Frota
+                    </button>` : (!isWaiting ? `
+                    <button type="button" data-forcar-passagem="${esc(f.frota)}" data-frota-local="${esc(f.local_atual)}" class="button button-ghost" style="flex:1;min-height:40px;font-size:.78rem;" title="Destravar frota caso o motorista tenha esquecido a passagem de turno">
+                      🔓 Encerrar Turno
+                    </button>` : '')}
                 </div>
-                <div style="font-size:.84rem;margin-top:4px;">
-                  📍 Local: <strong>${esc(f.local_atual)}</strong>${f.ponto_referencia ? ` (${esc(f.ponto_referencia)})` : ''}
-                  ${f.destino ? ` → 🎯 <strong>${esc(f.destino)}</strong>` : ''}
-                </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;font-size:.78rem;opacity:.85;margin-top:6px;gap:6px;">
-                  ${timeRowHtml}
-                  ${actionBtnHtml}
-                </div>
-                ${f.observacao ? `<div style="margin-top:6px;font-size:.78rem;color:#F59E0B;">⚠️ ${esc(f.observacao)}</div>` : ''}
               </div>`;
           }).join('') : '<div class="empty-state">Nenhuma frota cadastrada em Cadastros.</div>'}
         </div>
       </article>
+
+      ${stats.delayedTrips.length ? `
+        <article class="card" style="border:1px solid rgba(239,68,68,.45);">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">🚨 Viagens Encerradas Acima de ${CYCLE_SLA_LIMIT_MIN} min (${stats.delayedTrips.length})</h3>
+              <p class="card-sub">Histórico de gargalos e motivos cobrados no turno.</p>
+            </div>
+          </div>
+          <div style="display:grid;gap:8px;margin-top:10px;">
+            ${stats.delayedTrips.slice().reverse().map((dt) => `
+              <div style="padding:11px 12px;border-radius:12px;border:1px solid rgba(239,68,68,.38);background:rgba(239,68,68,.07);font-size:.84rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong>🚛 ${esc(dt.frota)} · 👷 ${esc(dt.motorista)}</strong>
+                  <span class="status-tag void">Total: ${dt.total} min</span>
+                </div>
+                <div style="font-size:.78rem;opacity:.88;margin-top:4px;">
+                  Rota: <strong>${esc(dt.rota)}</strong> · Etapas: Saída <strong>${dt.transito}m</strong> + Desc. <strong>${dt.descarga}m</strong> + Ret. <strong>${dt.retorno}m</strong>
+                </div>
+                <div style="font-size:.78rem;color:#FCA5A5;margin-top:3px;">
+                  Gargalo principal: <strong>${esc(dt.maiorEtapa)}</strong>
+                </div>
+                <div style="font-size:.8rem;margin-top:4px;color:#FCD34D;">
+                  📝 ${esc(dt.justificativa)}
+                </div>
+              </div>`).join('')}
+          </div>
+        </article>` : ''}
 
       <article class="card">
         <div class="card-header">
@@ -1423,11 +1847,11 @@ const Frota = (() => {
                 <th>Motorista</th>
                 <th>Viagens</th>
                 <th>Carreg.</th>
-                <th>Trânsito</th>
-                <th>Descarga</th>
-                <th>Retorno</th>
-                <th>Ciclo Total</th>
-                <th>Ocorr.</th>
+                <th>1. Saída</th>
+                <th>2. Descarga</th>
+                <th>3. Retorno</th>
+                <th>Ciclo (3 Etapas)</th>
+                <th>Atrasos ≥50m</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -1444,7 +1868,7 @@ const Frota = (() => {
                   <td>${r.avgDescarga !== null ? `${r.avgDescarga} min` : '--'}</td>
                   <td>${r.avgRetorno !== null ? `${r.avgRetorno} min` : '--'}</td>
                   <td><strong>${r.avgTotal !== null ? `${r.avgTotal} min` : '--'}</strong></td>
-                  <td>${r.ocorrencias > 0 ? `<span style="color:#F59E0B;font-weight:800;">⚠️ ${r.ocorrencias}</span>` : '0'}</td>
+                  <td>${r.atrasos50 > 0 ? `<span style="color:#FCA5A5;font-weight:800;">🚨 ${r.atrasos50}</span>` : '0'}</td>
                   <td>
                     <span class="status-tag ${r.concluidas >= rowMeta ? 'ok' : ''}">
                       ${r.concluidas >= rowMeta ? 'META BATIDA' : (r.concluidas > 0 || r.emCurso > 0 ? 'EM ANDAMENTO' : 'AGUARDANDO')}
@@ -1459,7 +1883,7 @@ const Frota = (() => {
 
       <article class="card">
         <div class="card-header">
-          <h3 class="card-title">⚠️ Ocorrências Registradas no Turno (${stats.totalOccurrences})</h3>
+          <h3 class="card-title">⚠️ Ocorrências & Justificativas Registradas no Turno (${stats.totalOccurrences})</h3>
         </div>
         <div style="display:grid;gap:8px;margin-top:10px;">
           ${stats.occurrenceLogs.length ? stats.occurrenceLogs.slice().reverse().map((log) => `
@@ -1494,6 +1918,89 @@ const Frota = (() => {
         meta_viagens_turno: val
       });
     });
+
+    const toggleSound = () => {
+      state.soundEnabled = !state.soundEnabled;
+      localStorage.setItem('byd_frota_sound', state.soundEnabled ? 'on' : 'off');
+      if (state.soundEnabled) playBottleneckBeep();
+      render();
+    };
+    document.getElementById('btnToggleFrotaSound')?.addEventListener('click', toggleSound);
+    document.getElementById('btnTestarBeepFrota')?.addEventListener('click', toggleSound);
+
+    document.querySelectorAll('[data-open-delay-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.delayModalTarget = {
+          frota: btn.getAttribute('data-open-delay-modal'),
+          motorista: btn.getAttribute('data-delay-motorista'),
+          id_viagem: btn.getAttribute('data-delay-viagem'),
+          transitoMin: Number(btn.getAttribute('data-delay-transito')) || 0,
+          descargaMin: Number(btn.getAttribute('data-delay-descarga')) || 0,
+          retornoMin: Number(btn.getAttribute('data-delay-retorno')) || 0,
+          totalMin: Number(btn.getAttribute('data-delay-total')) || 0,
+          bottleneckStage: btn.getAttribute('data-delay-stage') || ''
+        };
+        state.selectedDelayReason = DELAY_REASONS[0];
+        state.customDelayReason = '';
+        render();
+      });
+    });
+
+    document.getElementById('btnCloseDelayModal')?.addEventListener('click', () => {
+      state.delayModalTarget = null;
+      render();
+    });
+
+    document.querySelectorAll('[data-pick-delay-reason]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedDelayReason = btn.getAttribute('data-pick-delay-reason');
+        render();
+      });
+    });
+
+    document.getElementById('frotaCustomDelayInput')?.addEventListener('input', (e) => {
+      state.customDelayReason = e.target.value;
+    });
+
+    document.getElementById('btnCopyDelayCharge')?.addEventListener('click', () => {
+      const t = state.delayModalTarget;
+      if (!t) return;
+      const msg = [
+        `⚠️ *COBRANÇA DE CICLO · FROTA ${t.frota}*`,
+        `👷 Motorista: *${t.motorista}*`,
+        `⏱️ Tempo acumulado: *${t.totalMin} min* (Limite: ${CYCLE_SLA_LIMIT_MIN} min)`,
+        `📊 Etapas: Saída ${t.transitoMin}m | Espera/Descarga ${t.descargaMin}m | Retorno ${t.retornoMin}m`,
+        `📍 Maior retenção: *${t.bottleneckStage}*`,
+        `Qual o status atual e motivo do atraso para retorno?`
+      ].join('\n');
+      copyTextToClipboard(msg).then(() => toast('📋 Mensagem de cobrança copiada! Cole no WhatsApp.'));
+    });
+
+    document.getElementById('btnSaveDelayReason')?.addEventListener('click', () => {
+      const t = state.delayModalTarget;
+      if (!t) return;
+      const detail = (document.getElementById('frotaCustomDelayInput')?.value || '').trim();
+      const timeTag = formatTimeHM(new Date().toISOString());
+      const baseText = detail ? `${state.selectedDelayReason} (${detail})` : state.selectedDelayReason;
+      const newEntry = `[${timeTag || '--:--'} · COBRANÇA ${t.totalMin}m] ${baseText}`;
+
+      const activeTrip = t.id_viagem
+        ? (state.ciclosViagens || []).find((c) => c.id_viagem === t.id_viagem)
+        : null;
+      const prevRaw = activeTrip ? (activeTrip.ocorrencia || activeTrip.descricao_ocorrencia || '') : '';
+      const prevEntries = splitOccurrenceEntries(prevRaw);
+      const accumulatedOcc = [...prevEntries, newEntry].join(' | ');
+
+      state.delayModalTarget = null;
+      state.customDelayReason = '';
+      runAction({
+        action: 'reportar_ocorrencia_frota',
+        frota: t.frota,
+        id_viagem: t.id_viagem,
+        ocorrencia: accumulatedOcc
+      }, `🚨 Justificativa de atraso salva para ${t.frota}!`);
+    });
+
     document.querySelectorAll('[data-liberar-frota]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const frota = btn.getAttribute('data-liberar-frota');
@@ -1507,6 +2014,7 @@ const Frota = (() => {
         });
       });
     });
+
     document.querySelectorAll('[data-forcar-passagem]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const frota = btn.getAttribute('data-forcar-passagem');

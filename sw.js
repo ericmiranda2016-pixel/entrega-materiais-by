@@ -1,4 +1,4 @@
-const CACHE_NAME = 'byd-entrega-v16';
+const CACHE_NAME = 'byd-entrega-v17';
 const ASSETS = [
   './',
   './index.html',
