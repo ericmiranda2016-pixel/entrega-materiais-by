@@ -12,7 +12,8 @@ const DB = (() => {
   // Economia de Egress (Plano Free 5GB/mês): janela de leitura operacional em dias
   const DATA_WINDOW_DAYS_GESTAO = 3;
   const DATA_WINDOW_DAYS_MOTORISTA = 2;
-  const FALLBACK_POLL_INTERVAL_MS = 25000;
+  const FALLBACK_POLL_INTERVAL_MS = 15000;
+  const MAX_REALTIME_FAILURES = 2;
 
   const CONFIG_KEY = 'byd_apps_script_url';
   const CACHE_KEY = 'byd_records_cache_v1';
@@ -65,6 +66,8 @@ const DB = (() => {
   let supabaseClient = null;
   let realtimeChannel = null;
   let realtimeConnected = false;
+  let realtimeFailures = 0;
+  let realtimeBlockedByNetwork = false;
   let realtimeDebounceTimer = null;
   let realtimePollingTimer = null;
   let lifecycleListenersBound = false;
@@ -838,7 +841,6 @@ const DB = (() => {
         const matricula = String(payload.matricula || session.Matricula).trim();
         const turno = normalizeShiftForSql(payload.turno || session.Turno);
 
-        // 1. Verifica se o próprio motorista já está conduzindo outra frota ativa
         const allPatio = await restRequest('frotas_patio?select=*');
         const otherActive = (Array.isArray(allPatio) ? allPatio : []).find(
           (row) => row.frota !== frota && isSameDriverRecord(row, motorista, matricula) &&
@@ -851,7 +853,6 @@ const DB = (() => {
           );
         }
 
-        // 2. Verifica estado atual da frota escolhida
         const current = (Array.isArray(allPatio) ? allPatio : []).find((row) => row.frota === frota) || null;
         if (current && current.status === 'MANUTENCAO' && !payload.forcar) {
           throw apiError(`A frota ${frota} está sinalizada em MANUTENÇÃO.`, 'FORBIDDEN');
@@ -884,7 +885,6 @@ const DB = (() => {
         };
 
         if (current) {
-          // Atualização atômica: só conclui se continuar livre ou pertencer ao mesmo motorista
           const atomicFilter = [
             'status.eq.AGUARDANDO_TURNO',
             'motorista_atual.eq.',
@@ -1835,10 +1835,26 @@ const DB = (() => {
       } catch (_) {}
     };
 
-    window.addEventListener('online', refreshNow);
+    window.addEventListener('online', () => {
+      realtimeFailures = 0;
+      realtimeBlockedByNetwork = false;
+      refreshNow();
+    });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) refreshNow();
     });
+  }
+
+  function teardownRealtimeSocketOnly() {
+    realtimeConnected = false;
+    clearTimeout(realtimeDebounceTimer);
+    if (realtimeChannel && supabaseClient) {
+      try {
+        realtimeChannel.unsubscribe();
+        supabaseClient.removeChannel(realtimeChannel);
+      } catch (_) {}
+    }
+    realtimeChannel = null;
   }
 
   async function subscribeRealtime(onSnapshotUpdate, onStatusChange) {
@@ -1846,6 +1862,8 @@ const DB = (() => {
     lastRealtimeHandlers = { onSnapshotUpdate, onStatusChange };
     bindLifecycleListeners();
     startFallbackPolling();
+
+    if (realtimeBlockedByNetwork) return;
 
     const sb = getSupabase();
     if (!sb) return;
@@ -1877,9 +1895,17 @@ const DB = (() => {
         .subscribe((status) => {
           realtimeConnected = status === 'SUBSCRIBED';
           if (realtimeConnected) {
+            realtimeFailures = 0;
+            realtimeBlockedByNetwork = false;
             stopFallbackPolling();
-          } else {
+          } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) {
+            realtimeFailures += 1;
             startFallbackPolling();
+            // Circuit Breaker: evita loop infinito de erros no console em redes que bloqueiam WebSocket
+            if (realtimeFailures >= MAX_REALTIME_FAILURES) {
+              realtimeBlockedByNetwork = true;
+              teardownRealtimeSocketOnly();
+            }
           }
           if (typeof lastRealtimeHandlers.onStatusChange === 'function') {
             lastRealtimeHandlers.onStatusChange(status, realtimeConnected);
@@ -1891,13 +1917,8 @@ const DB = (() => {
   }
 
   function stopRealtime() {
-    realtimeConnected = false;
-    clearTimeout(realtimeDebounceTimer);
     stopFallbackPolling();
-    if (realtimeChannel && supabaseClient) {
-      try { supabaseClient.removeChannel(realtimeChannel); } catch (_) {}
-    }
-    realtimeChannel = null;
+    teardownRealtimeSocketOnly();
   }
 
   async function testConnection() {
