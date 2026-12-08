@@ -33,8 +33,10 @@ const DB = (() => {
   const FROTAS_PATIO_CACHE_KEY = 'Frotas_Patio';
   const CICLOS_VIAGENS_CACHE_KEY = 'Ciclos_Viagens';
   const CONFIG_FROTA_CACHE_KEY = 'Config_Frota';
+  const ENTRADAS_ESTOQUE_CACHE_KEY = 'Entradas_Estoque';
+  const ESTOQUE_SALDO_CACHE_KEY = 'Estoque_Saldo';
 
-  const ALLOWED_ROLES = ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA'];
+  const ALLOWED_ROLES = ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA', 'ESTOQUISTA'];
 
   const FALLBACK_SHIFT_CONTROLS = [
     { Turno: 'Turno A', Status: 'ABERTO', Atualizado_Por: 'Sistema', Atualizado_Em: '' },
@@ -190,6 +192,14 @@ const DB = (() => {
     localStorage.setItem(QUEUE_KEY, JSON.stringify(Array.isArray(queue) ? queue : []));
   }
 
+  function getCachedEntradas() {
+    return readArray(ENTRADAS_ESTOQUE_CACHE_KEY, []);
+  }
+
+  function getCachedEstoqueSaldo() {
+    return readArray(ESTOQUE_SALDO_CACHE_KEY, []);
+  }
+
   function apiError(message, code) {
     const error = new Error(message || 'Falha ao comunicar com o servidor.');
     error.code = code || 'SERVER_ERROR';
@@ -295,6 +305,40 @@ const DB = (() => {
       Status: String(row.status || row.Status || 'ENTREGUE').toUpperCase(),
       Motivo_Estorno: String(row.motivo_estorno || row.Motivo_Estorno || ''),
       Observacao_Auditoria: String(row.observacao_auditoria || row.Observacao_Auditoria || '')
+    };
+  }
+
+  function mapEntradaEstoqueRow(row) {
+    return {
+      ID_Entrada: String(row.id_entrada || row.ID_Entrada || ''),
+      DataHora: String(row.data_hora || row.DataHora || ''),
+      Data_Ref: String(row.data_ref || row.Data_Ref || ''),
+      Hora_Ref: String(row.hora_ref || row.Hora_Ref || ''),
+      Estoquista: String(row.estoquista || row.Estoquista || ''),
+      Matricula_Estoquista: String(row.matricula_estoquista || row.Matricula_Estoquista || ''),
+      Turno: String(row.turno || row.Turno || ''),
+      Nome_Lote: String(row.nome_lote || row.Nome_Lote || ''),
+      Modelo_Base: String(row.modelo_base || row.Modelo_Base || ''),
+      Componente: String(row.componente || row.Componente || ''),
+      Qtd_Recebida: Number(row.qtd_recebida ?? row.Qtd_Recebida) || 0,
+      Origem: String(row.origem || row.Origem || ''),
+      Status: String(row.status || row.Status || 'ATIVO').toUpperCase(),
+      Motivo_Estorno: String(row.motivo_estorno || row.Motivo_Estorno || ''),
+      Observacao_Auditoria: String(row.observacao_auditoria || row.Observacao_Auditoria || '')
+    };
+  }
+
+  function mapEstoqueSaldoRow(row) {
+    return {
+      id: String(row.id || ''),
+      Nome_Lote: String(row.nome_lote || row.Nome_Lote || '').trim(),
+      Modelo_Base: String(row.modelo_base || row.Modelo_Base || '').trim().toUpperCase(),
+      Componente: String(row.componente || row.Componente || '').trim(),
+      Meta: Number(row.meta ?? row.Meta) || 0,
+      Entrado_Total: Number(row.entrado_total ?? row.Entrado_Total) || 0,
+      Enviado_Total: Number(row.enviado_total ?? row.Enviado_Total) || 0,
+      Em_Estoque: Number(row.em_estoque ?? row.Em_Estoque) || 0,
+      Atualizado_Em: String(row.atualizado_em || row.Atualizado_Em || '')
     };
   }
 
@@ -696,6 +740,11 @@ const DB = (() => {
           method: 'PATCH',
           body: { sheets_synced: true }
         });
+      } else if (['registrar_entrada', 'estornar_entrada'].includes(payload.action) && payload.ID_Entrada) {
+        await restRequest(`entradas_estoque?id_entrada=eq.${encodeURIComponent(payload.ID_Entrada)}`, {
+          method: 'PATCH',
+          body: { sheets_synced: true }
+        });
       }
     } catch (_) {}
   }
@@ -718,6 +767,10 @@ const DB = (() => {
     if (key === 'B') return 'Turno B';
     if (key === 'C') return 'Turno C';
     return 'Turno B';
+  }
+
+  function buildStockKeyId(modelo, lote, componente) {
+    return `${String(modelo || '').trim().toUpperCase()}|${String(lote || '').trim().toLocaleLowerCase('pt-BR')}|${String(componente || '').trim().toLocaleLowerCase('pt-BR')}`;
   }
 
   function diffMinutes(startIso, endIso) {
@@ -776,6 +829,7 @@ const DB = (() => {
     const isAdmin = role === 'ADMIN_GERAL';
     const isLeader = role === 'LIDER_TURNO';
     const isSupport = role === 'SUPORTE_TURNO';
+    const isEstoquista = role === 'ESTOQUISTA';
 
     try {
       if (payload.action === 'test_connection') {
@@ -828,6 +882,146 @@ const DB = (() => {
             : `🔓 ${targetTurn} aberto! Operadores e motoristas liberados.`,
           shiftControls: mergedControls
         };
+      }
+
+      // ---------------------------------------------------------------------
+      // MÓDULO DE CONTROLE DE ESTOQUE (ENTRADAS APPEND-ONLY + SALDO AGREGADO)
+      // ---------------------------------------------------------------------
+      if (payload.action === 'registrar_entrada') {
+        assertPermission(
+          session,
+          () => isEstoquista || isAdmin || isLeader || isSupport,
+          'Apenas Estoquista, Liderança ou Admin podem registrar entradas no estoque.'
+        );
+
+        const qtd = Math.trunc(Number(payload.Qtd_Recebida));
+        const nomeLote = String(payload.Nome_Lote || '').trim();
+        const modeloBase = String(payload.Modelo_Base || '').trim().toUpperCase();
+        const componente = String(payload.Componente || '').trim();
+        const turno = normalizeShiftForSql(payload.Turno || session.Turno);
+        const isAvulso = nomeLote.toUpperCase() === 'AVULSO';
+
+        if (!Number.isInteger(qtd) || qtd <= 0) {
+          throw apiError('A quantidade recebida deve ser um número inteiro maior que zero.', 'INVALID_INPUT');
+        }
+        if (!nomeLote || !modeloBase || !componente) {
+          throw apiError('Lote, modelo e componente são obrigatórios para registrar a entrada.', 'INVALID_INPUT');
+        }
+
+        // Valida componente e meta oficial direto na tabela `modelos` do banco
+        const modelRows = await restRequest(`modelos?select=*&modelo_base=ilike.${encodeURIComponent(modeloBase)}&limit=1`);
+        const modelRow = Array.isArray(modelRows) && modelRows.length ? mapModelRow(modelRows[0]) : null;
+        if (!modelRow) {
+          throw apiError(`Modelo "${modeloBase}" não encontrado no catálogo oficial do banco.`, 'NOT_FOUND');
+        }
+
+        const compCatalog = modelRow.Componentes.find(
+          (c) => c.Nome.toLocaleLowerCase('pt-BR') === componente.toLocaleLowerCase('pt-BR')
+        );
+        if (!compCatalog) {
+          throw apiError(`Componente "${componente}" não pertence ao modelo ${modeloBase}.`, 'INVALID_INPUT');
+        }
+
+        // Valida lote ativo (exceto pool AVULSO) e teto Entrado + qtd <= Meta (D5)
+        if (!isAvulso) {
+          const lotRows = await restRequest(
+            `lotes?select=id_lote&nome_lote=ilike.${encodeURIComponent(nomeLote)}&modelo_base=ilike.${encodeURIComponent(modeloBase)}&ativo=eq.SIM&limit=1`
+          );
+          if (!Array.isArray(lotRows) || !lotRows.length) {
+            throw apiError(`Lote "${nomeLote}" (${modeloBase}) não está ativo ou não foi encontrado.`, 'NOT_FOUND');
+          }
+
+          const stockId = buildStockKeyId(modeloBase, nomeLote, compCatalog.Nome);
+          const saldoRows = await restRequest(`estoque_saldo?select=entrado_total,meta&id=eq.${encodeURIComponent(stockId)}&limit=1`);
+          const currentSaldo = Array.isArray(saldoRows) && saldoRows.length ? saldoRows[0] : null;
+          const entradoAtual = Number(currentSaldo?.entrado_total) || 0;
+          const metaOficial = Number(compCatalog.Meta) || 0;
+
+          if (entradoAtual + qtd > metaOficial && !(payload.forcar_excedente && (isAdmin || isLeader))) {
+            throw apiError(
+              `Quantidade (${entradoAtual + qtd}) ultrapassa a meta do lote (${metaOficial} paletes). Falta receber: ${Math.max(0, metaOficial - entradoAtual)}.`,
+              'INVALID_INPUT'
+            );
+          }
+        }
+
+        const nowIso = payload.DataHora || new Date().toISOString();
+        const idEntrada = String(payload.ID_Entrada || `EN-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`);
+        const row = {
+          id_entrada: idEntrada,
+          data_hora: nowIso,
+          data_ref: String(payload.Data_Ref || nowIso.slice(0, 10)),
+          hora_ref: String(payload.Hora_Ref || new Date().toTimeString().slice(0, 8)),
+          estoquista: String(payload.Estoquista || session.Nome).trim(),
+          matricula_estoquista: String(payload.Matricula_Estoquista || session.Matricula).trim(),
+          turno,
+          nome_lote: isAvulso ? 'AVULSO' : nomeLote,
+          modelo_base: modeloBase,
+          componente: compCatalog.Nome,
+          qtd_recebida: qtd,
+          origem: String(payload.Origem || '').trim(),
+          status: 'ATIVO',
+          motivo_estorno: '',
+          observacao_auditoria: ''
+        };
+
+        await restRequest('entradas_estoque?on_conflict=id_entrada', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: row
+        });
+
+        mirrorToSheets({ ...payload, ...row, ID_Entrada: idEntrada });
+
+        // Lê o saldo atualizado pelo trigger para feedback imediato
+        const updatedSaldoRows = await restRequest(
+          `estoque_saldo?select=*&id=eq.${encodeURIComponent(buildStockKeyId(modeloBase, row.nome_lote, compCatalog.Nome))}&limit=1`
+        ).catch(() => []);
+        const updatedSaldo = Array.isArray(updatedSaldoRows) && updatedSaldoRows.length
+          ? mapEstoqueSaldoRow(updatedSaldoRows[0])
+          : null;
+
+        return {
+          ok: true,
+          ID_Entrada: idEntrada,
+          saldo: updatedSaldo,
+          mensagem: `Entrada registrada: ${row.nome_lote} · ${compCatalog.Nome} +${qtd} paletes.`
+        };
+      }
+
+      if (payload.action === 'estornar_entrada') {
+        assertPermission(
+          session,
+          () => isEstoquista || isAdmin || isLeader || isSupport,
+          'Apenas Estoquista, Liderança ou Admin podem estornar entradas de estoque.'
+        );
+
+        const idEntrada = String(payload.ID_Entrada || '').trim();
+        const motivo = String(payload.Motivo_Estorno || '').trim();
+        if (!idEntrada) throw apiError('ID da entrada não informado.', 'INVALID_INPUT');
+        if (!motivo) throw apiError('O motivo do estorno é obrigatório.', 'INVALID_INPUT');
+
+        const horaAgora = new Date().toLocaleTimeString('pt-BR');
+        const auditoria = `Estornado por ${session.Nome} (${session.Matricula}) às ${horaAgora}: ${motivo}`;
+
+        await restRequest(`entradas_estoque?id_entrada=eq.${encodeURIComponent(idEntrada)}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: {
+            status: 'ESTORNADO',
+            motivo_estorno: motivo,
+            observacao_auditoria: auditoria
+          }
+        });
+
+        mirrorToSheets({
+          ...payload,
+          ID_Entrada: idEntrada,
+          Motivo_Estorno: motivo,
+          Observacao_Auditoria: auditoria
+        });
+
+        return { ok: true, mensagem: 'Entrada estornada e saldo recalculado.' };
       }
 
       // ---------------------------------------------------------------------
@@ -1428,8 +1622,8 @@ const DB = (() => {
         }
 
         if (isLeader) {
-          if (!['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(targetPerfil) || turnKey(targetTurno) !== turnKey(session.Turno_Vinculado)) {
-            throw apiError('Líder de turno só pode cadastrar ou editar OPERADOR, SUPORTE_TURNO ou MOTORISTA do seu próprio turno.', 'FORBIDDEN');
+          if (!['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA', 'ESTOQUISTA'].includes(targetPerfil) || turnKey(targetTurno) !== turnKey(session.Turno_Vinculado)) {
+            throw apiError('Líder de turno só pode cadastrar ou editar OPERADOR, SUPORTE_TURNO, MOTORISTA ou ESTOQUISTA do seu próprio turno.', 'FORBIDDEN');
           }
         }
 
@@ -1592,10 +1786,10 @@ const DB = (() => {
       queueItem._queuedBy = String(session.Matricula);
     }
     const queue = getQueue();
-    const id = queueItem.ID_Apontamento || queueItem.ID_Lote || queueItem.ID_Viagem || queueItem.ID_Recurso || queueItem.id_viagem;
-    if (id && !['editar_apontamento', 'reverse', 'estornar_apontamento', 'salvar_recurso', 'avancar_etapa_frota'].includes(queueItem.action)) {
+    const id = queueItem.ID_Apontamento || queueItem.ID_Lote || queueItem.ID_Viagem || queueItem.ID_Recurso || queueItem.id_viagem || queueItem.ID_Entrada;
+    if (id && !['editar_apontamento', 'reverse', 'estornar_apontamento', 'estornar_entrada', 'salvar_recurso', 'avancar_etapa_frota'].includes(queueItem.action)) {
       const sameItem = queue.some((item) =>
-        (item.ID_Apontamento || item.ID_Lote || item.ID_Viagem || item.ID_Recurso || item.id_viagem) === id && item.action === queueItem.action
+        (item.ID_Apontamento || item.ID_Lote || item.ID_Viagem || item.ID_Recurso || item.id_viagem || item.ID_Entrada) === id && item.action === queueItem.action
       );
       if (sameItem) return;
     }
@@ -1607,6 +1801,7 @@ const DB = (() => {
     const activeSession = getSession();
     if (!activeSession) throw apiError('Faça login para continuar.', 'AUTH_REQUIRED');
 
+    // Nota D7: registrar_entrada e estornar_entrada NÃO entram na trava de turno fechado
     if (['criar_viagem', 'criar_apontamento', 'salvar_lote', 'criar_lote', 'excluir_lote', 'deletar_lote', 'iniciar_carregamento_frota'].includes(payload.action)) {
       const targetTurn = payload.Turno_Vinculado || payload.turno || (Array.isArray(payload.itens) && payload.itens[0]?.Turno) || activeSession.Turno;
       await assertShiftOpenForOperator(activeSession, targetTurn, false);
@@ -1634,13 +1829,25 @@ const DB = (() => {
 
     const remaining = [];
     let sent = 0;
+    let stockQueueAlert = '';
+
     for (let index = 0; index < queue.length; index++) {
       const payload = queue[index];
+      if (payload._queueError) {
+        remaining.push(payload);
+        continue;
+      }
       try {
         await executeSupabaseWrite(payload, session);
         sent++;
       } catch (error) {
+        const isStockAction = ['registrar_entrada', 'estornar_entrada'].includes(payload.action);
         if (['INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA', 'SHIFT_CLOSED', 'FORBIDDEN'].includes(error.code)) {
+          if (isStockAction) {
+            // Não descarta silenciosamente ações de estoque: marca com erro visível
+            remaining.push({ ...payload, _queueError: error.message || 'Erro de validação na fila.' });
+            stockQueueAlert = error.message || 'Falha ao sincronizar lançamento de estoque pendente.';
+          }
           continue;
         }
         if (isAuthorizationError(error)) {
@@ -1651,6 +1858,9 @@ const DB = (() => {
       }
     }
     setQueue(remaining);
+    if (stockQueueAlert && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('byd:stock-queue-error', { detail: { message: stockQueueAlert } }));
+    }
     return sent;
   }
 
@@ -1701,6 +1911,8 @@ const DB = (() => {
       Frotas_Patio: readArray(FROTAS_PATIO_CACHE_KEY, []),
       Ciclos_Viagens: readArray(CICLOS_VIAGENS_CACHE_KEY, []),
       Config_Frota: getCachedConfigFrota(),
+      Entradas_Estoque: getCachedEntradas(),
+      Estoque_Saldo: getCachedEstoqueSaldo(),
       offline: true
     };
   }
@@ -1726,7 +1938,10 @@ const DB = (() => {
         }
 
         const session = getSession();
-        const isDriver = String(session?.Perfil || '').toUpperCase() === 'MOTORISTA';
+        const role = String(session?.Perfil || '').toUpperCase();
+        const isDriver = role === 'MOTORISTA';
+        const isEstoquista = role === 'ESTOQUISTA';
+        const skipHeavyRecords = isDriver || isEstoquista;
         const minDate = dateDaysAgoStr(isDriver ? DATA_WINDOW_DAYS_MOTORISTA : DATA_WINDOW_DAYS_GESTAO);
 
         const [
@@ -1737,46 +1952,70 @@ const DB = (() => {
           recordsData,
           frotasPatioData,
           ciclosViagensData,
-          configFrotaData
+          configFrotaData,
+          entradasEstoqueData,
+          estoqueSaldoData
         ] = await Promise.all([
-          isDriver
+          skipHeavyRecords
             ? Promise.resolve(getCachedUsers())
             : restRequest('usuarios?select=*&order=nome.asc'),
-          restRequest('recursos_turno?select=*&order=nome.asc'),
+          isEstoquista
+            ? Promise.resolve(getCachedResources())
+            : restRequest('recursos_turno?select=*&order=nome.asc'),
           isDriver
             ? Promise.resolve([])
             : restRequest('modelos?select=*&order=modelo_base.asc'),
           isDriver
             ? Promise.resolve([])
             : restRequest('lotes?select=*&ativo=eq.SIM&order=data_criacao.asc'),
-          isDriver
+          skipHeavyRecords
             ? Promise.resolve([])
             : restRequest(`apontamentos?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=data_hora.desc&limit=500`),
-          restRequest('frotas_patio?select=*&order=frota.asc').catch(() => []),
-          restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=inicio_carregamento.desc&limit=300`).catch(() => []),
-          restRequest('config_frota?select=*').catch(() => [])
+          isEstoquista
+            ? Promise.resolve([])
+            : restRequest('frotas_patio?select=*&order=frota.asc').catch(() => []),
+          isEstoquista
+            ? Promise.resolve([])
+            : restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=inicio_carregamento.desc&limit=300`).catch(() => []),
+          isEstoquista
+            ? Promise.resolve([])
+            : restRequest('config_frota?select=*').catch(() => []),
+          isDriver
+            ? Promise.resolve([])
+            : restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200').catch(() => []),
+          isDriver
+            ? Promise.resolve([])
+            : restRequest('estoque_saldo?select=*&order=nome_lote.asc').catch(() => [])
         ]);
 
-        const users = isDriver ? getCachedUsers() : (usersData || []).map(mapUserRow);
-        const resources = (resourcesData || []).map(mapResourceRow);
+        const users = skipHeavyRecords ? getCachedUsers() : (usersData || []).map(mapUserRow);
+        const resources = isEstoquista ? getCachedResources() : (resourcesData || []).map(mapResourceRow);
         const models = isDriver ? readArray(MODEL_CACHE_KEY, []) : (modelsData || []).map(mapModelRow);
         const lots = isDriver ? readArray(LOT_CACHE_KEY, []) : (lotsData || []).map(mapLotRow);
-        const records = isDriver ? getCache() : (recordsData || []).map(mapRecordRow);
-        const frotasPatio = (frotasPatioData || []).map(mapFrotaPatioRow);
-        const ciclosViagens = (ciclosViagensData || []).map(mapCicloViagemRow);
-        const configFrota = parseConfigFrotaRows(configFrotaData);
+        const records = skipHeavyRecords ? getCache() : (recordsData || []).map(mapRecordRow);
+        const frotasPatio = isEstoquista ? readArray(FROTAS_PATIO_CACHE_KEY, []) : (frotasPatioData || []).map(mapFrotaPatioRow);
+        const ciclosViagens = isEstoquista ? readArray(CICLOS_VIAGENS_CACHE_KEY, []) : (ciclosViagensData || []).map(mapCicloViagemRow);
+        const configFrota = isEstoquista ? getCachedConfigFrota() : parseConfigFrotaRows(configFrotaData);
+        const entradasEstoque = isDriver ? getCachedEntradas() : (entradasEstoqueData || []).map(mapEntradaEstoqueRow);
+        const estoqueSaldo = isDriver ? getCachedEstoqueSaldo() : (estoqueSaldoData || []).map(mapEstoqueSaldoRow);
 
-        if (!isDriver) {
+        if (!skipHeavyRecords) {
           localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
+          setCache(records);
+        }
+        if (!isDriver) {
           localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(models));
           localStorage.setItem(LOT_CACHE_KEY, JSON.stringify(lots));
           localStorage.setItem(LOCAL_LOTS_KEY, JSON.stringify(lots));
-          setCache(records);
+          localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(entradasEstoque));
+          localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(estoqueSaldo));
         }
-        localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(resources));
-        localStorage.setItem(FROTAS_PATIO_CACHE_KEY, JSON.stringify(frotasPatio));
-        localStorage.setItem(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(ciclosViagens));
-        localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(configFrota));
+        if (!isEstoquista) {
+          localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(resources));
+          localStorage.setItem(FROTAS_PATIO_CACHE_KEY, JSON.stringify(frotasPatio));
+          localStorage.setItem(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(ciclosViagens));
+          localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(configFrota));
+        }
 
         return {
           Config_Usuarios: users,
@@ -1788,6 +2027,8 @@ const DB = (() => {
           Frotas_Patio: frotasPatio,
           Ciclos_Viagens: ciclosViagens,
           Config_Frota: configFrota,
+          Entradas_Estoque: entradasEstoque,
+          Estoque_Saldo: estoqueSaldo,
           offline: false
         };
       } catch (err) {
@@ -1892,6 +2133,7 @@ const DB = (() => {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'frotas_patio' }, triggerFastSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'ciclos_viagens' }, triggerFastSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'config_frota' }, triggerFastSync)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'estoque_saldo' }, triggerFastSync)
         .subscribe((status) => {
           realtimeConnected = status === 'SUBSCRIBED';
           if (realtimeConnected) {
@@ -1901,7 +2143,6 @@ const DB = (() => {
           } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) {
             realtimeFailures += 1;
             startFallbackPolling();
-            // Circuit Breaker: evita loop infinito de erros no console em redes que bloqueiam WebSocket
             if (realtimeFailures >= MAX_REALTIME_FAILURES) {
               realtimeBlockedByNetwork = true;
               teardownRealtimeSocketOnly();
@@ -1957,6 +2198,8 @@ const DB = (() => {
     getCachedResources,
     getCachedShiftControls,
     isShiftClosedForOperator,
+    getCachedEntradas,
+    getCachedEstoqueSaldo,
     sincronizarLeitura,
     subscribeRealtime,
     stopRealtime,

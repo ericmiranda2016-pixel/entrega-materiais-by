@@ -31,7 +31,7 @@ const Cockpit = (() => {
     dataUrl: '',
     filename: 'cockpit-byd.png',
     shiftDisplay: '',
-    mode: 'general',
+    mode: 'general', // 'general' | 'pending' | 'recebimento'
     theme: 'dark'
   };
 
@@ -165,6 +165,27 @@ const Cockpit = (() => {
     return map;
   }
 
+  function getStockSaldos() {
+    if (Array.isArray(latestContext.stockSaldos)) return latestContext.stockSaldos;
+    if (typeof DB !== 'undefined' && typeof DB.getSnapshot === 'function') {
+      const snap = DB.getSnapshot();
+      if (Array.isArray(snap?.Estoque_Saldo)) return snap.Estoque_Saldo;
+    }
+    return [];
+  }
+
+  function findStockEntry(model, lotName, compName) {
+    const mKey = normModel(model);
+    const lKey = String(lotName || '').trim().toLocaleLowerCase('pt-BR');
+    const cKey = String(compName || '').trim().toLocaleLowerCase('pt-BR');
+    return getStockSaldos().find(
+      (s) =>
+        normModel(s.Modelo_Base) === mKey &&
+        String(s.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === lKey &&
+        String(s.Componente || '').trim().toLocaleLowerCase('pt-BR') === cKey
+    ) || null;
+  }
+
   function ensureResponsiveStyles() {
     if (el('cockpitResponsiveStyles')) return;
     const style = document.createElement('style');
@@ -237,15 +258,26 @@ const Cockpit = (() => {
       pendingBtn.id = 'generatePendingBilingualBtn';
       pendingBtn.type = 'button';
       pendingBtn.className = 'button button-danger';
-      pendingBtn.textContent = '⚠️ Pendências PT/ZH';
+      pendingBtn.textContent = '⚠️ Pendências Piso';
       pendingBtn.addEventListener('click', () => {
         const currentTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'white' : 'dark';
         generateReportImage('pending', currentTheme, true, true);
       });
 
+      const stockChargeBtn = document.createElement('button');
+      stockChargeBtn.id = 'generateStockChargeBtn';
+      stockChargeBtn.type = 'button';
+      stockChargeBtn.className = 'button button-cyan';
+      stockChargeBtn.textContent = '📥 Cobrança PT/ZH';
+      stockChargeBtn.addEventListener('click', () => {
+        const currentTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'white' : 'dark';
+        generateReportImage('recebimento', currentTheme, true, true);
+      });
+
       wrapper.appendChild(darkBtn);
       wrapper.appendChild(whiteBtn);
       wrapper.appendChild(pendingBtn);
+      wrapper.appendChild(stockChargeBtn);
       wrapper.appendChild(copyBtn);
     }
 
@@ -259,11 +291,12 @@ const Cockpit = (() => {
         <div class="card-header">
           <div style="min-width:0;width:100%;">
             <h3 id="cockpitPreviewTitle" class="card-title">Imagem do Relatório Gerada (PNG HD)</h3>
-            <p class="card-sub" style="margin-top:2px;">Alterne entre Dark/White ou Geral/Pendências e baixe ou compartilhe.</p>
+            <p class="card-sub" style="margin-top:2px;">Alterne entre Dark/White ou Geral/Pendências/Cobrança e baixe ou compartilhe.</p>
           </div>
           <div class="action-row cockpit-actions-wrap">
             <button id="previewModeGeneralBtn" class="button button-ghost" type="button">📊 Geral</button>
-            <button id="previewModePendingBtn" class="button button-ghost" type="button">⚠️ Pendências</button>
+            <button id="previewModePendingBtn" class="button button-ghost" type="button">⚠️ Piso PT/ZH</button>
+            <button id="previewModeStockBtn" class="button button-ghost" type="button">📥 Cobrança PT/ZH</button>
             <button id="previewThemeDarkBtn" class="button button-ghost" type="button">🌙 Dark</button>
             <button id="previewThemeWhiteBtn" class="button button-ghost" type="button">☀️ White</button>
             <button id="shareCockpitImageBtn" class="button button-primary" type="button">📤 Compartilhar</button>
@@ -284,6 +317,9 @@ const Cockpit = (() => {
       });
       el('previewModePendingBtn')?.addEventListener('click', () => {
         generateReportImage('pending', lastGeneratedPng.theme, false, false);
+      });
+      el('previewModeStockBtn')?.addEventListener('click', () => {
+        generateReportImage('recebimento', lastGeneratedPng.theme, false, false);
       });
       el('previewThemeDarkBtn')?.addEventListener('click', () => {
         generateReportImage(lastGeneratedPng.mode, 'dark', false, false);
@@ -309,18 +345,21 @@ const Cockpit = (() => {
   }
 
   function updatePreviewToolbarState() {
-    const isGeneral = lastGeneratedPng.mode === 'general';
+    const mode = lastGeneratedPng.mode;
     const isDark = lastGeneratedPng.theme === 'dark';
 
     const titleEl = el('cockpitPreviewTitle');
     if (titleEl) {
-      const modeName = isGeneral ? 'Cockpit Geral' : 'Pendências de Lotes (PT/ZH)';
+      const modeName = mode === 'recebimento'
+        ? 'Cobrança de Materiais ao Estoque (PT/ZH)'
+        : (mode === 'pending' ? 'Pendências de Envio ao Piso (PT/ZH)' : 'Cockpit Geral');
       const themeName = isDark ? 'Dark' : 'White';
       titleEl.textContent = `${modeName} · Versão ${themeName} (PNG HD)`;
     }
 
-    el('previewModeGeneralBtn')?.classList.toggle('button-cyan', isGeneral);
-    el('previewModePendingBtn')?.classList.toggle('button-cyan', !isGeneral);
+    el('previewModeGeneralBtn')?.classList.toggle('button-cyan', mode === 'general');
+    el('previewModePendingBtn')?.classList.toggle('button-cyan', mode === 'pending');
+    el('previewModeStockBtn')?.classList.toggle('button-cyan', mode === 'recebimento');
     el('previewThemeDarkBtn')?.classList.toggle('button-cyan', isDark);
     el('previewThemeWhiteBtn')?.classList.toggle('button-cyan', !isDark);
   }
@@ -419,7 +458,7 @@ const Cockpit = (() => {
           model: mKey,
           shift: normTurn(shift) === 'ALL' ? '' : normTurn(shift),
           totalMeta: def.total,
-          items: def.components.map((c) => ({ name: c.name, meta: c.meta, sent: 0 }))
+          items: def.components.map((c) => ({ name: c.name, meta: c.meta, sent: 0, received: 0, stock: 0 }))
         });
       }
       return map.get(key);
@@ -436,7 +475,9 @@ const Cockpit = (() => {
           entry.items = p.Itens.map((it) => ({
             name: String(it.Componente || '').trim(),
             meta: Number(it.Meta) || 0,
-            sent: Number(it.Enviado) || 0
+            sent: Number(it.Enviado) || 0,
+            received: 0,
+            stock: 0
           }));
         }
       });
@@ -446,15 +487,27 @@ const Cockpit = (() => {
         if (!entry) return;
         const comp = entry.items.find((c) => c.name.toLocaleLowerCase('pt-BR') === String(r.Componente || '').trim().toLocaleLowerCase('pt-BR'));
         if (comp) comp.sent += Number(r.Qtd_Enviada) || 0;
-        else entry.items.push({ name: String(r.Componente || '').trim(), meta: 0, sent: Number(r.Qtd_Enviada) || 0 });
+        else entry.items.push({ name: String(r.Componente || '').trim(), meta: 0, sent: Number(r.Qtd_Enviada) || 0, received: 0, stock: 0 });
       });
     }
+
+    // Enriquece cada item com os dados do Estoque (Entrado_Total e Em_Estoque)
+    map.forEach((lot) => {
+      lot.items.forEach((it) => {
+        const st = findStockEntry(lot.model, lot.name, it.name);
+        const received = st ? (Number(st.Entrado_Total) || 0) : 0;
+        it.received = received;
+        it.stock = received - it.sent;
+      });
+    });
 
     return [...map.values()].filter((lot) => {
       if (targetShift !== 'ALL' && lot.shift && lot.shift !== targetShift) return false;
       const sent = lot.items.reduce((s, c) => s + c.sent, 0);
+      const received = lot.items.reduce((s, c) => s + c.received, 0);
       const meta = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
-      const isDone = meta > 0 && sent >= meta;
+      const hasDivergence = lot.items.some((c) => c.stock < 0);
+      const isDone = meta > 0 && sent >= meta && received >= meta && !hasDivergence;
       if (!isDone) return true;
       const key = `${lot.model}|${lot.name.toLocaleLowerCase('pt-BR')}`;
       return movedOnTargetDate.has(key);
@@ -468,17 +521,24 @@ const Cockpit = (() => {
 
     let totalMeta = 0;
     let totalSent = 0;
+    let totalReceived = 0;
     let doneLots = 0;
 
     const lotRows = lots.map((l, idx) => {
       const sent = l.items.reduce((s, c) => s + c.sent, 0);
+      const received = l.items.reduce((s, c) => s + c.received, 0);
       const meta = l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
       const balance = Math.max(0, meta - sent);
+      const missingReceive = Math.max(0, meta - received);
+      const stockPhysical = received - sent;
       const pctNum = meta > 0 ? Math.min(100, (sent / meta) * 100) : 0;
+      const recvPctNum = meta > 0 ? Math.min(100, (received / meta) * 100) : 0;
       const isDone = meta > 0 && sent >= meta;
       if (isDone) doneLots += 1;
       totalMeta += meta;
       totalSent += sent;
+      totalReceived += received;
+
       return {
         index: String(idx + 1).padStart(2, '0'),
         name: l.name,
@@ -487,17 +547,30 @@ const Cockpit = (() => {
         label: l.name.toUpperCase().includes(l.model) ? l.name : `${l.name} - ${l.model}`,
         meta,
         sent,
+        received,
+        stockPhysical,
         balance,
+        missingReceive,
         pctNum,
         pctText: `${pctNum % 1 === 0 ? pctNum.toFixed(0) : pctNum.toFixed(1).replace('.', ',')}%`,
+        recvPctNum,
+        recvPctText: `${recvPctNum % 1 === 0 ? recvPctNum.toFixed(0) : recvPctNum.toFixed(1).replace('.', ',')}%`,
         isDone,
-        items: l.items.map((c) => ({
-          name: c.name,
-          zh: translateComponentZh(c.name),
-          meta: Number(c.meta) || 0,
-          sent: Number(c.sent) || 0,
-          balance: Math.max(0, (Number(c.meta) || 0) - (Number(c.sent) || 0))
-        })),
+        items: l.items.map((c) => {
+          const cMeta = Number(c.meta) || 0;
+          const cSent = Number(c.sent) || 0;
+          const cRecv = Number(c.received) || 0;
+          return {
+            name: c.name,
+            zh: translateComponentZh(c.name),
+            meta: cMeta,
+            sent: cSent,
+            received: cRecv,
+            stock: cRecv - cSent,
+            balance: Math.max(0, cMeta - cSent),
+            missingReceive: Math.max(0, cMeta - cRecv)
+          };
+        }),
         status: isDone ? 'CONCLUÍDO / 已完成' : (sent > 0 ? 'EM ANDAMENTO / 进行中' : 'PENDENTE / 待发')
       };
     });
@@ -506,6 +579,36 @@ const Cockpit = (() => {
     const openLotsMeta = openLots.reduce((s, r) => s + r.meta, 0);
     const openLotsSent = openLots.reduce((s, r) => s + r.sent, 0);
     const openLotsBalance = openLots.reduce((s, r) => s + r.balance, 0);
+
+    // Métricas específicas do Estoque / Cobrança de Recebimento
+    const chargeLots = lotRows.filter((r) => r.missingReceive > 0 || r.stockPhysical < 0);
+    const totalMissingReceive = lotRows.reduce((s, r) => s + r.missingReceive, 0);
+    const totalStockPhysical = lotRows.reduce((s, r) => s + r.stockPhysical, 0);
+
+    const divergences = [];
+    lotRows.forEach((r) => {
+      r.items.forEach((it) => {
+        if (it.stock < 0) {
+          divergences.push({
+            lotLabel: r.label,
+            component: it.name,
+            zh: it.zh,
+            sent: it.sent,
+            received: it.received,
+            diff: it.stock
+          });
+        }
+      });
+    });
+
+    const avulsoPool = getStockSaldos()
+      .filter((s) => String(s.Nome_Lote || '').toUpperCase() === 'AVULSO' && Number(s.Entrado_Total) > 0)
+      .map((s) => ({
+        model: normModel(s.Modelo_Base),
+        component: String(s.Componente || '').trim(),
+        zh: translateComponentZh(s.Componente),
+        qty: Number(s.Entrado_Total) || 0
+      }));
 
     const balance = Math.max(0, totalMeta - totalSent);
     const pendingLots = Math.max(0, lots.length - doneLots);
@@ -533,6 +636,9 @@ const Cockpit = (() => {
       responsible: latestContext.operator || 'Eric Miranda',
       totalMeta,
       totalSent,
+      totalReceived,
+      totalStockPhysical,
+      totalMissingReceive,
       todayPallets,
       balance,
       doneLots,
@@ -545,7 +651,10 @@ const Cockpit = (() => {
       openLots,
       openLotsMeta,
       openLotsSent,
-      openLotsBalance
+      openLotsBalance,
+      chargeLots,
+      divergences,
+      avulsoPool
     };
   }
 
@@ -562,6 +671,9 @@ const Cockpit = (() => {
         pendingBannerBg: '#FEE2E2',
         pendingBannerBorder: '#EF4444',
         pendingBannerText: '#991B1B',
+        stockBannerBg: '#E0F2FE',
+        stockBannerBorder: '#0284C7',
+        stockBannerText: '#075985',
         metaBg: '#FFFFFF',
         metaBorder: '#CBD5E1',
         metaLabel: '#64748B',
@@ -604,6 +716,9 @@ const Cockpit = (() => {
       pendingBannerBg: '#7F1D1D',
       pendingBannerBorder: '#EF4444',
       pendingBannerText: '#FEE2E2',
+      stockBannerBg: '#0C4A6E',
+      stockBannerBorder: '#0284C7',
+      stockBannerText: '#E0F2FE',
       metaBg: '#FFFFFF',
       metaBorder: '#E2E8F0',
       metaLabel: '#64748B',
@@ -657,11 +772,10 @@ const Cockpit = (() => {
     ctx.closePath();
   }
 
-  function drawReportHeader(ctx, W, H, pal, font, m, isPendingMode) {
+  function drawReportHeader(ctx, W, H, pal, font, m, headerMode = 'general') {
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, W, H);
 
-    // Logo BYD (canto superior esquerdo)
     ctx.save();
     ctx.fillStyle = pal.isWhite ? '#CBD5E1' : '#FFFFFF';
     ctx.beginPath();
@@ -678,48 +792,50 @@ const Cockpit = (() => {
     ctx.fillText('BYD', 90, 63);
     ctx.restore();
 
-    // Título central
+    let mainTitle = 'COCKPIT LOGÍSTICO - ENTREGA DE MATERIAIS';
+    let subTitle = '物流驾驶舱 - 物料配送';
+    let bannerText = 'RELATÓRIO DIÁRIO DE EXPEDIÇÃO / 每日发运报告';
+    let bannerBg = pal.bannerBg;
+    let bannerBorder = pal.bannerBorder;
+    let bannerColor = pal.bannerText;
+
+    if (headerMode === 'pending') {
+      mainTitle = 'RELATÓRIO DE PENDÊNCIAS DE LOTES - ENTREGA DE MATERIAIS';
+      subTitle = '物流驾驶舱 · 批次待发物料报告 (中葡双语版)';
+      bannerText = 'PENDÊNCIAS EM ABERTO PARA PASSAGEM / COBRANÇA · 待处理未完成批次明细';
+      bannerBg = pal.pendingBannerBg;
+      bannerBorder = pal.pendingBannerBorder;
+      bannerColor = pal.pendingBannerText;
+    } else if (headerMode === 'recebimento') {
+      mainTitle = 'COBRANÇA DE MATERIAIS & SALDO DE ESTOQUE - BYD';
+      subTitle = '仓库收货与待催料中葡双语报告 · 物料配送与库存核对';
+      bannerText = 'CONTROLE DE RECEBIMENTO NO PÁTIO E DIVERGÊNCIAS · 仓库收货缺口及账实核对';
+      bannerBg = pal.stockBannerBg;
+      bannerBorder = pal.stockBannerBorder;
+      bannerColor = pal.stockBannerText;
+    }
+
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = pal.title;
-    ctx.font = `900 29px ${font}`;
-    ctx.fillText(
-      isPendingMode
-        ? 'RELATÓRIO DE PENDÊNCIAS DE LOTES - ENTREGA DE MATERIAIS'
-        : 'COCKPIT LOGÍSTICO - ENTREGA DE MATERIAIS',
-      W / 2 + 25,
-      56
-    );
+    ctx.font = `900 28px ${font}`;
+    ctx.fillText(mainTitle, W / 2 + 25, 56);
 
     ctx.fillStyle = pal.subtitle;
     ctx.font = `700 19px ${font}`;
-    ctx.fillText(
-      isPendingMode
-        ? '物流驾驶舱 · 批次待发物料报告 (中葡双语版)'
-        : '物流驾驶舱 - 物料配送',
-      W / 2 + 25,
-      86
-    );
+    ctx.fillText(subTitle, W / 2 + 25, 86);
 
-    // Banner
     roundRect(ctx, 28, 114, W - 56, 50, 12);
-    ctx.fillStyle = isPendingMode ? pal.pendingBannerBg : pal.bannerBg;
+    ctx.fillStyle = bannerBg;
     ctx.fill();
-    ctx.strokeStyle = isPendingMode ? pal.pendingBannerBorder : pal.bannerBorder;
+    ctx.strokeStyle = bannerBorder;
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    ctx.fillStyle = isPendingMode ? pal.pendingBannerText : pal.bannerText;
-    ctx.font = `800 19px ${font}`;
-    ctx.fillText(
-      isPendingMode
-        ? 'PENDÊNCIAS EM ABERTO PARA PASSAGEM / COBRANÇA · 待处理未完成批次明细'
-        : 'RELATÓRIO DIÁRIO DE EXPEDIÇÃO / 每日发运报告',
-      W / 2,
-      146
-    );
+    ctx.fillStyle = bannerColor;
+    ctx.font = `800 18.5px ${font}`;
+    ctx.fillText(bannerText, W / 2, 146);
 
-    // 5 Cards de Metadados (Bilíngue PT / ZH)
     const metaCards = [
       { label: 'DATA / 日期', value: formatShortDate(m.targetDate) },
       { label: 'COORDENADOR / 协调员', value: m.coordinator },
@@ -763,9 +879,8 @@ const Cockpit = (() => {
 
     const { canvas, ctx } = createHdCanvas(W, H);
 
-    drawReportHeader(ctx, W, H, pal, font, m, false);
+    drawReportHeader(ctx, W, H, pal, font, m, 'general');
 
-    // 6 Cards de KPIs (2 linhas x 3 colunas)
     const gap = 14;
     const kpis = [
       {
@@ -845,14 +960,12 @@ const Cockpit = (() => {
       ctx.fillText(k.sub, x + 20, y + 122);
     });
 
-    // Título da Tabela de Lotes
     const tableTitleY = 606;
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.title;
     ctx.font = `900 20px ${font}`;
     ctx.fillText('ACOMPANHAMENTO DOS LOTES / 批次跟踪表', 28, tableTitleY);
 
-    // Container da Tabela
     const tableY = tableTitleY + 14;
     roundRect(ctx, 28, tableY, W - 56, tableH, 14);
     ctx.fillStyle = pal.tableBg;
@@ -861,7 +974,6 @@ const Cockpit = (() => {
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Cabeçalho da Tabela
     roundRect(ctx, 28, tableY, W - 56, headerH, 14);
     ctx.fillStyle = pal.tableHeaderBg;
     ctx.fill();
@@ -926,7 +1038,6 @@ const Cockpit = (() => {
         ctx.fillStyle = pal.tableText;
         ctx.fillText(r.pctText, 895, ry + 37);
 
-        // Badge de Status
         const badgeW = 228;
         const badgeH = 36;
         const bx = 1085 - badgeW / 2;
@@ -941,7 +1052,6 @@ const Cockpit = (() => {
       });
     }
 
-    // Card de Observações Operacionais
     const obsY = tableY + tableH + 22;
     const obsH = 235;
     roundRect(ctx, 28, obsY, W - 56, obsH, 16);
@@ -1013,7 +1123,7 @@ const Cockpit = (() => {
 
     const { canvas, ctx } = createHdCanvas(W, H);
 
-    drawReportHeader(ctx, W, H, pal, font, m, true);
+    drawReportHeader(ctx, W, H, pal, font, m, 'pending');
 
     const pendingKpis = [
       {
@@ -1248,8 +1358,354 @@ const Cockpit = (() => {
     return canvas;
   }
 
+  function drawStockChargeBilingualCanvas(m, pal, font) {
+    const W = 1240;
+    const gap = 14;
+    const chargeLots = m.chargeLots;
+    const divergences = m.divergences;
+    const avulsoPool = m.avulsoPool;
+
+    const divBoxH = divergences.length ? (66 + divergences.length * 42 + 14) : 0;
+    const avulsoBoxH = avulsoPool.length ? (66 + avulsoPool.length * 40 + 14) : 0;
+
+    const lotCardsHeights = chargeLots.map((lot) => {
+      const compCount = Math.max(1, lot.items.length);
+      return 74 + compCount * 56 + 16;
+    });
+    const totalCardsAreaH = chargeLots.length
+      ? lotCardsHeights.reduce((sum, h) => sum + h + 18, 0)
+      : 110;
+
+    let cursorY = 446;
+    if (divBoxH > 0) cursorY += divBoxH + 18;
+    const sectionTitleY = cursorY + 20;
+    const listStartY = sectionTitleY + 18;
+    let afterLotsY = listStartY + totalCardsAreaH + 10;
+    if (avulsoBoxH > 0) afterLotsY += avulsoBoxH + 18;
+
+    const obsY = afterLotsY;
+    const obsH = 215;
+    const H = obsY + obsH + 48;
+
+    const { canvas, ctx } = createHdCanvas(W, H);
+
+    drawReportHeader(ctx, W, H, pal, font, m, 'recebimento');
+
+    const stockKpis = [
+      {
+        title: 'FALTA RECEBER NO ESTOQUE',
+        zh: '仓库待收货缺口 (催料)',
+        val: `${m.totalMissingReceive} paletes`,
+        sub: `Recebido: ${m.totalReceived} / Meta: ${m.totalMeta}`,
+        style: pal.kpis.amber
+      },
+      {
+        title: 'SALDO FÍSICO NO PÁTIO',
+        zh: '当前仓库账面库存',
+        val: `${m.totalStockPhysical} paletes`,
+        sub: 'Entrado − Enviado ao piso / 入库减发运',
+        style: m.totalStockPhysical < 0 ? pal.kpis.red : pal.kpis.teal
+      },
+      {
+        title: 'DIVERGÊNCIAS (PISO > ESTOQUE)',
+        zh: '账实不符 / 未入库先发运',
+        val: `${divergences.length} item(ns)`,
+        sub: `Pool Avulso: ${avulsoPool.reduce((s, a) => s + a.qty, 0)} paletes`,
+        style: divergences.length > 0 ? pal.kpis.red : pal.kpis.green
+      }
+    ];
+
+    const kpiW = (W - 56 - gap * 2) / 3;
+    const kpiH = 132;
+    stockKpis.forEach((k, i) => {
+      const x = 28 + i * (kpiW + gap);
+      const y = 288;
+      roundRect(ctx, x, y, kpiW, kpiH, 16);
+      ctx.fillStyle = k.style.bg;
+      ctx.fill();
+      ctx.strokeStyle = k.style.border;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = k.style.title;
+      ctx.font = `800 14.5px ${font}`;
+      ctx.fillText(k.title, x + 20, y + 30);
+
+      ctx.fillStyle = k.style.zh;
+      ctx.font = `600 14.5px ${font}`;
+      ctx.fillText(k.zh, x + 20, y + 52);
+
+      ctx.fillStyle = k.style.val;
+      ctx.font = `900 38px ${font}`;
+      ctx.fillText(k.val, x + 20, y + 96);
+
+      ctx.fillStyle = k.style.sub;
+      ctx.font = `600 14px ${font}`;
+      ctx.fillText(k.sub, x + 20, y + 120);
+    });
+
+    // Bloco de divergências críticas se houver
+    if (divergences.length) {
+      const dy = 446;
+      roundRect(ctx, 28, dy, W - 56, divBoxH, 14);
+      ctx.fillStyle = pal.isWhite ? '#FEF2F2' : '#450A0A';
+      ctx.fill();
+      ctx.strokeStyle = '#EF4444';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = pal.isWhite ? '#991B1B' : '#FCA5A5';
+      ctx.font = `900 18px ${font}`;
+      ctx.fillText('🚨 ALERTA DE DIVERGÊNCIA: SAÍDA AO PISO SEM ENTRADA NO ESTOQUE / 账实不符警报', 48, dy + 38);
+
+      divergences.forEach((d, idx) => {
+        const ry = dy + 64 + idx * 42;
+        ctx.fillStyle = pal.tableText;
+        ctx.font = `800 17px ${font}`;
+        ctx.fillText(`• ${d.lotLabel} — ${d.component} (${d.zh})`, 52, ry + 18);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = pal.isWhite ? '#B91C1C' : '#FCA5A5';
+        ctx.fillText(
+          `Piso / 已发: ${d.sent} | Estoque / 已收: ${d.received} | Furo / 缺口: ${d.diff}`,
+          W - 52,
+          ry + 18
+        );
+        ctx.textAlign = 'left';
+      });
+    }
+
+    // Título da seção de cobrança por lote
+    ctx.textAlign = 'left';
+    ctx.fillStyle = pal.title;
+    ctx.font = `900 20px ${font}`;
+    ctx.fillText('COBRANÇA DE RECEBIMENTO POR LOTE E COMPONENTE / 各批次待收货明细表', 28, sectionTitleY);
+
+    if (!chargeLots.length) {
+      roundRect(ctx, 28, listStartY, W - 56, 95, 14);
+      ctx.fillStyle = pal.kpis.green.bg;
+      ctx.fill();
+      ctx.strokeStyle = pal.kpis.green.border;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = pal.kpis.green.val;
+      ctx.font = `900 20px ${font}`;
+      ctx.fillText(
+        '✅ TODOS OS LOTES ATIVOS JÁ FORAM 100% RECEBIDOS NO ESTOQUE · 全部批次物料已收齐',
+        W / 2,
+        listStartY + 55
+      );
+    } else {
+      let curY = listStartY;
+      chargeLots.forEach((lot, idx) => {
+        const cardH = lotCardsHeights[idx];
+        roundRect(ctx, 28, curY, W - 56, cardH, 14);
+        ctx.fillStyle = pal.tableBg;
+        ctx.fill();
+        ctx.strokeStyle = pal.tableBorder;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        roundRect(ctx, 28, curY, W - 56, 64, 14);
+        ctx.fillStyle = pal.tableHeaderBg;
+        ctx.fill();
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = pal.title;
+        ctx.font = `900 21px ${font}`;
+        ctx.fillText(`#${String(idx + 1).padStart(2, '0')} ${lot.label}`.slice(0, 32), 48, curY + 40);
+
+        // Barra de recebimento no estoque
+        const barW = 155;
+        const barH = 14;
+        const barX = 560;
+        const barY = curY + 25;
+        roundRect(ctx, barX, barY, barW, barH, 7);
+        ctx.fillStyle = pal.trackBg;
+        ctx.fill();
+        if (lot.recvPctNum > 0) {
+          roundRect(ctx, barX, barY, Math.max(12, (barW * lot.recvPctNum) / 100), barH, 7);
+          ctx.fillStyle = '#06B6D4';
+          ctx.fill();
+        }
+
+        ctx.fillStyle = pal.tableText;
+        ctx.font = `800 16.5px ${font}`;
+        ctx.fillText(`Rec: ${lot.recvPctText} (${lot.received}/${lot.meta})`, barX + barW + 12, curY + 38);
+
+        const badgeW = 248;
+        const badgeH = 36;
+        const bx = W - 48 - badgeW;
+        const by = curY + 14;
+        roundRect(ctx, bx, by, badgeW, badgeH, 8);
+        ctx.fillStyle = lot.missingReceive > 0 ? '#D97706' : '#DC2626';
+        ctx.fill();
+
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `800 15px ${font}`;
+        ctx.fillText(
+          lot.missingReceive > 0
+            ? `COBRAR: ${lot.missingReceive} PAL. / 缺收 ${lot.missingReceive}`
+            : `DIVERGÊNCIA: ${lot.stockPhysical}`,
+          bx + badgeW / 2,
+          by + 24
+        );
+
+        lot.items.forEach((comp, cIdx) => {
+          const cy = curY + 74 + cIdx * 56;
+          if (cIdx > 0) {
+            ctx.strokeStyle = pal.tableBorder;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(48, cy);
+            ctx.lineTo(W - 48, cy);
+            ctx.stroke();
+          }
+
+          const needReceive = comp.missingReceive > 0;
+          const hasError = comp.stock < 0;
+
+          ctx.textAlign = 'left';
+          ctx.fillStyle = (needReceive || hasError) ? pal.tableText : pal.mutedText;
+          ctx.font = `800 18.5px ${font}`;
+          ctx.fillText(`• ${comp.name} (${comp.zh})`, 52, cy + 34);
+
+          ctx.textAlign = 'center';
+          ctx.fillStyle = pal.mutedText;
+          ctx.font = `700 16.5px ${font}`;
+          ctx.fillText(`Meta: ${comp.meta}`, 520, cy + 34);
+          ctx.fillText(`Receb / 已收: ${comp.received}`, 675, cy + 34);
+          ctx.fillText(`Piso / 已发: ${comp.sent}`, 835, cy + 34);
+
+          const statusW = 268;
+          const statusH = 34;
+          const sx = W - 48 - statusW;
+          const sy = cy + 10;
+          roundRect(ctx, sx, sy, statusW, statusH, 7);
+
+          let pillBg = pal.isWhite ? '#DCFCE7' : '#14532D';
+          let pillFg = pal.isWhite ? '#15803D' : '#86EFAC';
+          let pillText = `OK · ESTOQUE: ${comp.stock}`;
+
+          if (hasError) {
+            pillBg = pal.isWhite ? '#FEE2E2' : '#7F1D1D';
+            pillFg = pal.isWhite ? '#B91C1C' : '#FCA5A5';
+            pillText = `FURO: ${comp.stock} · COBRAR ${comp.missingReceive}`;
+          } else if (needReceive) {
+            pillBg = pal.isWhite ? '#FEF3C7' : '#78350F';
+            pillFg = pal.isWhite ? '#B45309' : '#FDE68A';
+            pillText = `FALTA RECEBER: ${comp.missingReceive} / 缺 ${comp.missingReceive}`;
+          }
+
+          ctx.fillStyle = pillBg;
+          ctx.fill();
+          ctx.fillStyle = pillFg;
+          ctx.font = `800 14.5px ${font}`;
+          ctx.fillText(pillText, sx + statusW / 2, sy + 23);
+        });
+
+        curY += cardH + 18;
+      });
+    }
+
+    // Pool Avulso se houver
+    if (avulsoPool.length) {
+      const ay = listStartY + totalCardsAreaH + 10;
+      roundRect(ctx, 28, ay, W - 56, avulsoBoxH, 14);
+      ctx.fillStyle = pal.tableBg;
+      ctx.fill();
+      ctx.strokeStyle = '#0284C7';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = pal.isWhite ? '#0369A1' : '#38BDF8';
+      ctx.font = `900 18px ${font}`;
+      ctx.fillText('📦 MATERIAL AVULSO AGUARDANDO ALOCAÇÃO EM LOTE / 待分配零散物料', 48, ay + 38);
+
+      avulsoPool.forEach((a, idx) => {
+        const ry = ay + 64 + idx * 40;
+        ctx.fillStyle = pal.tableText;
+        ctx.font = `800 17px ${font}`;
+        ctx.fillText(`• Modelo ${a.model} — ${a.component} (${a.zh})`, 52, ry + 18);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = pal.isWhite ? '#0369A1' : '#7DD3FC';
+        ctx.fillText(`Disponível p/ alocar / 待分配数量: ${a.qty} paletes`, W - 52, ry + 18);
+        ctx.textAlign = 'left';
+      });
+    }
+
+    // Quadro de observações bilíngue
+    roundRect(ctx, 28, obsY, W - 56, obsH, 16);
+    ctx.fillStyle = pal.obsBg;
+    ctx.fill();
+    if (pal.isWhite) {
+      ctx.strokeStyle = pal.obsBorder;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = pal.obsTitle;
+    ctx.font = `900 19px ${font}`;
+    ctx.fillText('RESUMO DE COBRANÇA E ESTOQUE / 催料及库存核对汇总', 54, obsY + 36);
+
+    ctx.fillStyle = pal.obsText;
+    ctx.font = `700 17.5px ${font}`;
+    ctx.fillText(
+      `Total falta receber nos lotes ativos: ${m.totalMissingReceive} paletes | Saldo físico atual: ${m.totalStockPhysical} paletes.`,
+      54,
+      obsY + 70
+    );
+    ctx.fillText(
+      `Divergências (saída ao piso sem entrada registrada): ${divergences.length} item(ns).`,
+      54,
+      obsY + 98
+    );
+
+    ctx.strokeStyle = pal.obsLine;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(54, obsY + 114);
+    ctx.lineTo(W - 160, obsY + 114);
+    ctx.stroke();
+
+    ctx.fillText(
+      `当前在途批次待收货缺口共 ${m.totalMissingReceive} 托盘，当前仓库账面库存 ${m.totalStockPhysical} 托盘。`,
+      54,
+      obsY + 144
+    );
+    ctx.fillText(
+      `未入库先发运异常共 ${divergences.length} 项，请仓库团队核对单据并补充入库/催料。`,
+      54,
+      obsY + 174
+    );
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = pal.watermark;
+    ctx.font = `900 38px ${font}`;
+    ctx.fillText('BYD', W - 54, obsY + 190);
+
+    const footY = obsY + obsH + 26;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = pal.footerText;
+    ctx.font = `800 15px ${font}`;
+    ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL · CONTROLE DE RECEBIMENTO & ESTOQUE', 28, footY);
+
+    ctx.textAlign = 'right';
+    ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 28, footY);
+
+    return canvas;
+  }
+
   function generateReportImage(mode = 'general', theme = 'dark', download = false, preferShare = true) {
-    const normalizedMode = mode === 'pending' ? 'pending' : 'general';
+    const normalizedMode = mode === 'recebimento' ? 'recebimento' : (mode === 'pending' ? 'pending' : 'general');
     const normalizedTheme = theme === 'white' ? 'white' : 'dark';
 
     const catalog = catalogMap(latestContext);
@@ -1259,13 +1715,21 @@ const Cockpit = (() => {
     const pal = getPalette(normalizedTheme);
     const font = '"Segoe UI", Roboto, "Microsoft YaHei", Arial, sans-serif';
 
-    const canvas = normalizedMode === 'pending'
-      ? drawPendingLotsBilingualCanvas(m, pal, font)
-      : drawGeneralCockpitCanvas(m, pal, font);
+    let canvas;
+    let prefix;
+    if (normalizedMode === 'recebimento') {
+      canvas = drawStockChargeBilingualCanvas(m, pal, font);
+      prefix = 'cobranca-estoque-byd';
+    } else if (normalizedMode === 'pending') {
+      canvas = drawPendingLotsBilingualCanvas(m, pal, font);
+      prefix = 'pendencias-lotes-byd';
+    } else {
+      canvas = drawGeneralCockpitCanvas(m, pal, font);
+      prefix = 'cockpit-byd-geral';
+    }
 
     const dataUrl = canvas.toDataURL('image/png');
     const slugShift = m.shiftDisplay.toLowerCase().replace(/\s+/g, '-');
-    const prefix = normalizedMode === 'pending' ? 'pendencias-lotes-byd' : 'cockpit-byd-geral';
     const filename = `${prefix}-${normalizedTheme}-${m.targetDate.replace(/-/g, '')}-${slugShift}.png`;
 
     lastGeneratedPng = {
@@ -1313,27 +1777,31 @@ const Cockpit = (() => {
 
     let totalMeta = 0;
     let totalSent = 0;
+    let totalReceived = 0;
     lots.forEach((l) => {
       totalMeta += l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
       totalSent += l.items.reduce((s, c) => s + c.sent, 0);
+      totalReceived += l.items.reduce((s, c) => s + c.received, 0);
     });
     const balance = Math.max(0, totalMeta - totalSent);
+    const missingReceive = Math.max(0, totalMeta - totalReceived);
+    const stockPhysical = totalReceived - totalSent;
 
     grid.innerHTML = `
       <article class="kpi-card">
         <div class="kpi-label">Paletes no Dia</div>
         <div class="kpi-value">${totalPallets}</div>
-        <div class="kpi-sub">${totalTrips} viagem(ns) registradas</div>
+        <div class="kpi-sub">${totalTrips} viagem(ns) · ${activeDrivers} motorista(s)</div>
       </article>
       <article class="kpi-card">
-        <div class="kpi-label">Saldo Restante Lotes</div>
+        <div class="kpi-label">Saldo Restante Piso</div>
         <div class="kpi-value">${balance}</div>
-        <div class="kpi-sub">${totalSent} / ${totalMeta} paletes entregues</div>
+        <div class="kpi-sub">${totalSent} / ${totalMeta} enviados ao piso</div>
       </article>
       <article class="kpi-card">
-        <div class="kpi-label">Lotes Monitorados</div>
-        <div class="kpi-value">${lots.length}</div>
-        <div class="kpi-sub">${activeDrivers} motorista(s) ativos no dia</div>
+        <div class="kpi-label">Estoque Físico / Cobrar</div>
+        <div class="kpi-value" style="${stockPhysical < 0 ? 'color:var(--danger-text)' : ''}">${stockPhysical}</div>
+        <div class="kpi-sub">Falta receber: <strong>${missingReceive}</strong> paletes</div>
       </article>`;
   }
 
@@ -1348,23 +1816,27 @@ const Cockpit = (() => {
 
     container.innerHTML = lots.map((lot) => {
       const sentTotal = lot.items.reduce((s, c) => s + c.sent, 0);
+      const recvTotal = lot.items.reduce((s, c) => s + c.received, 0);
       const metaTotal = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
-      const pct = metaTotal > 0 ? Math.min(100, Math.round((sentTotal / metaTotal) * 100)) : 0;
+      const pctSent = metaTotal > 0 ? Math.min(100, Math.round((sentTotal / metaTotal) * 100)) : 0;
+      const pctRecv = metaTotal > 0 ? Math.min(100, Math.round((recvTotal / metaTotal) * 100)) : 0;
       const done = metaTotal > 0 && sentTotal >= metaTotal;
 
       return `
         <article class="pending-lot">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
             <strong style="font-size:.95rem;">${escapeHtml(lot.name)} · ${escapeHtml(lot.model)}${lot.shift ? ` (${escapeHtml(lot.shift)})` : ''}</strong>
-            <span class="status-tag ${done ? 'ok' : ''}">${sentTotal}/${metaTotal} paletes (${pct}%)</span>
+            <span class="status-tag ${done ? 'ok' : ''}">Piso: ${sentTotal}/${metaTotal} (${pctSent}%) · Est: ${recvTotal}/${metaTotal} (${pctRecv}%)</span>
           </div>
-          <div class="pending-track" style="margin-bottom:8px;"><span style="width:${pct}%"></span></div>
+          <div class="pending-track" style="margin-bottom:8px;"><span style="width:${pctSent}%"></span></div>
           <div style="display:grid;gap:4px;font-size:.82rem;">
             ${lot.items.map((c) => {
-              const saldo = Math.max(0, c.meta - c.sent);
-              return `<div style="display:flex;justify-content:space-between;opacity:.9;">
+              const saldoPiso = Math.max(0, c.meta - c.sent);
+              const faltaRec = Math.max(0, c.meta - c.received);
+              const stockVal = c.received - c.sent;
+              return `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;opacity:.95;">
                 <span>${escapeHtml(c.name)}</span>
-                <span><strong>${c.sent}/${c.meta}</strong> · Saldo: ${saldo}</span>
+                <span>Piso: <strong>${c.sent}/${c.meta}</strong> (Falta ${saldoPiso}) · Est: <strong style="${stockVal < 0 ? 'color:var(--danger-text)' : ''}">${stockVal}</strong> (Cobrar ${faltaRec})</span>
               </div>`;
             }).join('')}
           </div>
@@ -1463,9 +1935,11 @@ const Cockpit = (() => {
 
     const lotLines = lots.map((l) => {
       const sent = l.items.reduce((s, c) => s + c.sent, 0);
+      const recv = l.items.reduce((s, c) => s + c.received, 0);
       const meta = l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
       const saldo = Math.max(0, meta - sent);
-      return `• ${l.name} [${l.model}]: ${sent}/${meta} (Saldo/余额: ${saldo})`;
+      const cobrar = Math.max(0, meta - recv);
+      return `• ${l.name} [${l.model}]: Piso ${sent}/${meta} (Falta/待发: ${saldo}) | Estoque ${recv}/${meta} (Cobrar/缺收: ${cobrar})`;
     });
 
     const text = [
@@ -1477,7 +1951,7 @@ const Cockpit = (() => {
       `📦 Movimentação do Dia (当日配送总量): ${totalPallets} paletes (托盘) | ${totalTrips} viagens (车次)`,
       ...(modelLines.length ? ['🚗 Volume por Modelo (各车型配送量):', ...modelLines] : ['🚗 Volume por Modelo (各车型配送量): Sem registros (无记录)']),
       '',
-      ...(lotLines.length ? ['📋 Status dos Lotes Ativos (批次进度):', ...lotLines] : ['📋 Status dos Lotes Ativos (批次进度): Nenhum lote ativo (无进行中批次)'])
+      ...(lotLines.length ? ['📋 Status dos Lotes & Cobrança (批次进度及催料):', ...lotLines] : ['📋 Status dos Lotes & Cobrança (批次进度及催料): Nenhum lote ativo (无进行中批次)'])
     ].join('\n');
 
     if ('value' in box) box.value = text;

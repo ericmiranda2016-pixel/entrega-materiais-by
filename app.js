@@ -114,6 +114,12 @@
   let records = DB.getCache();
   if (!Array.isArray(records)) records = [];
   let shiftControls = DB.getCachedShiftControls();
+  let stockBalances = typeof DB.getCachedEstoqueSaldo === 'function' ? DB.getCachedEstoqueSaldo() : safeJson('Estoque_Saldo', []);
+  if (!Array.isArray(stockBalances)) stockBalances = [];
+  let stockEntries = typeof DB.getCachedEntradasEstoque === 'function' ? DB.getCachedEntradasEstoque() : safeJson('Entradas_Estoque', []);
+  if (!Array.isArray(stockEntries)) stockEntries = [];
+  let hasStockTracking = stockBalances.length > 0;
+  let latestSnapshot = null;
   let tripItems = [];
   let lastSavedTrip = [];
   let adminUsers = [];
@@ -151,6 +157,10 @@
     return profile() === 'MOTORISTA';
   }
 
+  function isEstoquista() {
+    return profile() === 'ESTOQUISTA';
+  }
+
   function isGeneralAdmin() {
     return profile() === 'ADMIN_GERAL';
   }
@@ -165,6 +175,10 @@
 
   function canManageShiftLock() {
     return isGeneralAdmin() || isLeader() || isSupport();
+  }
+
+  function canOpenEstoque() {
+    return ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'LIDER_TURNO', 'ADMIN_GERAL'].includes(profile());
   }
 
   function canOpenCockpit() {
@@ -207,7 +221,7 @@
   }
 
   function isCurrentShiftClosedForOperator() {
-    if (!['OPERADOR', 'MOTORISTA'].includes(profile())) return false;
+    if (!['OPERADOR', 'MOTORISTA', 'ESTOQUISTA'].includes(profile())) return false;
     return getShiftControl(currentShift()).Status === 'ENCERRADO';
   }
 
@@ -217,6 +231,31 @@
     if (Number.isNaN(d.getTime())) return '';
     const pad = (v) => String(v).padStart(2, '0');
     return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} às ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function buildCurrentSnapshot() {
+    if (latestSnapshot) {
+      return {
+        ...latestSnapshot,
+        TB_Apontamentos: records,
+        Cadastro_Recursos_Turno: allResources,
+        Cadastro_Modelos: modelList(),
+        Controle_Turnos: shiftControls,
+        Estoque_Saldo: stockBalances,
+        Entradas_Estoque: stockEntries,
+        Progresso_Lotes: lotProgress
+      };
+    }
+    return {
+      TB_Apontamentos: records,
+      Cadastro_Recursos_Turno: allResources,
+      Cadastro_Modelos: modelList(),
+      Cadastro_Lista_Lotes: safeJson('Cadastro_Lista_Lotes', []),
+      Controle_Turnos: shiftControls,
+      Estoque_Saldo: stockBalances,
+      Entradas_Estoque: stockEntries,
+      Progresso_Lotes: lotProgress
+    };
   }
 
   function renderShiftControlBar() {
@@ -382,16 +421,22 @@
     const driver = isDriver();
     const admin = canOpenAdminViews();
     const cockpitAllowed = canOpenCockpit();
+    const estoqueAllowed = canOpenEstoque();
 
     if (el('motoristaView')) el('motoristaView').hidden = !driver;
     if (el('bottomNav')) el('bottomNav').hidden = driver;
 
+    document.querySelectorAll('.estoque-only').forEach((item) => { item.hidden = !estoqueAllowed; });
     document.querySelectorAll('.admin-only').forEach((item) => { item.hidden = !admin; });
     document.querySelectorAll('.cockpit-only').forEach((item) => { item.hidden = !cockpitAllowed; });
     document.querySelectorAll('.admin-general-only').forEach((item) => { item.hidden = !isGeneralAdmin(); });
     document.querySelectorAll('.admin-general-only input, .admin-general-only select, .admin-general-only textarea, .admin-general-only button')
       .forEach((control) => { control.disabled = !isGeneralAdmin(); });
 
+    document.querySelectorAll('[data-view="estoque"]').forEach((item) => {
+      item.setAttribute('aria-hidden', String(!estoqueAllowed));
+      item.tabIndex = estoqueAllowed ? 0 : -1;
+    });
     document.querySelectorAll('[data-view="cockpit"]').forEach((item) => {
       item.setAttribute('aria-hidden', String(!cockpitAllowed));
       item.tabIndex = cockpitAllowed ? 0 : -1;
@@ -405,7 +450,7 @@
       item.tabIndex = admin ? 0 : -1;
     });
 
-    const visibleTabs = 1 + (cockpitAllowed ? 2 : 0) + (admin ? 1 : 0);
+    const visibleTabs = 1 + (estoqueAllowed ? 1 : 0) + (cockpitAllowed ? 2 : 0) + (admin ? 1 : 0);
     el('navInner').style.gridTemplateColumns = `repeat(${visibleTabs}, minmax(0, 1fr))`;
 
     renderSessionHeader();
@@ -418,7 +463,8 @@
       return;
     }
 
-    if ((!cockpitAllowed && (el('cockpitView').classList.contains('active') || el('frotasView')?.classList.contains('active'))) ||
+    if ((!estoqueAllowed && el('estoqueView')?.classList.contains('active')) ||
+        (!cockpitAllowed && (el('cockpitView').classList.contains('active') || el('frotasView')?.classList.contains('active'))) ||
         (!admin && el('settingsView').classList.contains('active'))) {
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       el('operationView').classList.add('active');
@@ -440,7 +486,7 @@
     }
     resetUserForm();
     resetResourceForm();
-    mudarAba('operation');
+    mudarAba(isEstoquista() ? 'estoque' : 'operation');
   }
 
   function goToLoginIfUnauthorized(error) {
@@ -505,6 +551,9 @@
       records = DB.getCache();
       allResources = DB.getCachedResources();
       shiftControls = DB.getCachedShiftControls();
+      stockBalances = typeof DB.getCachedEstoqueSaldo === 'function' ? DB.getCachedEstoqueSaldo() : safeJson('Estoque_Saldo', []);
+      stockEntries = typeof DB.getCachedEntradasEstoque === 'function' ? DB.getCachedEntradasEstoque() : safeJson('Entradas_Estoque', []);
+      hasStockTracking = stockBalances.length > 0;
       activeLots = readCachedLots();
       const cachedProgress = DB.getLotProgress();
       lotProgress = cachedProgress.length ? cachedProgress : deriveLocalProgress();
@@ -546,7 +595,7 @@
     }
     if (isLeader()) {
       return users.filter((user) =>
-        ['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA', 'LIDER_TURNO'].includes(String(user.Perfil).toUpperCase()) &&
+        ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA', 'LIDER_TURNO'].includes(String(user.Perfil).toUpperCase()) &&
         turnKey(user.Turno_Vinculado) === turnKey(linkedShift())
       );
     }
@@ -637,12 +686,20 @@
 
   function applySnapshot(snapshot) {
     if (!snapshot) return;
+    latestSnapshot = snapshot;
     session = DB.getSession() || session;
     SESSAO = session;
     if (Array.isArray(snapshot.TB_Apontamentos)) records = snapshot.TB_Apontamentos;
     if (Array.isArray(snapshot.Cadastro_Recursos_Turno)) allResources = snapshot.Cadastro_Recursos_Turno;
     if (Array.isArray(snapshot.Cadastro_Modelos)) applyModels(snapshot.Cadastro_Modelos);
     if (Array.isArray(snapshot.Controle_Turnos)) shiftControls = snapshot.Controle_Turnos;
+    if (Array.isArray(snapshot.Estoque_Saldo)) {
+      stockBalances = snapshot.Estoque_Saldo;
+      hasStockTracking = !snapshot.offline || stockBalances.length > 0;
+    }
+    if (Array.isArray(snapshot.Entradas_Estoque)) {
+      stockEntries = snapshot.Entradas_Estoque;
+    }
     const hasAuthoritativeLots = !snapshot.offline && Array.isArray(snapshot.Cadastro_Lista_Lotes);
     if (Array.isArray(snapshot.Cadastro_Lista_Lotes)) {
       activeLots = mergeLotCollections(snapshot.Cadastro_Lista_Lotes, activeLots, hasAuthoritativeLots);
@@ -668,6 +725,9 @@
 
     if (window.Frota && typeof Frota.updateFromSnapshot === 'function') {
       Frota.updateFromSnapshot(snapshot);
+    }
+    if (window.Estoque && typeof Estoque.init === 'function') {
+      Estoque.init(session, buildCurrentSnapshot());
     }
 
     renderAccess();
@@ -957,8 +1017,30 @@
         ? Number(item.Qtd_Enviada) || 0 : 0), 0);
   }
 
-  function componentSaldo(lot, component) {
+  function stockRowForLotComponent(lot, componentName) {
+    if (!lot || !componentName) return null;
+    const m = normalizeModelKey(lot.model);
+    const l = String(lot.name || '').trim().toLocaleLowerCase('pt-BR');
+    const c = String(componentName || '').trim().toLocaleLowerCase('pt-BR');
+    return stockBalances.find((row) =>
+      normalizeModelKey(row.Modelo_Base) === m &&
+      String(row.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === l &&
+      String(row.Componente || '').trim().toLocaleLowerCase('pt-BR') === c
+    ) || null;
+  }
+
+  function stockAvailableForLotComponent(lot, componentName) {
+    const row = stockRowForLotComponent(lot, componentName);
+    if (!row) return hasStockTracking ? -stagedQuantity(lot, componentName) : Infinity;
+    return (Number(row.Em_Estoque) || 0) - stagedQuantity(lot, componentName);
+  }
+
+  function componentMetaSaldo(lot, component) {
     return Math.max(0, component.meta - sentForLotComponent(lot, component.name) - stagedQuantity(lot, component.name));
+  }
+
+  function componentSaldo(lot, component) {
+    return componentMetaSaldo(lot, component);
   }
 
   function lotIsComplete(lot) {
@@ -1020,11 +1102,18 @@
       const next = definition.components.find((component) => componentSaldo(lot, component) > 0);
       selectedComponent = next ? next.name : definition.components[0].name;
     }
-    grid.innerHTML = definition.components.map((component) => `
-      <button class="component-button${component.name === selectedComponent ? ' selected' : ''}" type="button" data-component="${escapeHtml(component.name)}" ${componentSaldo(lot, component) <= 0 ? 'disabled' : ''}>
+    grid.innerHTML = definition.components.map((component) => {
+      const faltaLote = componentMetaSaldo(lot, component);
+      const emEstoque = stockAvailableForLotComponent(lot, component.name);
+      const stockTag = hasStockTracking
+        ? ` · ESTOQUE ${emEstoque < 0 ? `⚠️ ${emEstoque}` : emEstoque}`
+        : '';
+      return `
+      <button class="component-button${component.name === selectedComponent ? ' selected' : ''}" type="button" data-component="${escapeHtml(component.name)}" ${faltaLote <= 0 ? 'disabled' : ''}>
         <span class="component-name">${escapeHtml(component.name)}</span>
-        <span class="component-target">META ${component.meta} · ENVIADO ${sentForLotComponent(lot, component.name)} · SALDO ${componentSaldo(lot, component)}</span>
-      </button>`).join('');
+        <span class="component-target">META ${component.meta} · ENVIADO ${sentForLotComponent(lot, component.name)} · SALDO ${faltaLote}${stockTag}</span>
+      </button>`;
+    }).join('');
     renderQuantityControls();
   }
 
@@ -1033,7 +1122,10 @@
     const definition = lot && CATALOG[normalizeModelKey(lot.model)];
     const component = definition && definition.components.find((item) => item.name === selectedComponent);
     const saldo = lot && component ? componentSaldo(lot, component) : 0;
-    el('componentMetaLabel').textContent = component ? `META ${component.meta} · SALDO ${saldo}` : 'SELECIONE O MATERIAL';
+    const emEstoque = lot && component ? stockAvailableForLotComponent(lot, component.name) : 0;
+    el('componentMetaLabel').textContent = component
+      ? (hasStockTracking ? `META ${component.meta} · SALDO LOTE ${saldo} · ESTOQUE ${emEstoque}` : `META ${component.meta} · SALDO ${saldo}`)
+      : 'SELECIONE O MATERIAL';
     el('metaCompleteButton').textContent = `✓ COMPLETAR SALDO (${saldo})`;
     el('metaCompleteButton').disabled = saldo <= 0;
     updateQuantityDisplay();
@@ -1045,12 +1137,22 @@
     const definition = lot && CATALOG[normalizeModelKey(lot.model)];
     const component = definition && definition.components.find((item) => item.name === selectedComponent);
     const saldo = lot && component ? componentSaldo(lot, component) : 0;
+    const emEstoque = lot && component ? stockAvailableForLotComponent(lot, component.name) : 0;
     const warning = el('quantityWarning');
-    const exceeds = quantity > saldo;
+    const exceedsMeta = quantity > saldo;
+    const willDivergeStock = hasStockTracking && lot && component && !exceedsMeta && quantity > 0 && (emEstoque - quantity) < 0;
     const locked = isCurrentShiftClosedForOperator();
-    warning.textContent = exceeds ? `Quantidade excede o saldo pendente de ${saldo} paletes.` : '';
-    warning.classList.toggle('visible', exceeds);
-    el('addTripItemButton').disabled = locked || !lot || !component || quantity <= 0 || exceeds;
+
+    if (exceedsMeta) {
+      warning.textContent = `Quantidade excede o saldo pendente do lote (${saldo} paletes).`;
+    } else if (willDivergeStock) {
+      const diff = emEstoque - quantity;
+      warning.textContent = `⚠️ Divergência de estoque (${diff} paletes): lançamento liberado; o Estoquista será alertado para conferir a entrada.`;
+    } else {
+      warning.textContent = '';
+    }
+    warning.classList.toggle('visible', exceedsMeta || willDivergeStock);
+    el('addTripItemButton').disabled = locked || !lot || !component || quantity <= 0 || exceedsMeta;
   }
 
   function renderPendingLots() {
@@ -1078,8 +1180,13 @@
           const sent = Number(item.Enviado) || 0;
           const balance = Number(item.Saldo) || 0;
           const percent = meta > 0 ? Math.min(100, (sent / meta) * 100) : 0;
+          const emEstoque = hasStockTracking ? stockAvailableForLotComponent(lot, item.Componente) : null;
+          const disp = Math.max(0, balance - stagedQuantity(lot, item.Componente));
+          const stockLabel = hasStockTracking
+            ? ` (Estoque: ${emEstoque < 0 ? `⚠️ ${emEstoque}` : emEstoque})`
+            : '';
           return `<button class="pending-component" type="button" data-progress-index="${progressIndex}" data-component="${escapeHtml(item.Componente)}">
-            <span class="pending-component-meta"><span>${escapeHtml(item.Componente)}: ${sent}/${meta} • Faltam ${balance}</span><span>Enviar ${Math.max(0, balance - stagedQuantity(lot, item.Componente))}</span></span>
+            <span class="pending-component-meta"><span>${escapeHtml(item.Componente)}: ${sent}/${meta} • Faltam ${balance}${stockLabel}</span><span>Enviar ${disp}</span></span>
             <span class="pending-track"><span style="width:${percent}%"></span></span>
           </button>`;
         }).join('')}
@@ -1166,25 +1273,77 @@
       .map((value, index) => index < 2 ? String(value).padStart(2, '0') : String(value)).join('/');
   }
 
-  function reportText(items, driver, fleet) {
+  function buildItemAuditLine(item) {
+    const qty = Number(item.Qtd_Enviada) || 0;
+    const lotName = String(item.Nome_Lote || '').trim();
+    const modelKey = normalizeModelKey(item.Modelo_Base);
+    const compName = String(item.Componente || '').trim();
+    const lotObj = { name: lotName, model: item.Modelo_Base };
+
+    const definition = CATALOG[modelKey];
+    const compDef = definition?.components.find(
+      (c) => c.name.toLocaleLowerCase('pt-BR') === compName.toLocaleLowerCase('pt-BR')
+    );
+    const meta = compDef ? Number(compDef.meta) || 0 : 0;
+
+    const alreadySaved = Boolean(
+      item.ID_Apontamento && records.some((r) => r.ID_Apontamento === item.ID_Apontamento)
+    );
+    const sentBase = sentForLotComponent(lotObj, compName);
+    const totalSent = sentBase + (alreadySaved ? 0 : qty);
+    const remainingLot = meta > 0 ? Math.max(0, meta - totalSent) : null;
+
+    const lines = [
+      `▪️ ${lotName || 'Sem Lote'} — ${compName}: ${qty} paletes`
+    ];
+
+    if (meta > 0) {
+      const statusMeta = totalSent > meta
+        ? `⚠️ EXCEDEU META (${totalSent}/${meta})`
+        : `Lote: ${totalSent}/${meta} (Falta: ${remainingLot})`;
+      lines.push(`   ↳ Conferência: ${statusMeta}`);
+    }
+
+    if (hasStockTracking) {
+      const stockRow = stockRowForLotComponent(lotObj, compName);
+      const currentStock = stockRow ? Number(stockRow.Em_Estoque) || 0 : 0;
+      const projectedStock = alreadySaved ? currentStock : currentStock - qty;
+      const stockAlert = projectedStock < 0
+        ? `🚨 DIVERGÊNCIA ESTOQUE (${projectedStock} paletes)`
+        : `Estoque Pátio: ${projectedStock} paletes`;
+      lines.push(`   ↳ ${stockAlert}`);
+    }
+
+    return lines.join('\n');
+  }
+
+  function reportText(items, driver, fleet, meta = {}) {
     const first = items[0] || {};
     const total = items.reduce((sum, item) => sum + (Number(item.Qtd_Enviada) || 0), 0);
+    const tripId = first.ID_Viagem ? String(first.ID_Viagem).slice(-8) : 'PRÉVIA';
+    const operator = meta.operator || first.Operador || currentOperator() || 'Não informado';
+    const shift = meta.shift || first.Turno || currentShift() || '';
+
     const lots = [...new Set(items.map((item) => {
       const name = String(item.Nome_Lote || '').trim();
       const model = String(item.Modelo_Base || '').trim();
       return name ? (model ? `${name} (${model})` : name) : '';
     }).filter(Boolean))];
+
     return [
-      '📦 RELATÓRIO DE TRANSPORTE DE MATERIAL',
-      '',
-      ...(lots.length ? [`🏷️ Lote: ${lots.join(' / ')}`] : []),
+      '🏭 ENVIO DE MATERIAL — PISO (VERIFICAÇÃO INTERNA)',
+      `🆔 Viagem: #${tripId}${shift ? ` · ${shift}` : ''}`,
+      '────────────────────────',
+      ...(lots.length ? [`🏷️ Lote(s): ${lots.join(' / ')}`] : []),
+      `👷 Operador (Piso): ${operator}`,
       `👤 Motorista: ${driver || first.Motorista || ''}`,
       `🚛 Frota: ${fleet || first.Frota || ''}`,
-      '📋 Materiais da Carga:',
-      ...items.map((item) => `• ${item.Nome_Lote || ''} — ${item.Componente || ''} (${Number(item.Qtd_Enviada) || 0} paletes)`),
-      `📦 Total Geral: ${total} paletes`,
-      `🕗 Horário: ${formatTime(first)}`,
-      `📅 Data: ${formatDate(first)}`
+      '',
+      '📋 Itens Enviados & Conferência:',
+      ...items.map((item) => buildItemAuditLine(item)),
+      '────────────────────────',
+      `📦 Total Enviado na Carga: ${total} paletes (${items.length} ${items.length === 1 ? 'item' : 'itens'})`,
+      `🕗 Horário: ${formatTime(first)}  |  📅 Data: ${formatDate(first)}`
     ].join('\n');
   }
 
@@ -1221,54 +1380,43 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function shareTripReport(items, driver, fleet, file = null) {
-    if (!Array.isArray(items) || !items.length) throw new Error('Adicione ao menos um material para compartilhar a viagem.');
-    const text = reportText(items, driver, fleet);
-    const copied = copyText(text);
+  async function shareTripReport(items, driver, fleet, file = null, meta = {}) {
+    if (!Array.isArray(items) || !items.length) {
+      throw new Error('Adicione ao menos um material para gerar a conferência.');
+    }
+    const text = reportText(items, driver, fleet, meta);
+    const copied = await copyText(text);
 
     if (file) {
-      if (!navigator.share || !navigator.canShare || !navigator.canShare({ files: [file] })) {
-        await copied;
-        showToast('Este navegador não permite compartilhar arquivos. A foto foi baixada para anexar ao relatório.');
-        downloadFile(file, `evidencia-${items[0].ID_Viagem || 'byd'}.jpg`);
-        return;
-      }
-      try {
-        const [copySucceeded] = await Promise.all([copied, navigator.share({ files: [file], text })]);
-        if (!copySucceeded) showToast('Relatório compartilhado. Não foi possível copiar o texto.');
-      } catch (error) {
-        if (error.name !== 'AbortError') showToast(`Não foi possível compartilhar a evidência: ${error.message}`);
-      }
+      downloadFile(file, `verificacao-piso-${items[0].ID_Viagem || 'byd'}.jpg`);
+      showToast(
+        copied
+          ? '📋 Espelho de verificação copiado e evidência salva localmente.'
+          : 'Evidência salva localmente para verificação interna.',
+        4500
+      );
       return;
     }
 
-    const isMobileOrApp = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-      window.matchMedia('(display-mode: standalone)').matches;
-
-    if (navigator.share && isMobileOrApp) {
-      try {
-        const [copySucceeded] = await Promise.all([copied, navigator.share({ text })]);
-        if (!copySucceeded) showToast('Relatório compartilhado.');
-        return;
-      } catch (error) {
-        if (error && error.name === 'AbortError') return;
-      }
-    }
-
-    if (isMobileOrApp) {
-      window.location.href = `whatsapp://send?text=${encodeURIComponent(text)}`;
-    } else {
-      window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
-    }
-
-    if (!await copied) showToast('WhatsApp aberto; a cópia automática falhou neste navegador.');
+    showToast(
+      copied
+        ? '📋 Espelho de verificação copiado! Conferência pronta no aplicativo.'
+        : '⚠️ Não foi possível copiar automaticamente; confira os dados no histórico.',
+      4500
+    );
   }
 
   async function shareReport(record, file = null) {
     const items = record.ID_Viagem
       ? records.filter((candidate) => candidate.ID_Viagem === record.ID_Viagem && candidate.Status !== 'ESTORNADO')
       : [record];
-    return shareTripReport(items.length ? items : [record], record.Motorista, record.Frota, file);
+    return shareTripReport(
+      items.length ? items : [record],
+      record.Motorista,
+      record.Frota,
+      file,
+      { operator: record.Operador, shift: record.Turno }
+    );
   }
 
   function normalizeDate(dateValue, dateTimeValue) {
@@ -1312,7 +1460,7 @@
         </div>
         ${voided && record.Motivo_Estorno ? `<p class="history-sub">Motivo do estorno: ${escapeHtml(record.Motivo_Estorno)}</p>` : ''}
         <div class="history-actions">
-          <button class="button button-cyan resend-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">📲 Reenviar WhatsApp</button>
+          <button class="button button-cyan resend-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">📋 Conferir Espelho</button>
           <button class="button button-danger reverse-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}" ${voided ? 'disabled' : ''}>Estornar</button>
           <button class="button edit-record-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">✏️ Editar</button>
         </div>
@@ -1389,7 +1537,11 @@
       leadership: gov.leadership,
       activeLots,
       progressLots: lotProgress,
-      models: modelList()
+      models: modelList(),
+      stockBalances,
+      stockSaldos: stockBalances,
+      stockEntries,
+      shiftControls
     };
   }
 
@@ -1412,7 +1564,15 @@
     if (window.Frota && typeof Frota.render === 'function') {
       Frota.render();
     }
+    if (window.Estoque && typeof Estoque.init === 'function') {
+      Estoque.init(session, buildCurrentSnapshot());
+    }
   }
+
+  window.renderAll = () => {
+    renderLots();
+    refreshViews();
+  };
 
   async function compressPhoto(file) {
     const objectUrl = URL.createObjectURL(file);
@@ -1472,7 +1632,7 @@
     if (!component) throw new Error('Selecione um componente do catálogo.');
     if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade de paletes maior que zero.');
     const saldo = componentSaldo(lot, component);
-    if (quantity > saldo) throw new Error(`Quantidade excede o saldo pendente de ${saldo} paletes.`);
+    if (quantity > saldo) throw new Error(`Quantidade excede o saldo pendente do lote (${saldo} paletes).`);
     tripItems.push({
       Nome_Lote: lot.name,
       Modelo_Base: lot.model,
@@ -1582,6 +1742,26 @@
     progress.Total_Saldo = progress.Itens.reduce((sum, item) => sum + Number(item.Saldo || 0), 0);
     progress.Concluido = progress.Total_Meta > 0 && progress.Total_Enviado >= progress.Total_Meta;
     localStorage.setItem('Progresso_Lotes', JSON.stringify(lotProgress));
+
+    if (hasStockTracking) {
+      let stockRow = stockRowForLotComponent({ model: record.Modelo_Base, name: record.Nome_Lote }, record.Componente);
+      if (!stockRow && delta > 0) {
+        stockRow = {
+          Nome_Lote: record.Nome_Lote,
+          Modelo_Base: record.Modelo_Base,
+          Componente: record.Componente,
+          Entrado_Total: 0,
+          Enviado_Total: 0,
+          Em_Estoque: 0
+        };
+        stockBalances.push(stockRow);
+      }
+      if (stockRow) {
+        stockRow.Enviado_Total = Math.max(0, (Number(stockRow.Enviado_Total) || 0) + delta);
+        stockRow.Em_Estoque = (Number(stockRow.Entrado_Total) || 0) - stockRow.Enviado_Total;
+        localStorage.setItem('Estoque_Saldo', JSON.stringify(stockBalances));
+      }
+    }
   }
 
   function addRecordToCache(record) {
@@ -1950,8 +2130,8 @@
       const active = String(user.Ativo).toUpperCase() === 'SIM';
       const role = String(user.Perfil).toUpperCase();
       const isGeneralAdminUser = role === 'ADMIN_GERAL';
-      const isAdminRole = !['OPERADOR', 'MOTORISTA'].includes(role);
-      const canEditRow = isGeneralAdmin() || (isLeader() && ['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(role));
+      const isAdminRole = !['OPERADOR', 'ESTOQUISTA', 'MOTORISTA'].includes(role);
+      const canEditRow = isGeneralAdmin() || (isLeader() && ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(role));
       const canDeleteRow = canDeleteAny && !isGeneralAdminUser && !self;
 
       const editButton = canEditRow
@@ -1982,9 +2162,9 @@
     const turn = el('newUserShift');
     if (isLeader()) {
       [...role.options].forEach((opt) => {
-        opt.hidden = !['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(opt.value);
+        opt.hidden = !['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(opt.value);
       });
-      if (!['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(role.value)) role.value = 'OPERADOR';
+      if (!['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(role.value)) role.value = 'OPERADOR';
       role.disabled = false;
       turn.value = linkedShift();
       turn.disabled = true;
@@ -2021,8 +2201,8 @@
   function openUserEdit(matricula) {
     const user = adminUsers.find((item) => String(item.Matricula) === String(matricula));
     if (!user) return;
-    if (isLeader() && !['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())) {
-      showToast('Líder de turno só pode editar Operador, Suporte ou Motorista.');
+    if (isLeader() && !['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())) {
+      showToast('Líder de turno só pode editar Operador, Estoquista, Suporte ou Motorista.');
       return;
     }
     editingUserOriginal = String(user.Matricula);
@@ -2141,7 +2321,7 @@
       Nome: el('newUserName').value.trim(),
       PIN: el('newUserPin').value.trim(),
       Perfil: isLeader()
-        ? (['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA'].includes(chosenRole) ? chosenRole : 'OPERADOR')
+        ? (['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(chosenRole) ? chosenRole : 'OPERADOR')
         : chosenRole,
       Turno_Vinculado: isLeader() ? linkedShift() : el('newUserShift').value,
       Ativo: el('newUserActive').value
@@ -2159,7 +2339,7 @@
       alert('Matrícula já cadastrada para outro funcionário.');
       return;
     }
-    if (!['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA'].includes(payload.Perfil)) {
+    if (!['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'].includes(payload.Perfil)) {
       showToast('Perfil inválido.');
       return;
     }
@@ -2609,6 +2789,13 @@
       if (window.Frota && typeof Frota.render === 'function') Frota.render();
       return true;
     }
+    if (view === 'estoque' && !canOpenEstoque()) {
+      document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
+      el('operationView').classList.add('active');
+      document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === 'operation'));
+      showToast('Acesso ao Estoque restrito.', 4500);
+      return false;
+    }
     if (['cockpit', 'frotas'].includes(view) && !canOpenCockpit()) {
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       el('operationView').classList.add('active');
@@ -2625,6 +2812,7 @@
     }
     const views = {
       operation: 'operationView',
+      estoque: 'estoqueView',
       cockpit: 'cockpitView',
       frotas: 'frotasView',
       settings: 'settingsView'
@@ -2633,6 +2821,9 @@
     document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
     el(views[view]).classList.add('active');
     document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
+    if (view === 'estoque' && window.Estoque && typeof Estoque.init === 'function') {
+      Estoque.init(session, buildCurrentSnapshot());
+    }
     if (view === 'cockpit' && window.Cockpit && typeof Cockpit.update === 'function') {
       Cockpit.update(records, cockpitContext());
     }
@@ -2678,7 +2869,7 @@
       select.disabled = false;
       return;
     }
-    if (user && ['LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())) {
+    if (user && ['LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())) {
       select.value = user.Turno_Vinculado;
       select.disabled = true;
       return;
@@ -2940,7 +3131,7 @@
           : lastSavedTrip;
         await shareTripReport(items, el('driverInput').value.trim(), el('fleetInput').value.trim(), evidenceFile);
       } catch (error) {
-        showToast(error.message || 'Não foi possível compartilhar o relatório.', 5000);
+        showToast(error.message || 'Não foi possível gerar a conferência.', 5000);
       }
     });
     el('photoInput').addEventListener('change', async () => {
@@ -3001,7 +3192,7 @@
   async function restoreSession() {
     const saved = DB.getSession();
     const valid = saved && saved.Matricula && saved.Nome &&
-      ['OPERADOR', 'SUPORTE_TURNO', 'LIDER_TURNO', 'ADMIN_GERAL', 'MOTORISTA'].includes(saved.Perfil) &&
+      ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'LIDER_TURNO', 'ADMIN_GERAL', 'MOTORISTA'].includes(saved.Perfil) &&
       (saved.Perfil === 'ADMIN_GERAL'
         ? ['Turno A', 'Turno B', 'Turno C', 'Geral'].includes(saved.Turno)
         : ['Turno A', 'Turno B', 'Turno C'].includes(saved.Turno_Vinculado)) &&

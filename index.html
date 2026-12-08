@@ -1301,6 +1301,11 @@
         <div id="frotasManageContainer" class="stack"></div>
       </section>
 
+      <!-- ABA ESTOQUE: RECEBIMENTO E SALDO DO PÁTIO -->
+      <section id="estoqueView" class="screen estoque-only" hidden>
+        <div id="estoqueContainer" class="stack"></div>
+      </section>
+
       <!-- ABA 4: CONFIGURAÇÕES E CADASTROS -->
       <section id="settingsView" class="screen admin-only" hidden>
         <article class="card admin-general-only" hidden>
@@ -1425,6 +1430,7 @@
                 <span class="field-label">Perfil</span>
                 <select id="newUserRole" class="control">
                   <option value="OPERADOR">OPERADOR</option>
+                  <option value="ESTOQUISTA">ESTOQUISTA</option>
                   <option value="MOTORISTA">MOTORISTA</option>
                   <option value="SUPORTE_TURNO">SUPORTE_TURNO</option>
                   <option value="LIDER_TURNO">LIDER_TURNO</option>
@@ -1464,6 +1470,7 @@
     <nav id="bottomNav" class="bottom-nav">
       <div id="navInner" class="nav-inner">
         <button class="nav-button active" type="button" data-view="operation">📦 Operação</button>
+        <button class="nav-button estoque-only" type="button" data-view="estoque" hidden>📥 Estoque</button>
         <button class="nav-button cockpit-only" type="button" data-view="cockpit" hidden>📊 Cockpit</button>
         <button class="nav-button cockpit-only" type="button" data-view="frotas" hidden>🚛 Frotas</button>
         <button class="nav-button admin-only" type="button" data-view="settings" hidden>⚙️ Cadastros</button>
@@ -1570,6 +1577,7 @@
   <script src="./db.js"></script>
   <script src="./cockpit.js"></script>
   <script src="./frota.js"></script>
+  <script src="./estoque.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
