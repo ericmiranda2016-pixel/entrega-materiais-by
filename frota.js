@@ -1,6 +1,7 @@
 const Frota = (() => {
   'use strict';
 
+  const SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
   const DEFAULT_LOCATIONS = ['Tenda 1', 'Tenda 10', 'Fábrica 1', 'Fábrica 8', 'Fábrica 14'];
   const CUSTOM_LOCAL_VALUE = '__OUTRO_LOCAL__';
 
@@ -117,6 +118,28 @@ const Frota = (() => {
     return m ? `Turno ${m[1].toUpperCase()}` : s;
   }
 
+  function getLockedShiftInfo(session = state.session) {
+    const s = session || (typeof DB !== 'undefined' && typeof DB.getSession === 'function' ? DB.getSession() : null);
+    const rawProfile = String(s?.Perfil || '').trim().toUpperCase();
+    const isLocked = SINGLE_SHIFT_PROFILES.includes(rawProfile);
+    const rawTurn = s?.Turno_Vinculado || s?.Turno || '';
+    const normalizedTurn = normTurn(rawTurn);
+    return {
+      isLocked,
+      profile: rawProfile,
+      lockedTurn: (isLocked && normalizedTurn !== 'ALL') ? normalizedTurn : ''
+    };
+  }
+
+  function normalizeSessionTurn(sessionObj) {
+    if (!sessionObj) return null;
+    const lock = getLockedShiftInfo(sessionObj);
+    if (lock.isLocked && lock.lockedTurn) {
+      return { ...sessionObj, Turno: lock.lockedTurn, Turno_Vinculado: lock.lockedTurn };
+    }
+    return sessionObj;
+  }
+
   function getMetaForShift(shiftValue) {
     const cfg = state.configFrota || {};
     const fallback = Number(cfg.meta_viagens_turno) || 6;
@@ -164,6 +187,7 @@ const Frota = (() => {
 
   function getAvailableLocations(extraLocals = []) {
     const seen = new Map();
+    const lock = getLockedShiftInfo();
     const addLoc = (val) => {
       const clean = String(val || '').trim();
       if (!clean || clean === CUSTOM_LOCAL_VALUE) return;
@@ -174,14 +198,21 @@ const Frota = (() => {
     DEFAULT_LOCATIONS.forEach(addLoc);
     (state.resources || []).forEach((r) => {
       if (String(r.Tipo || '').toUpperCase() === 'LOCAL' && String(r.Ativo || 'SIM').toUpperCase() === 'SIM') {
+        const rTurn = normTurn(r.Turno_Vinculado);
+        if (lock.isLocked && lock.lockedTurn && rTurn !== 'ALL' && rTurn !== lock.lockedTurn) return;
         addLoc(r.Nome);
       }
     });
     (state.frotasPatio || []).forEach((fp) => {
+      if (lock.isLocked && lock.lockedTurn) {
+        const fpTurn = normTurn(fp.turno_atual || fp.ultimo_turno);
+        if (fpTurn !== 'ALL' && fpTurn !== lock.lockedTurn) return;
+      }
       addLoc(fp.local_atual);
       addLoc(fp.destino);
     });
     (state.ciclosViagens || []).slice(-60).forEach((c) => {
+      if (lock.isLocked && lock.lockedTurn && normTurn(c.turno) !== lock.lockedTurn) return;
       addLoc(c.origem);
       addLoc(c.destino);
     });
@@ -457,12 +488,22 @@ const Frota = (() => {
   }
 
   function getCatalogFrotas(shiftFilter = 'ALL') {
+    const lock = getLockedShiftInfo();
+    const effectiveShift = (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : normTurn(shiftFilter);
+
+    const registeredFrotasByCode = new Map();
+    (state.resources || []).forEach((r) => {
+      if (String(r.Tipo || '').toUpperCase() !== 'FROTA') return;
+      const code = String(r.Nome || '').trim().toUpperCase();
+      if (code) registeredFrotasByCode.set(code, r);
+    });
+
     const map = new Map();
     (state.resources || []).forEach((r) => {
       if (String(r.Tipo || '').toUpperCase() !== 'FROTA') return;
       if (String(r.Ativo || 'SIM').toUpperCase() !== 'SIM') return;
       const rTurn = normTurn(r.Turno_Vinculado);
-      if (shiftFilter !== 'ALL' && rTurn !== 'ALL' && rTurn !== shiftFilter) return;
+      if (effectiveShift !== 'ALL' && rTurn !== 'ALL' && rTurn !== effectiveShift) return;
       const code = String(r.Nome || '').trim().toUpperCase();
       if (code && !map.has(code)) {
         map.set(code, { frota: code, turno_cadastro: rTurn === 'ALL' ? '' : rTurn });
@@ -471,14 +512,24 @@ const Frota = (() => {
 
     (state.frotasPatio || []).forEach((fp) => {
       const code = String(fp.frota || '').trim().toUpperCase();
-      if (!code) return;
-      if (!map.has(code)) {
-        map.set(code, { frota: code, turno_cadastro: '' });
+      if (!code || map.has(code)) return;
+
+      const reg = registeredFrotasByCode.get(code);
+      if (reg) {
+        if (String(reg.Ativo || 'SIM').toUpperCase() !== 'SIM') return;
+        const rTurn = normTurn(reg.Turno_Vinculado);
+        if (effectiveShift !== 'ALL' && rTurn !== 'ALL' && rTurn !== effectiveShift) return;
+        map.set(code, { frota: code, turno_cadastro: rTurn === 'ALL' ? '' : rTurn });
+        return;
       }
+
+      const fpTurn = normTurn(fp.turno_atual || fp.ultimo_turno);
+      if (effectiveShift !== 'ALL' && fpTurn !== 'ALL' && fpTurn !== effectiveShift) return;
+      map.set(code, { frota: code, turno_cadastro: fpTurn === 'ALL' ? '' : fpTurn });
     });
 
     return [...map.values()].map((item) => {
-      const patio = (state.frotasPatio || []).find((f) => f.frota === item.frota);
+      const patio = (state.frotasPatio || []).find((f) => String(f.frota || '').trim().toUpperCase() === item.frota);
       return {
         frota: item.frota,
         local_atual: patio?.local_atual || 'Tenda 10',
@@ -518,7 +569,8 @@ const Frota = (() => {
   function getDriverCurrentFrota() {
     const s = state.session;
     if (!s) return null;
-    return getCatalogFrotas('ALL').find((f) =>
+    const lock = getLockedShiftInfo(s);
+    return getCatalogFrotas(lock.lockedTurn || 'ALL').find((f) =>
       f.status !== 'AGUARDANDO_TURNO' &&
       f.status !== 'MANUTENCAO' &&
       isSameDriver(f, s)
@@ -531,11 +583,14 @@ const Frota = (() => {
   }
 
   function computeShiftStats(targetDate, targetShift) {
-    const meta = getMetaForShift(targetShift);
+    const lock = getLockedShiftInfo();
+    const effectiveShift = (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : normTurn(targetShift);
+    const meta = getMetaForShift(effectiveShift);
+
     const valid = (state.ciclosViagens || []).filter((c) => {
       if (c.status === 'ESTORNADA') return false;
       if (targetDate && c.data_ref !== targetDate) return false;
-      if (targetShift !== 'ALL' && normTurn(c.turno) !== targetShift) return false;
+      if (effectiveShift !== 'ALL' && normTurn(c.turno) !== effectiveShift) return false;
       return true;
     });
 
@@ -548,10 +603,10 @@ const Frota = (() => {
       if (String(r.Tipo || '').toUpperCase() !== 'MOTORISTA') return;
       if (String(r.Ativo || 'SIM').toUpperCase() !== 'SIM') return;
       const rTurn = normTurn(r.Turno_Vinculado);
-      if (targetShift !== 'ALL' && rTurn !== 'ALL' && rTurn !== targetShift) return;
+      if (effectiveShift !== 'ALL' && rTurn !== 'ALL' && rTurn !== effectiveShift) return;
       const name = String(r.Nome || '').trim().toUpperCase();
       if (name && !byDriver.has(name)) {
-        const driverShift = rTurn !== 'ALL' ? rTurn : targetShift;
+        const driverShift = rTurn !== 'ALL' ? rTurn : effectiveShift;
         byDriver.set(name, {
           motorista: name,
           meta: getMetaForShift(driverShift),
@@ -573,7 +628,7 @@ const Frota = (() => {
       const name = String(c.motorista || '').trim().toUpperCase();
       if (!name) return;
       if (!byDriver.has(name)) {
-        const rowShift = normTurn(c.turno) !== 'ALL' ? normTurn(c.turno) : targetShift;
+        const rowShift = normTurn(c.turno) !== 'ALL' ? normTurn(c.turno) : effectiveShift;
         byDriver.set(name, {
           motorista: name,
           meta: getMetaForShift(rowShift),
@@ -727,9 +782,11 @@ const Frota = (() => {
   // RENDERIZAÇÃO 1: TELA EXCLUSIVA DO MOTORISTA (MOBILE-FIRST)
   // =========================================================================
   function renderDriverPortal(container) {
-    const s = state.session;
+    const s = normalizeSessionTurn(state.session);
     if (!s) return;
-    const myTurn = normTurn(s.Turno || s.Turno_Vinculado || 'Turno B');
+    state.session = s;
+
+    const myTurn = normTurn(s.Turno_Vinculado || s.Turno || 'Turno B');
     const opDate = operationalDateStr(myTurn);
     const stats = computeShiftStats(opDate, myTurn);
     const myName = String(s.Nome || '').trim().toUpperCase();
@@ -739,7 +796,7 @@ const Frota = (() => {
     const myMeta = myStats.meta || stats.meta;
     const myRankPos = stats.ranking.findIndex((r) => r.motorista === myName) + 1;
 
-    const allFrotas = getCatalogFrotas('ALL');
+    const allFrotas = getCatalogFrotas(myTurn);
     const currentFrota = getDriverCurrentFrota();
 
     const currentSelectedObj = allFrotas.find((f) => f.frota === state.selectedFrota) || null;
@@ -764,8 +821,8 @@ const Frota = (() => {
         <article class="card" style="border:1px solid rgba(34,197,94,.35);">
           <div class="card-header">
             <div>
-              <h2 class="card-title">🚛 Assumir Frota & Iniciar Turno</h2>
-              <p class="card-sub">Selecione uma frota disponível. Frotas em uso por outro motorista ficam travadas até a passagem de turno.</p>
+              <h2 class="card-title">🚛 Assumir Frota & Iniciar Turno (${esc(myTurn)})</h2>
+              <p class="card-sub">Selecione uma frota vinculada ao seu turno. Frotas em uso por outro motorista ficam travadas até a passagem de turno.</p>
             </div>
           </div>
 
@@ -811,7 +868,7 @@ const Frota = (() => {
 
           ${!state.selectedFrota ? `
             <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.4);font-size:.86rem;font-weight:700;color:#FCA5A5;">
-              🔒 Nenhuma frota livre no momento. Aguarde a passagem de turno de um motorista ou a liberação da liderança.
+              🔒 Nenhuma frota livre vinculada ao ${esc(myTurn)} no momento. Aguarde a passagem de turno ou a liberação da liderança.
             </div>
           ` : `
             <div class="field-grid" style="margin-top:14px;">
@@ -921,7 +978,7 @@ const Frota = (() => {
         <article class="card" style="border:1px solid ${st.color};">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
-              <span style="font-size:.75rem;font-weight:800;opacity:.75;">FROTA EM OPERAÇÃO · TRAVADA PARA VOCÊ</span>
+              <span style="font-size:.75rem;font-weight:800;opacity:.75;">FROTA EM OPERAÇÃO · TRAVADA PARA VOCÊ (${esc(myTurn)})</span>
               <h2 style="font-size:1.3rem;margin:2px 0;">🚛 ${esc(currentFrota.frota)}</h2>
             </div>
             <div style="text-align:right;">
@@ -1117,17 +1174,17 @@ const Frota = (() => {
       </article>`;
 
     container.innerHTML = mainActionHtml + occurrenceModalHtml + handoverModalHtml + maintenanceModalHtml + progressAndRankingHtml;
-    bindDriverEvents(currentFrota, myStats, myMeta);
+    bindDriverEvents(currentFrota, myStats, myMeta, myTurn);
   }
 
-  function bindDriverEvents(currentFrota, myStats, myMeta) {
+  function bindDriverEvents(currentFrota, myStats, myMeta, myTurn) {
     document.querySelectorAll('[data-pick-frota]').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (btn.disabled) return;
         const code = btn.getAttribute('data-pick-frota');
-        const found = getCatalogFrotas('ALL').find((f) => f.frota === code);
+        const found = getCatalogFrotas(myTurn).find((f) => f.frota === code);
         if (!found || isFrotaLockedForOther(found, state.session)) {
-          toast(`🔒 ${code} já está em uso por ${found?.motorista_atual || 'outro motorista'}.`);
+          toast(`🔒 ${code} já está em uso ou indisponível para ${myTurn}.`);
           render();
           return;
         }
@@ -1150,7 +1207,7 @@ const Frota = (() => {
 
     document.getElementById('btnFrotaAssumir')?.addEventListener('click', () => {
       const s = state.session;
-      const chosen = getCatalogFrotas('ALL').find((f) => f.frota === state.selectedFrota);
+      const chosen = getCatalogFrotas(myTurn).find((f) => f.frota === state.selectedFrota);
       if (!chosen || isFrotaLockedForOther(chosen, s)) {
         toast(`🔒 Frota bloqueada! Em condução por ${chosen?.motorista_atual || 'outro motorista'}.`);
         render();
@@ -1164,7 +1221,7 @@ const Frota = (() => {
         local_atual: local,
         motorista: s.Nome,
         matricula: s.Matricula,
-        turno: s.Turno || s.Turno_Vinculado
+        turno: myTurn
       });
     });
 
@@ -1177,7 +1234,7 @@ const Frota = (() => {
         local_atual: local,
         motorista: s.Nome,
         matricula: s.Matricula,
-        turno: s.Turno || s.Turno_Vinculado,
+        turno: myTurn,
         forcar: true
       });
     });
@@ -1193,7 +1250,6 @@ const Frota = (() => {
     document.getElementById('btnFrotaIniciarCarregamento')?.addEventListener('click', () => {
       if (!currentFrota) return;
       const s = state.session;
-      const turno = s.Turno || s.Turno_Vinculado;
       const origem = resolveLocationValue('frotaOrigemSelect', 'frotaOrigemCustom', currentFrota.local_atual);
       state.selectedLocal = origem;
       state.customLocalText = '';
@@ -1201,12 +1257,12 @@ const Frota = (() => {
       runAction({
         action: 'iniciar_carregamento_frota',
         id_viagem: `VG-${Date.now()}`,
-        data_ref: operationalDateStr(turno),
+        data_ref: operationalDateStr(myTurn),
         frota: currentFrota.frota,
         origem,
         motorista: s.Nome,
         matricula: s.Matricula,
-        turno
+        turno: myTurn
       }, '📦 Carregamento iniciado! Viagem aberta no painel.');
     });
 
@@ -1233,7 +1289,7 @@ const Frota = (() => {
         destino,
         motorista: s.Nome,
         matricula: s.Matricula,
-        turno: s.Turno || s.Turno_Vinculado
+        turno: myTurn
       }, `🚛 Em rota para ${destino}!`);
     });
 
@@ -1248,7 +1304,7 @@ const Frota = (() => {
         destino: currentFrota.destino,
         motorista: s.Nome,
         matricula: s.Matricula,
-        turno: s.Turno || s.Turno_Vinculado
+        turno: myTurn
       }, `📍 Descarga iniciada em ${currentFrota.destino}!`);
     });
 
@@ -1269,7 +1325,7 @@ const Frota = (() => {
         retorno_para: '',
         motorista: s.Nome,
         matricula: s.Matricula,
-        turno: s.Turno || s.Turno_Vinculado
+        turno: myTurn
       }, '✅ Entrega contabilizada na meta e no ranking!');
     });
 
@@ -1298,25 +1354,24 @@ const Frota = (() => {
         retorno_para: retornoPara,
         motorista: s.Nome,
         matricula: s.Matricula,
-        turno: s.Turno || s.Turno_Vinculado
+        turno: myTurn
       }, `🔄 Retornando para ${retornoPara}!`);
     });
 
     document.getElementById('btnFrotaNovoCarregamentoAqui')?.addEventListener('click', () => {
       if (!currentFrota) return;
       const s = state.session;
-      const turno = s.Turno || s.Turno_Vinculado;
       state.selectedLocal = currentFrota.local_atual;
       state.showPostDeliveryChoice = false;
       runAction({
         action: 'iniciar_carregamento_frota',
         id_viagem: `VG-${Date.now()}`,
-        data_ref: operationalDateStr(turno),
+        data_ref: operationalDateStr(myTurn),
         frota: currentFrota.frota,
         origem: currentFrota.local_atual,
         motorista: s.Nome,
         matricula: s.Matricula,
-        turno
+        turno: myTurn
       }, `📦 Novo carregamento iniciado em ${currentFrota.local_atual}!`);
     });
 
@@ -1333,7 +1388,7 @@ const Frota = (() => {
         local_atual: chegadaLocal,
         motorista: s.Nome,
         matricula: s.Matricula,
-        turno: s.Turno || s.Turno_Vinculado
+        turno: myTurn
       }, '🟢 Chegada confirmada! Frota disponível.');
     });
 
@@ -1448,7 +1503,7 @@ const Frota = (() => {
           local_atual: local,
           ponto_referencia: fullRef,
           motorista: s.Nome,
-          turno: s.Turno || s.Turno_Vinculado
+          turno: myTurn
         },
         summaryMsg,
         { logoutAfter: true }
@@ -1488,7 +1543,7 @@ const Frota = (() => {
         local_atual: local,
         observacao: reason,
         motorista: s.Nome,
-        turno: s.Turno || s.Turno_Vinculado
+        turno: myTurn
       });
     });
   }
@@ -1497,21 +1552,31 @@ const Frota = (() => {
   // RENDERIZAÇÃO 2: PAINEL DA GESTÃO (ABA 🚛 FROTAS - CARDS MOBILE-FIRST)
   // =========================================================================
   function renderManagementPanel(container) {
-    const s = state.session;
-    if (!state.manageShift) {
-      state.manageShift = s.Perfil === 'ADMIN_GERAL' ? 'ALL' : normTurn(s.Turno || s.Turno_Vinculado || 'Turno B');
+    const s = normalizeSessionTurn(state.session);
+    if (!s) return;
+    state.session = s;
+
+    const lock = getLockedShiftInfo(s);
+    if (lock.isLocked && lock.lockedTurn) {
+      state.manageShift = lock.lockedTurn;
+    } else if (!state.manageShift) {
+      state.manageShift = String(s.Perfil || '').toUpperCase() === 'ADMIN_GERAL'
+        ? 'ALL'
+        : normTurn(s.Turno || s.Turno_Vinculado || 'Turno B');
     }
+
     if (!state.manageDate) {
       state.manageDate = operationalDateStr(state.manageShift);
     }
 
-    const frotas = getCatalogFrotas('ALL');
+    const effectiveManageShift = (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : state.manageShift;
+    const frotas = getCatalogFrotas(effectiveManageShift);
     evaluateBottleneckAlerts(frotas);
 
-    const stats = computeShiftStats(state.manageDate, state.manageShift);
-    const targetConfigShift = state.manageShift === 'ALL'
+    const stats = computeShiftStats(state.manageDate, effectiveManageShift);
+    const targetConfigShift = effectiveManageShift === 'ALL'
       ? normTurn(s.Turno || s.Turno_Vinculado || 'Turno B')
-      : state.manageShift;
+      : effectiveManageShift;
     const metaLabelTurn = targetConfigShift === 'ALL' ? 'Turno B' : targetConfigShift;
 
     // Ordenação: Frotas em ciclo ativo (do maior tempo para o menor) -> Disponíveis/Carregando -> Aguardando/Manutenção
@@ -1537,6 +1602,23 @@ const Frota = (() => {
     const aguardandoTurno = frotas.filter((f) => f.status === 'AGUARDANDO_TURNO').length;
     const emManutencao = frotas.filter((f) => f.status === 'MANUTENCAO').length;
 
+    const shiftScopeLabel = (lock.isLocked && lock.lockedTurn)
+      ? `${lock.lockedTurn} (Turno Vinculado)`
+      : (effectiveManageShift === 'ALL' ? 'Todos os Turnos' : effectiveManageShift);
+
+    const shiftOptions = [
+      { value: 'ALL', label: 'Todos os Turnos' },
+      { value: 'Turno A', label: 'Turno A' },
+      { value: 'Turno B', label: 'Turno B' },
+      { value: 'Turno C', label: 'Turno C (23:15–09:00)' }
+    ];
+
+    const shiftSelectOptionsHtml = shiftOptions.map((opt) => {
+      const hiddenAttr = (lock.isLocked && lock.lockedTurn && opt.value !== lock.lockedTurn) ? 'hidden disabled' : '';
+      const selectedAttr = effectiveManageShift === opt.value ? 'selected' : '';
+      return `<option value="${esc(opt.value)}" ${selectedAttr} ${hiddenAttr}>${esc(opt.label)}</option>`;
+    }).join('');
+
     const alertBannerHtml = criticalFrotas.length ? `
       <article class="card" style="border:2px solid #EF4444;background:rgba(220,38,38,.14);">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
@@ -1545,7 +1627,7 @@ const Frota = (() => {
             <div style="font-size:.84rem;margin-top:6px;display:grid;gap:4px;">
               ${criticalFrotas.map((r) => `
                 <div>
-                  • <strong>${esc(r.frotaObj.frota)}</strong> (${esc(r.frotaObj.motorista_atual || 'Motorista')}):
+- <strong>${esc(r.frotaObj.frota)}</strong> (${esc(r.frotaObj.motorista_atual || 'Motorista')}):
                   <strong>${r.cycle.totalMin} min</strong> (Saída ${r.cycle.transitoMin}m + Desc. ${r.cycle.descargaMin}m + Ret. ${r.cycle.retornoMin}m) — Maior retenção: <strong>${esc(r.cycle.bottleneckStage)}</strong>.
                 </div>
               `).join('')}
@@ -1601,7 +1683,7 @@ const Frota = (() => {
       <article class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">🚛 Controle de Frotas & Radar de Gargalos</h2>
+            <h2 class="card-title">🚛 Controle de Frotas & Radar de Gargalos · ${esc(shiftScopeLabel)}</h2>
             <p class="card-sub">Monitoramento mobile da soma: <strong>1. Saída + 2. Descarga + 3. Retorno</strong> (Limite: ${CYCLE_SLA_LIMIT_MIN}m).</p>
           </div>
           <button type="button" id="btnToggleFrotaSound" class="button ${state.soundEnabled ? 'button-cyan' : 'button-ghost'}" style="font-size:.78rem;">
@@ -1614,12 +1696,9 @@ const Frota = (() => {
             <input type="date" id="frotaManageDate" value="${esc(state.manageDate)}">
           </label>
           <label class="field">
-            <span>Turno</span>
-            <select id="frotaManageShift">
-              <option value="ALL" ${state.manageShift === 'ALL' ? 'selected' : ''}>Todos os Turnos</option>
-              <option value="Turno A" ${state.manageShift === 'Turno A' ? 'selected' : ''}>Turno A</option>
-              <option value="Turno B" ${state.manageShift === 'Turno B' ? 'selected' : ''}>Turno B</option>
-              <option value="Turno C" ${state.manageShift === 'Turno C' ? 'selected' : ''}>Turno C (23:15–09:00)</option>
+            <span>Turno${lock.isLocked ? ' (Travado)' : ''}</span>
+            <select id="frotaManageShift" ${lock.isLocked ? 'disabled' : ''}>
+              ${shiftSelectOptionsHtml}
             </select>
           </label>
           <label class="field">
@@ -1803,7 +1882,7 @@ const Frota = (() => {
                     </button>` : '')}
                 </div>
               </div>`;
-          }).join('') : '<div class="empty-state">Nenhuma frota cadastrada em Cadastros.</div>'}
+          }).join('') : '<div class="empty-state">Nenhuma frota cadastrada para este turno em Cadastros.</div>'}
         </div>
       </article>
 
@@ -1901,11 +1980,20 @@ const Frota = (() => {
   }
 
   function bindManagementEvents(metaLabelTurn) {
+    const lock = getLockedShiftInfo();
+    const targetShift = (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : metaLabelTurn;
+
     document.getElementById('frotaManageDate')?.addEventListener('change', (e) => {
       state.manageDate = e.target.value;
       render();
     });
     document.getElementById('frotaManageShift')?.addEventListener('change', (e) => {
+      if (lock.isLocked && lock.lockedTurn) {
+        state.manageShift = lock.lockedTurn;
+        e.target.value = lock.lockedTurn;
+        render();
+        return;
+      }
       state.manageShift = e.target.value;
       state.manageDate = operationalDateStr(state.manageShift);
       render();
@@ -1914,7 +2002,7 @@ const Frota = (() => {
       const val = Number(document.getElementById('frotaMetaInput')?.value) || 6;
       runAction({
         action: 'salvar_config_frota',
-        turno: metaLabelTurn,
+        turno: targetShift,
         meta_viagens_turno: val
       });
     });
@@ -1965,8 +2053,11 @@ const Frota = (() => {
     document.getElementById('btnCopyDelayCharge')?.addEventListener('click', () => {
       const t = state.delayModalTarget;
       if (!t) return;
+      const shiftDisplay = (lock.isLocked && lock.lockedTurn)
+        ? lock.lockedTurn
+        : (state.manageShift === 'ALL' ? 'Geral' : state.manageShift);
       const msg = [
-        `⚠️ *COBRANÇA DE CICLO · FROTA ${t.frota}*`,
+        `⚠️ *COBRANÇA DE CICLO · FROTA ${t.frota}* (${shiftDisplay})`,
         `👷 Motorista: *${t.motorista}*`,
         `⏱️ Tempo acumulado: *${t.totalMin} min* (Limite: ${CYCLE_SLA_LIMIT_MIN} min)`,
         `📊 Etapas: Saída ${t.transitoMin}m | Espera/Descarga ${t.descargaMin}m | Retorno ${t.retornoMin}m`,
@@ -2010,7 +2101,7 @@ const Frota = (() => {
           frota,
           local_atual: 'Tenda 10',
           motorista: state.session?.Nome || 'GESTAO',
-          turno: state.session?.Turno || 'Turno B'
+          turno: (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : (state.session?.Turno || 'Turno B')
         });
       });
     });
@@ -2024,6 +2115,7 @@ const Frota = (() => {
           frota,
           local_atual: local,
           ponto_referencia: `Liberada pela gestão (${state.session?.Nome || 'Liderança'})`,
+          turno: (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : (state.session?.Turno || 'Turno B'),
           forcar_gestao: true
         });
       });
@@ -2032,8 +2124,10 @@ const Frota = (() => {
 
   function render() {
     startTicker();
-    const s = state.session;
+    const s = normalizeSessionTurn(state.session);
     if (!s) return;
+    state.session = s;
+
     const isDriver = String(s.Perfil || '').toUpperCase() === 'MOTORISTA';
     if (isDriver) {
       const driverHost = document.getElementById('motoristaView');
@@ -2045,8 +2139,12 @@ const Frota = (() => {
   }
 
   function updateFromSnapshot(snapshot = {}) {
-    state.session = DB.getSession();
+    state.session = normalizeSessionTurn(DB.getSession());
     if (!state.session) return;
+    const lock = getLockedShiftInfo(state.session);
+    if (lock.isLocked && lock.lockedTurn) {
+      state.manageShift = lock.lockedTurn;
+    }
     if (Array.isArray(snapshot.Cadastro_Recursos_Turno)) state.resources = snapshot.Cadastro_Recursos_Turno;
     if (Array.isArray(snapshot.Frotas_Patio)) state.frotasPatio = snapshot.Frotas_Patio;
     if (Array.isArray(snapshot.Ciclos_Viagens)) state.ciclosViagens = snapshot.Ciclos_Viagens;
@@ -2055,7 +2153,11 @@ const Frota = (() => {
   }
 
   function init(session, snapshot = {}) {
-    state.session = session || DB.getSession();
+    state.session = normalizeSessionTurn(session || DB.getSession());
+    const lock = getLockedShiftInfo(state.session);
+    if (lock.isLocked && lock.lockedTurn) {
+      state.manageShift = lock.lockedTurn;
+    }
     state.resources = snapshot.Cadastro_Recursos_Turno || DB.getCachedResources();
     state.frotasPatio = snapshot.Frotas_Patio || DB.getCachedFrotasPatio();
     state.ciclosViagens = snapshot.Ciclos_Viagens || DB.getCachedCiclosViagens();

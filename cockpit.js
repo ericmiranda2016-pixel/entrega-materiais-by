@@ -1,6 +1,8 @@
 const Cockpit = (() => {
   'use strict';
 
+  const SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
+
   const DEFAULT_MODELS = {
     EQE: { total: 233, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 38 }, { name: 'Caixarias', meta: 135 }] },
     HA2: { total: 240, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 60 }, { name: 'Escapamentos', meta: 120 }] },
@@ -85,6 +87,49 @@ const Cockpit = (() => {
     if (!s || /^todos/i.test(s) || /^geral$/i.test(s)) return 'ALL';
     const m = s.match(/([ABC])$/i);
     return m ? `Turno ${m[1].toUpperCase()}` : s;
+  }
+
+  function getLockedShiftInfo() {
+    const dbSession = (typeof DB !== 'undefined' && typeof DB.getSession === 'function') ? DB.getSession() : null;
+    const rawProfile = String(latestContext.profile || dbSession?.Perfil || '').trim().toUpperCase();
+    const isLocked = Boolean(latestContext.lockShiftFilter) || SINGLE_SHIFT_PROFILES.includes(rawProfile);
+    const rawTurn = latestContext.linkedShift || dbSession?.Turno_Vinculado || latestContext.shift || dbSession?.Turno || '';
+    const normalizedTurn = normTurn(rawTurn);
+    return {
+      isLocked,
+      profile: rawProfile,
+      lockedTurn: (isLocked && normalizedTurn !== 'ALL') ? normalizedTurn : ''
+    };
+  }
+
+  function syncShiftFilterUi() {
+    const shiftSelect = el('cockpitShiftFilter');
+    if (!shiftSelect) return;
+    const { isLocked, lockedTurn } = getLockedShiftInfo();
+
+    if (isLocked && lockedTurn) {
+      let hasMatchingOpt = false;
+      [...shiftSelect.options].forEach((opt) => {
+        const match = normTurn(opt.value) === lockedTurn;
+        opt.hidden = !match;
+        opt.disabled = !match;
+        if (match) hasMatchingOpt = true;
+      });
+      if (!hasMatchingOpt) {
+        const opt = new Option(lockedTurn, lockedTurn, true, true);
+        shiftSelect.add(opt);
+      }
+      shiftSelect.value = lockedTurn;
+      shiftSelect.disabled = true;
+      shiftSelect.title = `Acesso restrito ao turno vinculado (${lockedTurn})`;
+    } else {
+      [...shiftSelect.options].forEach((opt) => {
+        opt.hidden = false;
+        opt.disabled = false;
+      });
+      shiftSelect.disabled = false;
+      shiftSelect.title = '';
+    }
   }
 
   function normModel(model) {
@@ -366,6 +411,7 @@ const Cockpit = (() => {
 
   function bindEvents() {
     ensureImageControls();
+    syncShiftFilterUi();
     if (eventsBound) return;
     eventsBound = true;
 
@@ -378,7 +424,10 @@ const Cockpit = (() => {
       dateInput.addEventListener('change', () => render());
     }
     if (shiftSelect) {
-      shiftSelect.addEventListener('change', () => render());
+      shiftSelect.addEventListener('change', () => {
+        syncShiftFilterUi();
+        render();
+      });
     }
     if (copyBtn) {
       copyBtn.addEventListener('click', copyBilingualReport);
@@ -415,9 +464,14 @@ const Cockpit = (() => {
   function getFilters() {
     const dateInput = el('cockpitDateFilter');
     const shiftSelect = el('cockpitShiftFilter');
+    const { isLocked, lockedTurn } = getLockedShiftInfo();
+    const targetShift = (isLocked && lockedTurn)
+      ? lockedTurn
+      : (shiftSelect ? normTurn(shiftSelect.value) : 'ALL');
+
     return {
       targetDate: (dateInput && dateInput.value) ? dateInput.value : todayStr(),
-      targetShift: shiftSelect ? normTurn(shiftSelect.value) : 'ALL'
+      targetShift
     };
   }
 
@@ -434,9 +488,14 @@ const Cockpit = (() => {
 
   function buildLotStats(catalog) {
     const { targetDate, targetShift } = getFilters();
+    const { isLocked, lockedTurn } = getLockedShiftInfo();
     const progressList = Array.isArray(latestContext.progressLots) ? latestContext.progressLots : [];
     const activeLots = Array.isArray(latestContext.activeLots) ? latestContext.activeLots : [];
-    const validRecords = latestRecords.filter((r) => String(r.Status || '').toUpperCase() !== 'ESTORNADO');
+    const validRecords = latestRecords.filter((r) => {
+      if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return false;
+      if (targetShift !== 'ALL' && normTurn(r.Turno) !== targetShift) return false;
+      return true;
+    });
 
     const movedOnTargetDate = new Set(
       validRecords
@@ -449,14 +508,16 @@ const Cockpit = (() => {
     const ensureLot = (name, model, shift = '') => {
       const mKey = normModel(model);
       const lName = String(name || '').trim();
+      const sNorm = normTurn(shift);
       if (!lName || !mKey) return null;
+      if (targetShift !== 'ALL' && sNorm !== 'ALL' && sNorm !== targetShift) return null;
       const key = `${mKey}|${lName.toLocaleLowerCase('pt-BR')}`;
       if (!map.has(key)) {
         const def = catalog[mKey] || { total: 0, components: [] };
         map.set(key, {
           name: lName,
           model: mKey,
-          shift: normTurn(shift) === 'ALL' ? '' : normTurn(shift),
+          shift: sNorm === 'ALL' ? '' : sNorm,
           totalMeta: def.total,
           items: def.components.map((c) => ({ name: c.name, meta: c.meta, sent: 0, received: 0, stock: 0 }))
         });
@@ -502,7 +563,16 @@ const Cockpit = (() => {
     });
 
     return [...map.values()].filter((lot) => {
-      if (targetShift !== 'ALL' && lot.shift && lot.shift !== targetShift) return false;
+      if (targetShift !== 'ALL') {
+        if (lot.shift && lot.shift !== targetShift) return false;
+        if (isLocked && lockedTurn && !lot.shift) {
+          const key = `${lot.model}|${lot.name.toLocaleLowerCase('pt-BR')}`;
+          const hasShiftActivity = validRecords.some(
+            (r) => `${normModel(r.Modelo_Base)}|${String(r.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}` === key
+          );
+          if (!hasShiftActivity) return false;
+        }
+      }
       const sent = lot.items.reduce((s, c) => s + c.sent, 0);
       const received = lot.items.reduce((s, c) => s + c.received, 0);
       const meta = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
@@ -602,7 +672,13 @@ const Cockpit = (() => {
     });
 
     const avulsoPool = getStockSaldos()
-      .filter((s) => String(s.Nome_Lote || '').toUpperCase() === 'AVULSO' && Number(s.Entrado_Total) > 0)
+      .filter((s) => {
+        if (String(s.Nome_Lote || '').toUpperCase() !== 'AVULSO' || Number(s.Entrado_Total) <= 0) return false;
+        if (targetShift !== 'ALL' && s.Turno_Vinculado && normTurn(s.Turno_Vinculado) !== 'ALL') {
+          return normTurn(s.Turno_Vinculado) === targetShift;
+        }
+        return true;
+      })
       .map((s) => ({
         model: normModel(s.Modelo_Base),
         component: String(s.Componente || '').trim(),
@@ -1705,6 +1781,7 @@ const Cockpit = (() => {
   }
 
   function generateReportImage(mode = 'general', theme = 'dark', download = false, preferShare = true) {
+    syncShiftFilterUi();
     const normalizedMode = mode === 'recebimento' ? 'recebimento' : (mode === 'pending' ? 'pending' : 'general');
     const normalizedTheme = theme === 'white' ? 'white' : 'dark';
 
@@ -1761,9 +1838,12 @@ const Cockpit = (() => {
     const metaEl = el('cockpitHeaderMeta');
     if (!metaEl) return;
     const { targetDate, targetShift } = getFilters();
+    const { isLocked, lockedTurn } = getLockedShiftInfo();
     const coord = latestContext.coordinator || 'Anderson Andrade';
     const lead = latestContext.leadership || 'Daniela Menezes';
-    const turnText = targetShift === 'ALL' ? 'Todos os Turnos' : targetShift;
+    const turnText = (isLocked && lockedTurn)
+      ? `${lockedTurn} (Turno Vinculado)`
+      : (targetShift === 'ALL' ? 'Todos os Turnos' : targetShift);
     metaEl.textContent = `Data: ${formatBrDate(targetDate)} · ${turnText} · Coordenador: ${coord} · Liderança: ${lead} · ${lots.length} lote(s) · ${dayRecords.length} lançamento(s)`;
   }
 
@@ -1984,6 +2064,7 @@ const Cockpit = (() => {
 
   function render() {
     bindEvents();
+    syncShiftFilterUi();
     const dateInput = el('cockpitDateFilter');
     if (dateInput && !dateInput.value) dateInput.value = todayStr();
 
@@ -2008,6 +2089,7 @@ const Cockpit = (() => {
   function update(records = [], context = {}) {
     latestRecords = Array.isArray(records) ? records : [];
     latestContext = context || {};
+    syncShiftFilterUi();
     render();
   }
 

@@ -1,6 +1,9 @@
 window.Estoque = (() => {
   'use strict';
 
+  const SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
+  const HANDOVER_STORAGE_KEY = 'byd_estoque_handover_v1';
+
   const state = {
     session: null,
     snapshot: null,
@@ -11,7 +14,9 @@ window.Estoque = (() => {
     quantity: 0,
     origin: '',
     submitting: false,
-    allocatingItem: null
+    allocatingItem: null,
+    showHandoverModal: false,
+    handoverNote: ''
   };
 
   function esc(value) {
@@ -27,9 +32,31 @@ window.Estoque = (() => {
     return String(n).padStart(2, '0');
   }
 
-  function operationalDateStr(date = new Date()) {
+  function normTurn(value) {
+    const s = String(value || '').trim();
+    if (!s || /^todos/i.test(s) || /^geral$/i.test(s)) return 'ALL';
+    const m = s.match(/([ABC])$/i);
+    return m ? `Turno ${m[1].toUpperCase()}` : s;
+  }
+
+  function getLockedShiftInfo(session = state.session) {
+    const s = session || (typeof DB !== 'undefined' && typeof DB.getSession === 'function' ? DB.getSession() : null);
+    const rawProfile = String(s?.Perfil || '').trim().toUpperCase();
+    const isLocked = SINGLE_SHIFT_PROFILES.includes(rawProfile);
+    const rawTurn = s?.Turno_Vinculado || s?.Turno || '';
+    const normalizedTurn = normTurn(rawTurn);
+    return {
+      isLocked,
+      profile: rawProfile,
+      lockedTurn: (isLocked && normalizedTurn !== 'ALL') ? normalizedTurn : ''
+    };
+  }
+
+  function operationalDateStr(shiftValue = '', date = new Date()) {
     const d = new Date(date.getTime());
-    if (d.getHours() < 9) {
+    const shift = normTurn(shiftValue || getActiveShift());
+    const mins = d.getHours() * 60 + d.getMinutes();
+    if ((shift === 'Turno C' && mins < 9 * 60) || (!shift && d.getHours() < 9)) {
       d.setDate(d.getDate() - 1);
     }
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -45,18 +72,84 @@ window.Estoque = (() => {
     toast._timer = setTimeout(() => toast.classList.remove('visible'), 3600);
   }
 
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+    }
+    fallbackCopy(text);
+    return Promise.resolve();
+  }
+
+  function fallbackCopy(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    ta.remove();
+  }
+
+  function readLocalHandover() {
+    try {
+      const raw = localStorage.getItem(HANDOVER_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveLocalHandover(data) {
+    try {
+      localStorage.setItem(HANDOVER_STORAGE_KEY, JSON.stringify(data));
+    } catch (_) {}
+  }
+
+  function returnToInitialScreen(message = 'Passagem de turno do estoque concluída! Informe o PIN para iniciar.') {
+    state.session = null;
+    state.showHandoverModal = false;
+    state.handoverNote = '';
+    state.quantity = 0;
+    state.origin = '';
+
+    if (typeof window.AppLogout === 'function') {
+      window.AppLogout(message);
+      return;
+    }
+
+    if (window.DB && typeof DB.stopRealtime === 'function') DB.stopRealtime();
+    if (window.DB && typeof DB.clearSession === 'function') DB.clearSession();
+
+    const appShell = document.getElementById('appShell');
+    const loginView = document.getElementById('loginView');
+    const loginPin = document.getElementById('loginPin');
+    const loginFeedback = document.getElementById('loginFeedback');
+
+    if (appShell) appShell.hidden = true;
+    if (loginView) loginView.hidden = false;
+    if (loginPin) {
+      loginPin.value = '';
+      setTimeout(() => loginPin.focus(), 0);
+    }
+    if (loginFeedback) loginFeedback.textContent = message;
+  }
+
   function getActiveShift() {
+    const lock = getLockedShiftInfo();
+    if (lock.isLocked && lock.lockedTurn) {
+      return lock.lockedTurn;
+    }
     if (!state.session) return 'Turno B';
     const sel = document.getElementById('generalShiftSelect');
-    if (state.session.Perfil === 'ADMIN_GERAL' && sel && sel.value && sel.value !== 'Geral') {
-      return sel.value;
+    if (String(state.session.Perfil || '').toUpperCase() === 'ADMIN_GERAL' && sel && sel.value && sel.value !== 'Geral') {
+      return normTurn(sel.value) === 'ALL' ? 'Turno B' : normTurn(sel.value);
     }
-    if (state.session.Turno && state.session.Turno !== 'Geral' && state.session.Turno !== 'TODOS') {
-      return state.session.Turno;
-    }
-    return state.session.Turno_Vinculado && state.session.Turno_Vinculado !== 'TODOS'
-      ? state.session.Turno_Vinculado
-      : 'Turno B';
+    const fromSessionTurn = normTurn(state.session.Turno);
+    if (fromSessionTurn !== 'ALL') return fromSessionTurn;
+    const fromLinkedTurn = normTurn(state.session.Turno_Vinculado);
+    return fromLinkedTurn !== 'ALL' ? fromLinkedTurn : 'Turno B';
   }
 
   function getModels() {
@@ -171,10 +264,10 @@ window.Estoque = (() => {
     });
 
     if (totalMeta <= 0) return false;
-    // Só sai da lista quando toda a meta já saiu ao piso E toda a entrada foi registrada (sem furo negativo)
     return totalEnviado >= totalMeta && totalEntrado >= totalMeta && !hasNegativeStock;
   }
 
+  // Lotes ativos dos 3 turnos para continuidade operacional entre Turno A, Turno B e Turno C
   function getActiveLots() {
     const all = Array.isArray(state.snapshot?.Cadastro_Lista_Lotes) ? state.snapshot.Cadastro_Lista_Lotes : [];
     return all.filter(
@@ -252,14 +345,49 @@ window.Estoque = (() => {
     );
   }
 
+  function detectLastTurnForLot(lot) {
+    const m = String(lot.Modelo_Base || '').trim().toUpperCase();
+    const l = String(lot.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR');
+
+    const lastFloorRec = getRecords()
+      .filter(
+        (r) =>
+          String(r.Status || '').toUpperCase() !== 'ESTORNADO' &&
+          String(r.Modelo_Base || '').trim().toUpperCase() === m &&
+          String(r.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === l
+      )
+      .sort((a, b) => String(b.DataHora || '').localeCompare(String(a.DataHora || '')))[0];
+
+    const lastStockRec = getEntradas()
+      .filter(
+        (e) =>
+          String(e.Status || '').toUpperCase() !== 'ESTORNADO' &&
+          String(e.Modelo_Base || '').trim().toUpperCase() === m &&
+          String(e.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === l
+      )
+      .sort((a, b) => String(b.DataHora || '').localeCompare(String(a.DataHora || '')))[0];
+
+    const floorTime = lastFloorRec ? String(lastFloorRec.DataHora || '') : '';
+    const stockTime = lastStockRec ? String(lastStockRec.DataHora || '') : '';
+
+    if (floorTime && floorTime >= stockTime && lastFloorRec?.Turno) return normTurn(lastFloorRec.Turno);
+    if (stockTime && lastStockRec?.Turno) return normTurn(lastStockRec.Turno);
+    const cadTurn = normTurn(lot.Turno_Vinculado);
+    return cadTurn !== 'ALL' ? cadTurn : 'Turno Anterior';
+  }
+
+  // Passagem de Turno entre os 3 turnos (Turno A, Turno B, Turno C):
+  // Exibe TODOS os lotes em aberto com saldo pendente para o piso (saldoConcluir > 0),
+  // inclusive lotes recém-cadastrados (0 entradas / 0 saídas).
+  // Se o saldo do piso foi zerado (saldoConcluir === 0), o lote não aparece para o turno seguinte.
   function getHandoverSummary() {
+    const currentShift = getActiveShift();
     const controls = Array.isArray(state.snapshot?.Controle_Turnos) ? state.snapshot.Controle_Turnos : [];
     const closedTurns = controls.filter((c) => String(c.Status || '').toUpperCase() === 'ENCERRADO');
-    if (!closedTurns.length) return [];
-
     const latestClosed = closedTurns
       .slice()
-      .sort((a, b) => String(b.Atualizado_Em || '').localeCompare(String(a.Atualizado_Em || '')))[0];
+      .sort((a, b) => String(b.Atualizado_Em || b.DataHora || '').localeCompare(String(a.Atualizado_Em || a.DataHora || '')))[0] || null;
+    const localHandover = readLocalHandover();
 
     const lots = getActiveLots();
     const models = getModels();
@@ -283,35 +411,104 @@ window.Estoque = (() => {
         faltaReceber += m.faltaReceber;
       });
 
-      if (enviado > 0 && saldoConcluir > 0) {
-        let veredito = 'AINDA RECEBE';
-        let badgeClass = 'status-tag';
-        if (emEstoque < 0) {
-          veredito = 'DIVERGÊNCIA ENTRADA';
-          badgeClass = 'status-tag void';
-        } else if (faltaReceber === 0 && emEstoque >= saldoConcluir) {
-          veredito = 'SÓ FALTA SAIR';
-          badgeClass = 'status-tag ok';
-        } else if (faltaReceber === 0 && emEstoque < saldoConcluir) {
-          veredito = 'VAI FALTAR';
-          badgeClass = 'status-tag void';
-        }
-        items.push({
-          turnoOrigem: latestClosed.Turno,
-          lote: lot.Nome_Lote,
-          modelo: lot.Modelo_Base,
-          entrado,
-          enviado,
-          emEstoque,
-          saldoConcluir,
-          faltaReceber,
-          veredito,
-          badgeClass
-        });
+      // Se o turno zerou o saldo do piso, nada fica pendente para o próximo turno
+      if (saldoConcluir <= 0) return;
+
+      const lotTurn = detectLastTurnForLot(lot);
+      const turnoOrigem = lotTurn !== 'ALL'
+        ? lotTurn
+        : (localHandover?.turno || latestClosed?.Turno || 'Turno Anterior');
+
+      let veredito = 'AINDA RECEBE';
+      let badgeClass = 'status-tag';
+      if (emEstoque < 0) {
+        veredito = 'DIVERGÊNCIA ENTRADA';
+        badgeClass = 'status-tag void';
+      } else if (entrado === 0 && enviado === 0) {
+        veredito = 'AGUARDANDO INÍCIO';
+        badgeClass = 'status-tag';
+      } else if (faltaReceber === 0 && emEstoque >= saldoConcluir) {
+        veredito = 'SÓ FALTA SAIR';
+        badgeClass = 'status-tag ok';
+      } else if (faltaReceber === 0 && emEstoque < saldoConcluir) {
+        veredito = 'VAI FALTAR';
+        badgeClass = 'status-tag void';
       }
+
+      items.push({
+        turnoOrigem,
+        turnoDestino: currentShift,
+        responsavelOrigem: localHandover?.responsavel || latestClosed?.Operador || latestClosed?.Estoquista || '',
+        observacaoOrigem: localHandover?.observacao || latestClosed?.Observacao || '',
+        lote: lot.Nome_Lote,
+        modelo: lot.Modelo_Base,
+        entrado,
+        enviado,
+        emEstoque,
+        saldoConcluir,
+        faltaReceber,
+        veredito,
+        badgeClass
+      });
     });
 
     return items;
+  }
+
+  function buildShiftHandoverReportText() {
+    const currentShift = getActiveShift();
+    const todayStr = operationalDateStr(currentShift);
+    const handoverLots = getHandoverSummary();
+    const divergences = getDivergences();
+    const avulsoPool = getAvulsoPool();
+    const todayEntries = getEntradas().filter(
+      (e) =>
+        e.Data_Ref === todayStr &&
+        String(e.Status || '').toUpperCase() === 'ATIVO' &&
+        normTurn(e.Turno) === currentShift
+    );
+    const totalReceivedShift = todayEntries.reduce((sum, e) => sum + (Number(e.Qtd_Recebida) || 0), 0);
+
+    const lotLines = handoverLots.map(
+      (h) =>
+        `• ${h.lote} (${h.modelo} · ${h.turnoOrigem}): Estoque ${h.emEstoque} | Falta sair piso: ${h.saldoConcluir} | Falta receber: ${h.faltaReceber} [${h.veredito}]`
+    );
+
+    const lines = [
+      `🔄 PASSAGEM DE TURNO — ESTOQUE (${currentShift})`,
+      `📅 Data Operacional: ${todayStr} | 👷 Responsável: ${state.session?.Nome || 'Estoquista'}`,
+      `📥 Entradas no ${currentShift}: ${totalReceivedShift} paletes (${todayEntries.length} lançamentos)`,
+      '',
+      ...(lotLines.length
+        ? ['📋 Lotes com saldo pendente para o próximo turno:', ...lotLines]
+        : ['✅ Saldo do piso zerado em todos os lotes — nada pendente para o próximo turno.']),
+      ...(divergences.length ? ['', `🚨 Divergências (saída > entrada): ${divergences.length} item(ns)`] : []),
+      ...(avulsoPool.length ? ['', `📦 Pool Avulso pendente de alocação: ${avulsoPool.reduce((s, a) => s + (Number(a.Entrado_Total) || 0), 0)} paletes`] : []),
+      ...(state.handoverNote.trim() ? ['', `📝 Observação: ${state.handoverNote.trim()}`] : [])
+    ];
+
+    return lines.join('\n');
+  }
+
+  function handleConfirmShiftHandover() {
+    if (state.submitting) return;
+    const currentShift = getActiveShift();
+    const todayStr = operationalDateStr(currentShift);
+    const now = new Date();
+    const note = state.handoverNote.trim();
+
+    saveLocalHandover({
+      turno: currentShift,
+      data_ref: todayStr,
+      data_hora: now.toISOString(),
+      responsavel: state.session?.Nome || '',
+      matricula: state.session?.Matricula || '',
+      observacao: note
+    });
+
+    const msg = `🔄 Passagem de turno do estoque (${currentShift}) concluída! Informe o PIN para o próximo turno.`;
+    notify(msg);
+    returnToInitialScreen(msg);
   }
 
   async function refreshFromBackend() {
@@ -352,7 +549,7 @@ window.Estoque = (() => {
       action: 'registrar_entrada',
       ID_Entrada: `EN-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
       DataHora: now.toISOString(),
-      Data_Ref: operationalDateStr(now),
+      Data_Ref: operationalDateStr(turno, now),
       Hora_Ref: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
       Estoquista: state.session?.Nome || '',
       Matricula_Estoquista: state.session?.Matricula || '',
@@ -459,6 +656,7 @@ window.Estoque = (() => {
     try {
       const targetEntry = activeAvulsoEntries[0];
       const now = new Date();
+      const turno = getActiveShift();
 
       await DB.sendOrQueue({
         action: 'estornar_entrada',
@@ -470,11 +668,11 @@ window.Estoque = (() => {
         action: 'registrar_entrada',
         ID_Entrada: `EN-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
         DataHora: now.toISOString(),
-        Data_Ref: operationalDateStr(now),
+        Data_Ref: operationalDateStr(turno, now),
         Hora_Ref: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
         Estoquista: state.session?.Nome || '',
         Matricula_Estoquista: state.session?.Matricula || '',
-        Turno: getActiveShift(),
+        Turno: turno,
         Nome_Lote: targetLot.Nome_Lote,
         Modelo_Base: targetLot.Modelo_Base,
         Componente: avulsoItem.Componente,
@@ -488,11 +686,11 @@ window.Estoque = (() => {
           action: 'registrar_entrada',
           ID_Entrada: `EN-${Date.now() + 1}-${Math.floor(Math.random() * 900 + 100)}`,
           DataHora: now.toISOString(),
-          Data_Ref: operationalDateStr(now),
+          Data_Ref: operationalDateStr(turno, now),
           Hora_Ref: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
           Estoquista: state.session?.Nome || '',
           Matricula_Estoquista: state.session?.Matricula || '',
-          Turno: getActiveShift(),
+          Turno: turno,
           Nome_Lote: 'AVULSO',
           Modelo_Base: targetLot.Modelo_Base,
           Componente: avulsoItem.Componente,
@@ -564,9 +762,12 @@ window.Estoque = (() => {
     const divergences = getDivergences();
     const avulsoPool = getAvulsoPool();
     const handoverLots = getHandoverSummary();
-    const todayStr = operationalDateStr();
     const currentShift = getActiveShift();
-    const todayEntries = getEntradas().filter((e) => e.Data_Ref === todayStr);
+    const lock = getLockedShiftInfo();
+    const todayStr = operationalDateStr(currentShift);
+    const todayEntries = getEntradas().filter(
+      (e) => e.Data_Ref === todayStr && normTurn(e.Turno) === currentShift
+    );
 
     let totalEmEstoquePatio = 0;
     let totalFaltaReceber = 0;
@@ -582,7 +783,6 @@ window.Estoque = (() => {
       });
     });
 
-    // Totais consolidados do lote selecionado para barra geral do lote
     const lotTotals = !isAvulso && compList.length
       ? compList.reduce((acc, c) => ({
           meta: acc.meta + c.meta,
@@ -593,6 +793,49 @@ window.Estoque = (() => {
       : null;
 
     container.innerHTML = `
+      <!-- BARRA DE TURNO & PASSAGEM DE TURNO -->
+      <article class="card" style="padding:12px 14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div style="min-width:0;">
+            <span class="meta-badge">🔒 ${esc(currentShift)}${lock.isLocked ? ' (Turno Vinculado)' : ''}</span>
+            <span class="muted-small" style="display:block; margin-top:4px;">Data Operacional: <strong>${esc(todayStr)}</strong></span>
+          </div>
+          <button type="button" id="estOpenHandoverBtn" class="button button-primary" style="min-height:40px; padding:8px 12px;">
+            🔄 Passar Turno
+          </button>
+        </div>
+
+        ${state.showHandoverModal ? `
+          <div style="margin-top:12px; padding:12px; border-radius:12px; border:1px solid var(--byd-cyan); background:rgba(56,189,248,0.08);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+              <strong style="font-size:0.95rem;">🔄 Passagem de Turno · ${esc(currentShift)} → Próximo Turno</strong>
+              <button type="button" id="estCloseHandoverBtn" class="button button-ghost" style="padding:4px 10px; min-height:32px;">Fechar</button>
+            </div>
+            <p class="muted-small" style="margin-bottom:8px;">
+              Todos os lotes com saldo pendente para o piso (inclusive recém-cadastrados) ficam visíveis para o próximo turno. Se o saldo do piso foi zerado, nada aparece para o turno seguinte.
+            </p>
+            <div style="display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-bottom:10px; font-size:0.82rem;">
+              <div style="padding:8px; border-radius:8px; background:var(--surface);">
+                Lotes p/ próximo turno: <strong>${handoverLots.length}</strong>
+              </div>
+              <div style="padding:8px; border-radius:8px; background:var(--surface);">
+                Saldo Físico Pátio: <strong>${totalEmEstoquePatio}</strong> paletes
+              </div>
+            </div>
+            <label style="display:block; margin-bottom:10px;">
+              <span class="field-label">Observação para o próximo turno (Opcional)</span>
+              <input id="estHandoverNoteInput" class="control" style="width:100%;" type="text" maxlength="160" placeholder="Ex.: Lotes novos abertos / Doca 02 aguardando descarga" value="${esc(state.handoverNote)}">
+            </label>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <button type="button" id="estCopyHandoverBtn" class="button button-cyan">📋 Copiar Resumo</button>
+              <button type="button" id="estConfirmHandoverBtn" class="button button-success" ${state.submitting ? 'disabled' : ''}>
+                ✅ Concluir & Sair
+              </button>
+            </div>
+          </div>
+        ` : ''}
+      </article>
+
       <!-- RESUMO RÁPIDO DO PÁTIO -->
       <div class="kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
         <div class="kpi-card" style="min-width:0;">
@@ -632,15 +875,20 @@ window.Estoque = (() => {
       ${handoverLots.length ? `
         <article class="card">
           <div class="card-header" style="flex-wrap:wrap; gap:8px;">
-            <h3 class="card-title">🔄 Passagem de Turno</h3>
-            <span class="meta-badge">${esc(handoverLots[0].turnoOrigem)}</span>
+            <h3 class="card-title">🔄 Passagem de Turno (3 Turnos · Saldo Pendente Piso)</h3>
+            <span class="meta-badge">${handoverLots.length} lote(s)</span>
           </div>
+          ${handoverLots[0].observacaoOrigem ? `
+            <p class="muted-small" style="margin-top:6px; color:var(--byd-cyan);">
+              📝 Obs. anterior${handoverLots[0].responsavelOrigem ? ` (${esc(handoverLots[0].responsavelOrigem)} · ${esc(handoverLots[0].turnoOrigem)})` : ''}: ${esc(handoverLots[0].observacaoOrigem)}
+            </p>
+          ` : ''}
           <div class="stack" style="margin-top: 10px;">
             ${handoverLots.map((h) => `
               <div class="trip-item" style="flex-wrap:wrap; gap:8px;">
                 <div style="flex:1; min-width:0;">
-                  <p class="trip-item-title">${esc(h.lote)} <small style="color:var(--muted)">(${esc(h.modelo)})</small></p>
-                  <p class="trip-item-meta">Estoque: <strong>${h.emEstoque}</strong> · Falta sair: <strong>${h.saldoConcluir}</strong> · Falta receber: <strong>${h.faltaReceber}</strong></p>
+                  <p class="trip-item-title">${esc(h.lote)} <small style="color:var(--muted)">(${esc(h.modelo)} · ${esc(h.turnoOrigem)})</small></p>
+                  <p class="trip-item-meta">Estoque: <strong>${h.emEstoque}</strong> · Falta sair piso: <strong>${h.saldoConcluir}</strong> · Falta receber: <strong>${h.faltaReceber}</strong></p>
                 </div>
                 <span class="${h.badgeClass}">${esc(h.veredito)}</span>
               </div>
@@ -806,10 +1054,33 @@ window.Estoque = (() => {
                 ` : ''}
               </div>
             `;
-          }).join('') : '<div class="empty-state">Nenhuma entrada de estoque registrada hoje.</div>'}
+          }).join('') : `<div class="empty-state">Nenhuma entrada de estoque registrada hoje para ${esc(currentShift)}.</div>`}
         </div>
       </article>
     `;
+
+    // Bind de eventos da Passagem de Turno
+    document.getElementById('estOpenHandoverBtn')?.addEventListener('click', () => {
+      state.showHandoverModal = !state.showHandoverModal;
+      render();
+    });
+
+    document.getElementById('estCloseHandoverBtn')?.addEventListener('click', () => {
+      state.showHandoverModal = false;
+      render();
+    });
+
+    document.getElementById('estHandoverNoteInput')?.addEventListener('input', (e) => {
+      state.handoverNote = e.target.value;
+    });
+
+    document.getElementById('estCopyHandoverBtn')?.addEventListener('click', () => {
+      copyText(buildShiftHandoverReportText()).then(() => {
+        notify('📋 Resumo de passagem de turno copiado!');
+      });
+    });
+
+    document.getElementById('estConfirmHandoverBtn')?.addEventListener('click', handleConfirmShiftHandover);
 
     // Bind de eventos locais
     container.querySelectorAll('[data-est-mode]').forEach((btn) => {

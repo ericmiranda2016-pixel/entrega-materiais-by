@@ -16,6 +16,8 @@
     Geral: { coordinator: 'Anderson Andrade', leadership: 'Daniela Menezes' }
   };
 
+  const SINGLE_SHIFT_PROFILES = ['OPERADOR', 'ESTOQUISTA', 'MOTORISTA', 'SUPORTE_TURNO', 'LIDER_TURNO'];
+
   const LOTS_KEY = 'byd_active_lots_v1';
   const LOCAL_LOTS_KEY = 'byd_lotes';
   const UI_CONFIG_KEY = 'byd_ui_governance_v1';
@@ -173,6 +175,10 @@
     return profile() === 'SUPORTE_TURNO';
   }
 
+  function isSingleShiftProfile() {
+    return SINGLE_SHIFT_PROFILES.includes(profile());
+  }
+
   function canManageShiftLock() {
     return isGeneralAdmin() || isLeader() || isSupport();
   }
@@ -193,18 +199,31 @@
     return session ? session.Nome || (session.user && session.user.Nome) || '' : '';
   }
 
+  function linkedShift() {
+    const raw = session && session.Turno_Vinculado
+      ? session.Turno_Vinculado
+      : (session && session.Turno ? session.Turno : 'Turno B');
+    if (String(raw).toUpperCase() === 'TODOS') return 'Geral';
+    return /^Turno\s+/i.test(raw) || raw === 'Geral' ? raw : `Turno ${raw}`;
+  }
+
   function currentShift() {
+    if (isSingleShiftProfile()) {
+      return linkedShift();
+    }
     const shift = session && session.Turno ? session.Turno : 'Turno A';
     if (String(shift).toUpperCase() === 'TODOS') return 'Geral';
     return /^Turno\s+/i.test(shift) || shift === 'Geral' ? shift : `Turno ${shift}`;
   }
 
-  function linkedShift() {
-    return session && session.Turno_Vinculado ? session.Turno_Vinculado : currentShift();
-  }
-
   function turnKey(value) {
     return String(value || '').replace(/^Turno\s+/i, '').trim().toUpperCase();
+  }
+
+  function scopedRecordsForShift() {
+    if (!isSingleShiftProfile()) return records;
+    const myTurn = turnKey(linkedShift());
+    return records.filter((r) => turnKey(r.Turno) === myTurn);
   }
 
   function getShiftControl(shift = currentShift()) {
@@ -521,6 +540,9 @@
     loginError('Validando acesso no banco...');
     try {
       const authenticated = await DB.authenticate({ Matricula: matricula, PIN: pin, Turno: turno });
+      if (SINGLE_SHIFT_PROFILES.includes(String(authenticated.Perfil || '').toUpperCase())) {
+        authenticated.Turno = authenticated.Turno_Vinculado;
+      }
       if (authenticated.expiresIn) authenticated.expiresAt = Date.now() + authenticated.expiresIn * 1000;
       session = DB.setSession(authenticated);
       SESSAO = session;
@@ -559,7 +581,11 @@
       lotProgress = cachedProgress.length ? cachedProgress : deriveLocalProgress();
       if (canOpenAdminViews()) adminUsers = offlineUsers();
     }
-    session = DB.getSession() || session;
+    const storedSession = DB.getSession() || session;
+    if (storedSession && SINGLE_SHIFT_PROFILES.includes(String(storedSession.Perfil || '').toUpperCase())) {
+      storedSession.Turno = storedSession.Turno_Vinculado;
+    }
+    session = storedSession;
     SESSAO = session;
     loadGovernanceConfig();
     if (isDriver()) {
@@ -687,7 +713,11 @@
   function applySnapshot(snapshot) {
     if (!snapshot) return;
     latestSnapshot = snapshot;
-    session = DB.getSession() || session;
+    const storedSession = DB.getSession() || session;
+    if (storedSession && SINGLE_SHIFT_PROFILES.includes(String(storedSession.Perfil || '').toUpperCase())) {
+      storedSession.Turno = storedSession.Turno_Vinculado;
+    }
+    session = storedSession;
     SESSAO = session;
     if (Array.isArray(snapshot.TB_Apontamentos)) records = snapshot.TB_Apontamentos;
     if (Array.isArray(snapshot.Cadastro_Recursos_Turno)) allResources = snapshot.Cadastro_Recursos_Turno;
@@ -1528,20 +1558,38 @@
   }
 
   function cockpitContext() {
-    const gov = governanceForShift(currentShift());
+    const shift = currentShift();
+    const gov = governanceForShift(shift);
+    const singleShift = isSingleShiftProfile();
+    const myTurn = turnKey(linkedShift());
+
+    const scopedLots = singleShift
+      ? activeLots.filter((lot) => !lot.shift || turnKey(lot.shift) === myTurn)
+      : activeLots;
+
+    const scopedProgress = singleShift
+      ? lotProgress.filter((p) => !p.Turno_Vinculado || turnKey(p.Turno_Vinculado) === myTurn)
+      : lotProgress;
+
+    const scopedShiftControls = singleShift
+      ? shiftControls.filter((c) => turnKey(c.Turno) === myTurn)
+      : shiftControls;
+
     return {
       operator: currentOperator(),
-      shift: currentShift(),
+      shift,
+      linkedShift: linkedShift(),
+      lockShiftFilter: singleShift,
       profile: profile(),
       coordinator: gov.coordinator,
       leadership: gov.leadership,
-      activeLots,
-      progressLots: lotProgress,
+      activeLots: scopedLots,
+      progressLots: scopedProgress,
       models: modelList(),
       stockBalances,
       stockSaldos: stockBalances,
       stockEntries,
-      shiftControls
+      shiftControls: scopedShiftControls
     };
   }
 
@@ -1559,7 +1607,7 @@
     applyShiftLockState();
     updateSyncStatus();
     if (window.Cockpit && typeof Cockpit.update === 'function') {
-      Cockpit.update(records, cockpitContext());
+      Cockpit.update(scopedRecordsForShift(), cockpitContext());
     }
     if (window.Frota && typeof Frota.render === 'function') {
       Frota.render();
@@ -1830,7 +1878,11 @@
       const result = await DB.syncAll();
       if (result.snapshot) applySnapshot(result.snapshot);
       else if (Array.isArray(result.records)) records = result.records;
-      session = DB.getSession() || session;
+      const storedSession = DB.getSession() || session;
+      if (storedSession && SINGLE_SHIFT_PROFILES.includes(String(storedSession.Perfil || '').toUpperCase())) {
+        storedSession.Turno = storedSession.Turno_Vinculado;
+      }
+      session = storedSession;
       SESSAO = session;
       if (isDriver()) {
         if (window.Frota && typeof Frota.updateFromSnapshot === 'function') {
@@ -2825,7 +2877,7 @@
       Estoque.init(session, buildCurrentSnapshot());
     }
     if (view === 'cockpit' && window.Cockpit && typeof Cockpit.update === 'function') {
-      Cockpit.update(records, cockpitContext());
+      Cockpit.update(scopedRecordsForShift(), cockpitContext());
     }
     if (view === 'frotas' && window.Frota && typeof Frota.init === 'function') {
       Frota.init(session, {
@@ -2869,7 +2921,7 @@
       select.disabled = false;
       return;
     }
-    if (user && ['LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())) {
+    if (user && SINGLE_SHIFT_PROFILES.includes(String(user.Perfil).toUpperCase())) {
       select.value = user.Turno_Vinculado;
       select.disabled = true;
       return;
@@ -3200,6 +3252,9 @@
     if (!valid) {
       showLogin();
       return;
+    }
+    if (SINGLE_SHIFT_PROFILES.includes(String(saved.Perfil || '').toUpperCase())) {
+      saved.Turno = saved.Turno_Vinculado;
     }
     session = DB.setSession(saved);
     SESSAO = session;
