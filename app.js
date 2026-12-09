@@ -22,6 +22,7 @@
   const LOCAL_LOTS_KEY = 'byd_lotes';
   const UI_CONFIG_KEY = 'byd_ui_governance_v1';
   const SELECTED_LOT_KEY = 'byd_selected_lot_v1';
+  const TRIP_DRAFT_KEY = 'byd_trip_draft_v1';
 
   const el = (id) => document.getElementById(id);
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g,
@@ -149,6 +150,68 @@
     toast.classList.add('visible');
     clearTimeout(currentToastTimer);
     currentToastTimer = setTimeout(() => toast.classList.remove('visible'), duration);
+  }
+
+  function persistTripDraft() {
+    try {
+      if (!session) return;
+      const draft = {
+        matricula: String(session.Matricula || ''),
+        shift: currentShift(),
+        date: dateRef(),
+        selectedLotId: selectedLotId || '',
+        driver: el('driverInput') ? el('driverInput').value : '',
+        fleet: el('fleetInput') ? el('fleetInput').value : '',
+        tripItems: Array.isArray(tripItems) ? tripItems : [],
+        lastSavedTrip: Array.isArray(lastSavedTrip) ? lastSavedTrip : []
+      };
+      localStorage.setItem(TRIP_DRAFT_KEY, JSON.stringify(draft));
+    } catch (_) {}
+  }
+
+  function restoreTripDraft() {
+    try {
+      const draft = safeJson(TRIP_DRAFT_KEY, null);
+      if (!draft || !session) return false;
+      if (String(draft.matricula || '') !== String(session.Matricula || '')) return false;
+      if (draft.date !== dateRef()) {
+        localStorage.removeItem(TRIP_DRAFT_KEY);
+        return false;
+      }
+      if (draft.selectedLotId) {
+        selectedLotId = draft.selectedLotId;
+        localStorage.setItem(SELECTED_LOT_KEY, selectedLotId);
+      }
+      if (Array.isArray(draft.tripItems)) {
+        tripItems = draft.tripItems.filter((item) =>
+          item && item.Nome_Lote && item.Modelo_Base && item.Componente && Number(item.Qtd_Enviada) > 0
+        );
+      }
+      if (Array.isArray(draft.lastSavedTrip)) {
+        lastSavedTrip = draft.lastSavedTrip;
+      }
+      if (draft.driver && el('driverInput')) {
+        const driverSelect = el('driverInput');
+        if ([...driverSelect.options].some((opt) => opt.value === draft.driver)) {
+          driverSelect.value = draft.driver;
+          el('driverChips')?.querySelectorAll('.chip').forEach((chip) =>
+            chip.classList.toggle('selected', chip.dataset.choice === draft.driver)
+          );
+        }
+      }
+      if (draft.fleet && el('fleetInput')) {
+        const fleetSelect = el('fleetInput');
+        if ([...fleetSelect.options].some((opt) => opt.value === draft.fleet)) {
+          fleetSelect.value = draft.fleet;
+          el('fleetChips')?.querySelectorAll('.chip').forEach((chip) =>
+            chip.classList.toggle('selected', chip.dataset.choice === draft.fleet)
+          );
+        }
+      }
+      return tripItems.length > 0;
+    } catch (_) {
+      return false;
+    }
   }
 
   function profile() {
@@ -602,10 +665,15 @@
     }
     renderModelSelect();
     renderOperationResources();
+    const restoredDraft = restoreTripDraft();
+    renderLots();
     fillGovernanceForm();
     renderUsers();
     renderResources();
     refreshViews();
+    if (restoredDraft) {
+      showToast(`♻️ Carga em andamento restaurada (${tripItems.length} ${tripItems.length === 1 ? 'item' : 'itens'}).`, 3800);
+    }
     startRealtimeAndPolling();
   }
 
@@ -702,11 +770,13 @@
       if (!button) return;
       select.value = button.dataset.choice;
       container.querySelectorAll('.chip').forEach((chip) => chip.classList.toggle('selected', chip === button));
+      persistTripDraft();
     };
     select.onchange = () => {
       container.querySelectorAll('.chip').forEach((chip) =>
         chip.classList.toggle('selected', chip.dataset.choice === select.value)
       );
+      persistTripDraft();
     };
   }
 
@@ -1266,6 +1336,7 @@
     selectedComponent = button.dataset.component;
     const component = CATALOG[normalizeModelKey(lot.model)].components.find((item) => item.name === selectedComponent);
     quantity = component ? componentSaldo(lot, component) : 0;
+    persistTripDraft();
     renderLots();
     el('activeLotSelect').value = selectedLotId;
     updateQuantityDisplay();
@@ -1622,36 +1693,56 @@
   };
 
   async function compressPhoto(file) {
-    const objectUrl = URL.createObjectURL(file);
-    let image;
+    const MAX_DIM = 960;
+    let image = null;
+    let objectUrl = '';
+    const canvas = document.createElement('canvas');
+
     try {
       if ('createImageBitmap' in window) {
-        try { image = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
-        catch (_) { image = null; }
+        try {
+          image = await createImageBitmap(file, {
+            resizeWidth: MAX_DIM,
+            resizeQuality: 'medium',
+            imageOrientation: 'from-image'
+          });
+        } catch (_) {
+          try {
+            image = await createImageBitmap(file);
+          } catch (_) {
+            image = null;
+          }
+        }
       }
+
       if (!image) {
+        objectUrl = URL.createObjectURL(file);
         image = await new Promise((resolve, reject) => {
           const element = new Image();
+          element.decoding = 'async';
           element.onload = () => resolve(element);
           element.onerror = () => reject(new Error('Não foi possível abrir a imagem.'));
           element.src = objectUrl;
         });
       }
-      const scale = Math.min(1, 1024 / Math.max(image.width, image.height));
-      const canvas = document.createElement('canvas');
+
+      const scale = Math.min(1, MAX_DIM / Math.max(image.width, image.height));
       canvas.width = Math.max(1, Math.round(image.width * scale));
       canvas.height = Math.max(1, Math.round(image.height * scale));
-      const context = canvas.getContext('2d');
+      const context = canvas.getContext('2d', { alpha: false });
       if (!context) throw new Error('Canvas indisponível para comprimir a evidência.');
       context.fillStyle = '#fff';
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.78));
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.72));
       if (!blob) throw new Error('Falha ao comprimir a evidência fotográfica.');
       return new File([blob], `evidencia-byd-${Date.now()}.jpg`, { type: 'image/jpeg', lastModified: Date.now() });
     } finally {
       if (image && typeof image.close === 'function') image.close();
-      URL.revokeObjectURL(objectUrl);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      canvas.width = 0;
+      canvas.height = 0;
     }
   }
 
@@ -1661,7 +1752,7 @@
     el('photoPreview').removeAttribute('src');
     el('photoPreview').classList.remove('visible');
     el('removePhotoButton').hidden = true;
-    el('photoHint').textContent = 'Foto comprimida até 1024 px';
+    el('photoHint').textContent = 'Foto leve até 960 px (economia de RAM)';
     if (evidenceObjectUrl) URL.revokeObjectURL(evidenceObjectUrl);
     evidenceObjectUrl = '';
   }
@@ -1687,6 +1778,7 @@
       Qtd_Enviada: quantity
     });
     quantity = 0;
+    persistTripDraft();
     renderSelectedLot();
     renderPendingLots();
     renderTripItems();
@@ -1860,6 +1952,7 @@
       lastSavedTrip = payload.itens;
       tripItems = [];
       quantity = 0;
+      persistTripDraft();
       renderLots();
       refreshViews();
       setLastRefreshTime();
@@ -2157,9 +2250,6 @@
     }
   }
 
-  // =========================================================================
-  // GESTÃO DE EQUIPE POR TURNO (USUARIOS)
-  // =========================================================================
   function renderUsers() {
     const container = el('usersList');
     const status = el('userManagementStatus');
@@ -2470,9 +2560,6 @@
     }
   }
 
-  // =========================================================================
-  // GESTÃO DE MOTORISTAS E FROTAS POR TURNO (RECURSOS_TURNO)
-  // =========================================================================
   function applyResourceFormPermissions() {
     const shiftSelect = el('resourceShift');
     if (!shiftSelect) return;
@@ -2672,9 +2759,6 @@
     }
   }
 
-  // =========================================================================
-  // EDIÇÃO E ESTORNO DE LANÇAMENTOS
-  // =========================================================================
   function openEdit(record) {
     el('editRecordId').value = record.ID_Apontamento;
     el('editLotName').value = record.Nome_Lote || '';
@@ -2974,6 +3058,7 @@
     selectedComponent = CATALOG[model].components[0].name;
     quantity = 0;
     persistLots();
+    persistTripDraft();
     el('batchModal').close();
     el('batchForm').reset();
     renderLots();
@@ -3057,6 +3142,7 @@
       localStorage.setItem('Progresso_Lotes', JSON.stringify(lotProgress));
       selectedLotId = '';
       quantity = 0;
+      persistTripDraft();
       renderLots();
       refreshViews();
 
@@ -3105,6 +3191,7 @@
   function logout() {
     if (pollingTimer) clearInterval(pollingTimer);
     pollingTimer = null;
+    localStorage.removeItem(TRIP_DRAFT_KEY);
     showLogin('');
     el('loginMatricula').value = '';
     el('loginPin').value = '';
@@ -3133,6 +3220,7 @@
       const button = event.target.closest('.remove-trip-item');
       if (!button) return;
       tripItems.splice(Number(button.dataset.index), 1);
+      persistTripDraft();
       renderLots();
       refreshViews();
     });
@@ -3147,6 +3235,7 @@
     el('activeLotSelect').addEventListener('change', () => {
       selectedLotId = el('activeLotSelect').value;
       localStorage.setItem(SELECTED_LOT_KEY, selectedLotId);
+      persistTripDraft();
       selectedComponent = '';
       quantity = 0;
       renderSelectedLot();
@@ -3188,15 +3277,16 @@
     el('photoInput').addEventListener('change', async () => {
       const source = el('photoInput').files[0];
       if (!source) return;
-      el('photoHint').textContent = 'Comprimindo evidência…';
+      el('photoHint').textContent = 'Comprimindo evidência (modo leve)…';
       try {
         evidenceFile = await compressPhoto(source);
+        el('photoInput').value = '';
         if (evidenceObjectUrl) URL.revokeObjectURL(evidenceObjectUrl);
         evidenceObjectUrl = URL.createObjectURL(evidenceFile);
         el('photoPreview').src = evidenceObjectUrl;
         el('photoPreview').classList.add('visible');
         el('removePhotoButton').hidden = false;
-        el('photoHint').textContent = `${Math.max(1, Math.round(evidenceFile.size / 1024))} KB · JPEG até 1024 px`;
+        el('photoHint').textContent = `${Math.max(1, Math.round(evidenceFile.size / 1024))} KB · JPEG até 960 px`;
       } catch (error) {
         clearEvidence();
         showToast(error.message || 'Falha ao processar a foto.', 5000);
@@ -3208,14 +3298,12 @@
     el('editForm').addEventListener('submit', submitEdit);
     el('editModelSelect').addEventListener('change', () => renderEditComponents());
 
-    // Equipe por turno
     el('userForm').addEventListener('submit', createUser);
     el('usersList').addEventListener('click', handleUsersList);
     el('cancelUserEditButton').addEventListener('click', resetUserForm);
     el('newUserRole').addEventListener('change', handleUserRoleChange);
     if (el('userShiftFilter')) el('userShiftFilter').addEventListener('change', renderUsers);
 
-    // Motoristas e frotas por turno
     if (el('resourceForm')) el('resourceForm').addEventListener('submit', saveResource);
     if (el('resourcesList')) el('resourcesList').addEventListener('click', handleResourcesList);
     if (el('cancelResourceEditButton')) el('cancelResourceEditButton').addEventListener('click', resetResourceForm);
@@ -3236,7 +3324,9 @@
     window.addEventListener('offline', updateSyncStatus);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') silentSync();
+      else persistTripDraft();
     });
+    window.addEventListener('pagehide', persistTripDraft);
     window.addEventListener('focus', silentSync);
   }
 
