@@ -1287,93 +1287,77 @@
   }
 
   function formatTime(record) {
+    if (record.DataHora) {
+      const parsed = new Date(record.DataHora);
+      if (!Number.isNaN(parsed.getTime())) {
+        return [parsed.getHours(), parsed.getMinutes(), parsed.getSeconds()]
+          .map((value) => String(value).padStart(2, '0')).join(':');
+      }
+    }
     const time = String(record.Hora_Ref || '');
     if (/^\d{2}:\d{2}(:\d{2})?$/.test(time)) return time.length === 5 ? `${time}:00` : time.slice(0, 8);
-    const date = new Date(record.DataHora);
-    return Number.isNaN(date.getTime()) ? '--:--:--' :
-      [date.getHours(), date.getMinutes(), date.getSeconds()].map((value) => String(value).padStart(2, '0')).join(':');
+    const now = new Date();
+    return [now.getHours(), now.getMinutes(), now.getSeconds()]
+      .map((value) => String(value).padStart(2, '0')).join(':');
   }
 
   function formatDate(record) {
     const match = String(record.Data_Ref || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (match) return `${match[3]}/${match[2]}/${match[1]}`;
     const date = new Date(record.DataHora || record.Data_Ref);
-    if (Number.isNaN(date.getTime())) return '--/--/----';
-    return [date.getDate(), date.getMonth() + 1, date.getFullYear()]
+    const validDate = Number.isNaN(date.getTime()) ? new Date() : date;
+    return [validDate.getDate(), validDate.getMonth() + 1, validDate.getFullYear()]
       .map((value, index) => index < 2 ? String(value).padStart(2, '0') : String(value)).join('/');
   }
 
-  function buildItemAuditLine(item) {
-    const qty = Number(item.Qtd_Enviada) || 0;
-    const lotName = String(item.Nome_Lote || '').trim();
-    const modelKey = normalizeModelKey(item.Modelo_Base);
-    const compName = String(item.Componente || '').trim();
-    const lotObj = { name: lotName, model: item.Modelo_Base };
-
-    const definition = CATALOG[modelKey];
-    const compDef = definition?.components.find(
-      (c) => c.name.toLocaleLowerCase('pt-BR') === compName.toLocaleLowerCase('pt-BR')
-    );
-    const meta = compDef ? Number(compDef.meta) || 0 : 0;
-
-    const alreadySaved = Boolean(
-      item.ID_Apontamento && records.some((r) => r.ID_Apontamento === item.ID_Apontamento)
-    );
-    const sentBase = sentForLotComponent(lotObj, compName);
-    const totalSent = sentBase + (alreadySaved ? 0 : qty);
-    const remainingLot = meta > 0 ? Math.max(0, meta - totalSent) : null;
-
-    const lines = [
-      `▪️ ${lotName || 'Sem Lote'} — ${compName}: ${qty} paletes`
-    ];
-
-    if (meta > 0) {
-      const statusMeta = totalSent > meta
-        ? `⚠️ EXCEDEU META (${totalSent}/${meta})`
-        : `Lote: ${totalSent}/${meta} (Falta: ${remainingLot})`;
-      lines.push(`   ↳ Conferência: ${statusMeta}`);
-    }
-
-    if (hasStockTracking) {
-      const stockRow = stockRowForLotComponent(lotObj, compName);
-      const currentStock = stockRow ? Number(stockRow.Em_Estoque) || 0 : 0;
-      const projectedStock = alreadySaved ? currentStock : currentStock - qty;
-      const stockAlert = projectedStock < 0
-        ? `🚨 DIVERGÊNCIA ESTOQUE (${projectedStock} paletes)`
-        : `Estoque Pátio: ${projectedStock} paletes`;
-      lines.push(`   ↳ ${stockAlert}`);
-    }
-
-    return lines.join('\n');
+  function formatFleetNumber(rawFleet) {
+    const raw = String(rawFleet || '').trim();
+    if (!raw) return '';
+    const digits = raw.match(/\d+/);
+    return digits ? digits[0] : raw;
   }
 
-  function reportText(items, driver, fleet, meta = {}) {
+  function reportText(items, driver, fleet) {
     const first = items[0] || {};
     const total = items.reduce((sum, item) => sum + (Number(item.Qtd_Enviada) || 0), 0);
-    const tripId = first.ID_Viagem ? String(first.ID_Viagem).slice(-8) : 'PRÉVIA';
-    const operator = meta.operator || first.Operador || currentOperator() || 'Não informado';
-    const shift = meta.shift || first.Turno || currentShift() || '';
 
-    const lots = [...new Set(items.map((item) => {
+    const uniqueLots = [];
+    const seenLots = new Set();
+    items.forEach((item) => {
       const name = String(item.Nome_Lote || '').trim();
       const model = String(item.Modelo_Base || '').trim();
-      return name ? (model ? `${name} (${model})` : name) : '';
-    }).filter(Boolean))];
+      const label = name ? (model ? `${name} (${model})` : name) : '';
+      const key = label.toLocaleLowerCase('pt-BR');
+      if (label && !seenLots.has(key)) {
+        seenLots.add(key);
+        uniqueLots.push(label);
+      }
+    });
+
+    const lotLines = uniqueLots.length <= 1
+      ? [`🏷️ Lote: ${uniqueLots[0] || 'Não informado'}`]
+      : ['🏷️ Lotes:', ...uniqueLots.map((lot, idx) => `${idx + 1}. ${lot}`)];
+
+    const materialLines = items.map((item) => {
+      const lotName = String(item.Nome_Lote || '').trim();
+      const compName = String(item.Componente || '').trim();
+      const qty = Number(item.Qtd_Enviada) || 0;
+      return `- ${lotName} — ${compName} (${qty} ${qty === 1 ? 'palete' : 'paletes'})`;
+    });
+
+    const fleetClean = formatFleetNumber(fleet || first.Frota);
 
     return [
-      '🏭 ENVIO DE MATERIAL — PISO (VERIFICAÇÃO INTERNA)',
-      `🆔 Viagem: #${tripId}${shift ? ` · ${shift}` : ''}`,
-      '────────────────────────',
-      ...(lots.length ? [`🏷️ Lote(s): ${lots.join(' / ')}`] : []),
-      `👷 Operador (Piso): ${operator}`,
-      `👤 Motorista: ${driver || first.Motorista || ''}`,
-      `🚛 Frota: ${fleet || first.Frota || ''}`,
+      '📦 RELATÓRIO DE TRANSPORTE DE MATERIAL',
       '',
-      '📋 Itens Enviados & Conferência:',
-      ...items.map((item) => buildItemAuditLine(item)),
-      '────────────────────────',
-      `📦 Total Enviado na Carga: ${total} paletes (${items.length} ${items.length === 1 ? 'item' : 'itens'})`,
-      `🕗 Horário: ${formatTime(first)}  |  📅 Data: ${formatDate(first)}`
+      ...lotLines,
+      `👤 Motorista: ${String(driver || first.Motorista || '').trim()}`,
+      `🚛 Frota: ${fleetClean}`,
+      '📋 Materiais da Carga:',
+      ...materialLines,
+      `📦 Total Geral: ${total} ${total === 1 ? 'palete' : 'paletes'}`,
+      `🕗 Horário: ${formatTime(first)}`,
+      `📅 Data: ${formatDate(first)}`
     ].join('\n');
   }
 
@@ -1410,29 +1394,45 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function shareTripReport(items, driver, fleet, file = null, meta = {}) {
-    if (!Array.isArray(items) || !items.length) {
-      throw new Error('Adicione ao menos um material para gerar a conferência.');
+  function openWhatsAppWithText(text) {
+    const encoded = encodeURIComponent(text);
+    const waUrl = `https://api.whatsapp.com/send?text=${encoded}`;
+    const popup = window.open(waUrl, '_blank', 'noopener,noreferrer');
+    if (!popup) {
+      window.location.href = waUrl;
     }
-    const text = reportText(items, driver, fleet, meta);
-    const copied = await copyText(text);
+  }
+
+  async function shareTripReport(items, driver, fleet, file = null) {
+    if (!Array.isArray(items) || !items.length) {
+      throw new Error('Adicione ao menos um material para compartilhar no WhatsApp.');
+    }
+    const text = reportText(items, driver, fleet);
+    await copyText(text);
+
+    if (file && navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+      try {
+        await navigator.share({
+          files: [file],
+          text
+        });
+        showToast('📤 Imagem e relatório enviados! Texto também copiado na área de transferência.', 4200);
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
 
     if (file) {
-      downloadFile(file, `verificacao-piso-${items[0].ID_Viagem || 'byd'}.jpg`);
-      showToast(
-        copied
-          ? '📋 Espelho de verificação copiado e evidência salva localmente.'
-          : 'Evidência salva localmente para verificação interna.',
-        4500
-      );
-      return;
+      downloadFile(file, `relatorio-transporte-${Date.now()}.jpg`);
     }
 
+    openWhatsAppWithText(text);
     showToast(
-      copied
-        ? '📋 Espelho de verificação copiado! Conferência pronta no aplicativo.'
-        : '⚠️ Não foi possível copiar automaticamente; confira os dados no histórico.',
-      4500
+      file
+        ? '📲 Abrindo WhatsApp com o relatório (imagem baixada para anexar).'
+        : '📲 Abrindo WhatsApp com o relatório formatado!',
+      4200
     );
   }
 
@@ -1444,8 +1444,7 @@
       items.length ? items : [record],
       record.Motorista,
       record.Frota,
-      file,
-      { operator: record.Operador, shift: record.Turno }
+      file || evidenceFile
     );
   }
 
@@ -1490,7 +1489,7 @@
         </div>
         ${voided && record.Motivo_Estorno ? `<p class="history-sub">Motivo do estorno: ${escapeHtml(record.Motivo_Estorno)}</p>` : ''}
         <div class="history-actions">
-          <button class="button button-cyan resend-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">📋 Conferir Espelho</button>
+          <button class="button button-cyan resend-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">📲 Compartilhar WhatsApp</button>
           <button class="button button-danger reverse-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}" ${voided ? 'disabled' : ''}>Estornar</button>
           <button class="button edit-record-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">✏️ Editar</button>
         </div>
@@ -3183,7 +3182,7 @@
           : lastSavedTrip;
         await shareTripReport(items, el('driverInput').value.trim(), el('fleetInput').value.trim(), evidenceFile);
       } catch (error) {
-        showToast(error.message || 'Não foi possível gerar a conferência.', 5000);
+        showToast(error.message || 'Não foi possível compartilhar no WhatsApp.', 5000);
       }
     });
     el('photoInput').addEventListener('change', async () => {
