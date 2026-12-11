@@ -29,6 +29,11 @@ const Cockpit = (() => {
   let latestRecords = [];
   let latestContext = {};
   let eventsBound = false;
+  // A1: estado do padrão automático da data do cockpit.
+  // lastAutoDateShift = turno usado na última aplicação automática;
+  // dateManuallySet = usuário trocou a data na mão (nunca sobrescrever).
+  let lastAutoDateShift = null;
+  let dateManuallySet = false;
   let lastGeneratedPng = {
     dataUrl: '',
     filename: 'cockpit-byd.png',
@@ -49,6 +54,47 @@ const Cockpit = (() => {
   function todayStr(date = new Date()) {
     const p = (n) => String(n).padStart(2, '0');
     return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
+  }
+
+  // A1 (plano-mestre): data padrão do cockpit = data operacional do
+  // turno em exibição, não a data do calendário. Mesma regra de
+  // operationalDateStr() em frota.js:153 / estoque.js:55 — Turno C
+  // antes das 09:00 pertence ao dia operacional anterior.
+  // Usuário de turno único: turno vinculado (travado). Admin geral:
+  // turno escolhido no seletor; em "todos os turnos", vale hoje.
+  // Não dá para reusar operationalDateStr() nem currentShift() aqui:
+  // frota.js só exporta { init, updateFromSnapshot, render } e
+  // currentShift() vive dentro da IIFE anônima de app.js.
+  function effectiveDefaultShift() {
+    const { isLocked, lockedTurn } = getLockedShiftInfo();
+    if (isLocked && lockedTurn) return lockedTurn;
+    const shiftSelect = el('cockpitShiftFilter');
+    return shiftSelect ? normTurn(shiftSelect.value) : 'ALL';
+  }
+
+  function defaultOperationalDate(now = new Date()) {
+    const effective = effectiveDefaultShift();
+    const d = new Date(now.getTime());
+    const mins = d.getHours() * 60 + d.getMinutes();
+    if (effective === 'Turno C' && mins < 9 * 60) {
+      d.setDate(d.getDate() - 1);
+    }
+    return todayStr(d);
+  }
+
+  // Aplica o padrão automático da data, sem sobrescrever a escolha
+  // manual do usuário. Reaplica quando o turno em exibição muda
+  // (ex.: o bindEvents roda no DOMContentLoaded, antes da sessão
+  // chegar; o render() com a sessão real corrige o padrão).
+  function applyDefaultDateIfNeeded() {
+    const dateInput = el('cockpitDateFilter');
+    if (!dateInput) return;
+    const effShift = effectiveDefaultShift();
+    if (!dateInput.value ||
+        (!dateManuallySet && lastAutoDateShift !== null && lastAutoDateShift !== effShift)) {
+      dateInput.value = defaultOperationalDate();
+      lastAutoDateShift = effShift;
+    }
   }
 
   function formatBrDate(isoDate) {
@@ -420,8 +466,8 @@ const Cockpit = (() => {
     const copyBtn = el('copyChineseReportButton');
 
     if (dateInput) {
-      if (!dateInput.value) dateInput.value = todayStr();
-      dateInput.addEventListener('change', () => render());
+      applyDefaultDateIfNeeded();
+      dateInput.addEventListener('change', () => { dateManuallySet = true; render(); });
     }
     if (shiftSelect) {
       shiftSelect.addEventListener('change', () => {
@@ -470,7 +516,7 @@ const Cockpit = (() => {
       : (shiftSelect ? normTurn(shiftSelect.value) : 'ALL');
 
     return {
-      targetDate: (dateInput && dateInput.value) ? dateInput.value : todayStr(),
+      targetDate: (dateInput && dateInput.value) ? dateInput.value : defaultOperationalDate(),
       targetShift
     };
   }
@@ -2065,8 +2111,7 @@ const Cockpit = (() => {
   function render() {
     bindEvents();
     syncShiftFilterUi();
-    const dateInput = el('cockpitDateFilter');
-    if (dateInput && !dateInput.value) dateInput.value = todayStr();
+    applyDefaultDateIfNeeded();
 
     const catalog = catalogMap(latestContext);
     const dayRecords = filterRecordsList(false);
