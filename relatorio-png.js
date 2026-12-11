@@ -669,6 +669,14 @@ const RelatorioPng = (() => {
   // Palavra fora do glossário fica marcada [em PT] — nunca traduz errado
   // em silêncio; a liderança vê o que falta e ajusta.
   // =====================================================================
+  // Dicionário expandido offline (dicionario-zh.js, carregado antes):
+  // glossário operacional ampliado + frases + dicionário geral PT→ZH.
+  // Sem ele, o glossário embutido abaixo continua funcionando sozinho.
+  const DICIONARIO_ZH = (typeof window !== 'undefined' && window.DicionarioZh)
+    || (typeof DicionarioZh !== 'undefined' ? DicionarioZh : null)
+    || { FRASES: [], OPERACIONAL: {}, GERAL: {} };
+  const GERAL_ZH = DICIONARIO_ZH.GERAL || {};
+
   const FRASES_PRONTAS = [
     { pt: 'Priorizar o lote {lote} no próximo turno.', zh: '下一班优先处理{lote}批次。' },
     { pt: 'Cobrar {n} paletes do lote {lote}.', zh: '催收{lote}批次的{n}托盘。' },
@@ -737,6 +745,44 @@ const RelatorioPng = (() => {
     'por': '由', 'pelo': '由', 'pela': '由', 'que': '', 'se': '如果'
   };
 
+  // Camadas: frases prontas (embutidas + expandidas) → expressões e
+  // termos operacionais (embutidos têm prioridade) → dicionário geral.
+  (DICIONARIO_ZH.FRASES || []).forEach((frase) => {
+    if (frase && frase.pt && frase.zh
+      && !FRASES_PRONTAS.some((f) => f.pt.toLowerCase() === String(frase.pt).toLowerCase())) {
+      FRASES_PRONTAS.push(frase);
+    }
+  });
+  Object.keys(DICIONARIO_ZH.OPERACIONAL || {}).forEach((termo) => {
+    if (!(termo in TERMOS)) TERMOS[termo] = DICIONARIO_ZH.OPERACIONAL[termo];
+  });
+
+  // Busca com flexões simples: plural e terminações comuns caem para a
+  // forma base do dicionário (operacional primeiro, geral depois).
+  function buscarTermo(chave) {
+    if (chave in TERMOS) return TERMOS[chave];
+    if (chave in GERAL_ZH) return GERAL_ZH[chave];
+    const variantes = [];
+    if (chave.endsWith('ões')) variantes.push(chave.slice(0, -3) + 'ão');
+    if (chave.endsWith('ães')) variantes.push(chave.slice(0, -3) + 'ão');
+    if (chave.endsWith('es') && chave.length > 4) variantes.push(chave.slice(0, -2));
+    if (chave.endsWith('s') && chave.length > 3) variantes.push(chave.slice(0, -1));
+    if (chave.endsWith('mente') && chave.length > 7) variantes.push(chave.slice(0, -5));
+    if (chave.endsWith('ando')) variantes.push(chave.slice(0, -4) + 'ar');
+    if (chave.endsWith('endo')) variantes.push(chave.slice(0, -4) + 'er');
+    if (chave.endsWith('indo')) variantes.push(chave.slice(0, -4) + 'ir');
+    if (chave.endsWith('ado') || chave.endsWith('ada')) variantes.push(chave.slice(0, -3) + 'ar');
+    if (chave.endsWith('ido') || chave.endsWith('ida')) variantes.push(chave.slice(0, -3) + 'er', chave.slice(0, -3) + 'ir');
+    if (chave.endsWith('ou')) variantes.push(chave.slice(0, -2) + 'ar');
+    if (chave.endsWith('eu')) variantes.push(chave.slice(0, -2) + 'er');
+    if (chave.endsWith('iu')) variantes.push(chave.slice(0, -2) + 'ir');
+    for (const v of variantes) {
+      if (v in TERMOS) return TERMOS[v];
+      if (v in GERAL_ZH) return GERAL_ZH[v];
+    }
+    return undefined;
+  }
+
   function escapeRegExp(s) {
     return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
@@ -747,7 +793,8 @@ const RelatorioPng = (() => {
   function traduzirFrase(frase) {
     const original = String(frase || '').trim();
     if (!original) return { zh: '', desconhecidas: [] };
-    for (const pronta of FRASES_PRONTAS) {
+    const frasesOrdenadas = [...FRASES_PRONTAS].sort((a, b) => b.pt.length - a.pt.length);
+    for (const pronta of frasesOrdenadas) {
       const slots = [];
       const pattern = escapeRegExp(pronta.pt).replace(/\\\{(\w+)\\\}/g, (_, nome) => {
         slots.push(nome);
@@ -781,12 +828,14 @@ const RelatorioPng = (() => {
       if (/^\d/.test(palavra) || /^[A-Z]{2,}\d/.test(palavra) || palavra === palavra.toUpperCase() && palavra.length <= 6 && /\d/.test(palavra)) {
         return token;
       }
-      if (chave in TERMOS) return `${antes}${TERMOS[chave]}${depois === '.' ? '。' : depois}`;
+      const traduzida = buscarTermo(chave);
+      if (traduzida !== undefined) return `${antes}${traduzida}${depois === '.' ? '。' : depois}`;
       if (palavra.length <= 2) return token;
       desconhecidas.push(palavra);
       return `${antes}[${palavra}]${depois === '.' ? '。' : depois}`;
     });
     const zh = traduzidos.filter(Boolean).join('')
+      .replace(/,/g, '，').replace(/;/g, '；').replace(/:/g, '：')
       .replace(/([，。；：、])\s+/g, '$1')
       .replace(/\s+([，。；：、])/g, '$1')
       .trim();
@@ -810,7 +859,7 @@ const RelatorioPng = (() => {
   return {
     W, MX, CW, getPalette, Painter,
     drawGeneral, drawPending, drawCobranca,
-    FRASES_PRONTAS, TERMOS, traduzirComplemento, traduzirFrase
+    FRASES_PRONTAS, TERMOS, GERAL_ZH, traduzirComplemento, traduzirFrase
   };
 })();
 
