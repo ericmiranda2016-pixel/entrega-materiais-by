@@ -1,3 +1,8 @@
+/*
+ * Entrega de Materiais — sistema de operação do pátio.
+ * © 2026 Eric Miranda — responsável pela criação do sistema,
+ * desenvolvido para a operação da BYD Auto Brasil.
+ */
 const Cockpit = (() => {
   'use strict';
   const iconSvg = window.iconSvg;

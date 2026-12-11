@@ -1,3 +1,8 @@
+/*
+ * Entrega de Materiais — sistema de operação do pátio.
+ * © 2026 Eric Miranda — responsável pela criação do sistema,
+ * desenvolvido para a operação da BYD Auto Brasil.
+ */
 // Relatório do Turno / Pendências / Cobrança — PNG do Cockpit (11/12/2026).
 // Reproduz os templates aprovados pelo Eric (1240px lógicos, HD 3x no
 // cockpit.js): bilíngue PT/ZH em tudo, placa do turno, carimbo, rota

@@ -1,3 +1,8 @@
+/*
+ * Entrega de Materiais — sistema de operação do pátio.
+ * © 2026 Eric Miranda — responsável pela criação do sistema,
+ * desenvolvido para a operação da BYD Auto Brasil.
+ */
 /* Ícones Lucide (outline, stroke 2px) — um ícone por conceito, zero emoji na UI.
    Direção de design 11/12/2026 (DESIGN.md). Uso: iconSvg('truck', 18) ou
    iconSvg('check', 16, 'icon-success'). Cor = currentColor do contexto. */
