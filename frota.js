@@ -1327,7 +1327,7 @@ const Frota = (() => {
                   </div>
                 </div>
               </div>`;
-          }).join('') : '<div class="empty-state">Nenhum motorista cadastrado para este turno.</div>'}
+          }).join('') : '<div class="empty-state"><strong class="empty-state-title">Nenhum motorista</strong><p class="empty-state-text">Nenhum motorista cadastrado para este turno.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="goto-settings">Ir para Cadastros</button></div>'}
         </div>
       </article>`;
 
@@ -2051,7 +2051,7 @@ const Frota = (() => {
                     </button>` : '')}
                 </div>
               </div>`;
-          }).join('') : '<div class="empty-state">Nenhuma frota cadastrada para este turno em Cadastros.</div>'}
+          }).join('') : '<div class="empty-state"><strong class="empty-state-title">Nenhuma frota</strong><p class="empty-state-text">Nenhuma frota cadastrada para este turno em Cadastros.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="goto-settings">Ir para Cadastros</button></div>'}
         </div>
       </article>
 
@@ -2123,7 +2123,7 @@ const Frota = (() => {
                     </span>
                   </td>
                 </tr>`;
-              }).join('') : '<tr><td colspan="10" class="empty-state">Sem motoristas cadastrados neste filtro.</td></tr>'}
+              }).join('') : '<tr><td colspan="10"><div class="empty-state"><strong class="empty-state-title">Sem motoristas</strong><p class="empty-state-text">Sem motoristas cadastrados neste filtro.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div></td></tr>'}
             </tbody>
           </table>
         </div>
@@ -2141,7 +2141,7 @@ const Frota = (() => {
                 <span style="opacity:.78;font-size:.76rem;">${esc(log.turno)} · ${esc(log.rota)}</span>
               </div>
               <div style="margin-top:4px;color:#F59E0B;">${esc(log.texto)}</div>
-            </div>`).join('') : '<div class="empty-state">Nenhuma ocorrência registrada neste turno/data.</div>'}
+            </div>`).join('') : '<div class="empty-state"><strong class="empty-state-title">Nenhuma ocorrência</strong><p class="empty-state-text">Nenhuma ocorrência registrada neste turno/data.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>'}
         </div>
       </article>`;
 

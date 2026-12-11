@@ -1125,7 +1125,7 @@ window.Estoque = (() => {
                 `}
               </button>
             `;
-          }).join('') : '<div class="empty-state">Selecione um lote em aberto para listar os componentes.</div>'}
+          }).join('') : '<div class="empty-state"><strong class="empty-state-title">Nenhum lote selecionado</strong><p class="empty-state-text">Selecione um lote em aberto para listar os componentes.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="focus-stock-lot">Escolher lote</button></div>'}
         </div>
       </article>
 
@@ -1209,7 +1209,7 @@ window.Estoque = (() => {
                 ` : ''}
               </div>
             `;
-          }).join('') : `<div class="empty-state">Nenhuma entrada de estoque registrada hoje para ${esc(currentShift)}.</div>`}
+          }).join('') : `<div class="empty-state"><strong class="empty-state-title">Sem entradas hoje</strong><p class="empty-state-text">Nenhuma entrada de estoque registrada hoje para ${esc(currentShift)}.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="focus-stock-lot">Registrar entrada</button></div>`}
         </div>
       </article>
     `;

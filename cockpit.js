@@ -2246,7 +2246,7 @@ const Cockpit = (() => {
     if (!container) return;
 
     if (!lots.length) {
-      setContainerHtml(container, '<div class="empty-state">Nenhum lote cadastrado ou movimentado para este filtro.</div>');
+      setContainerHtml(container, '<div class="empty-state"><strong class="empty-state-title">Nenhum lote no filtro</strong><p class="empty-state-text">Nenhum lote cadastrado ou movimentado para este filtro.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>');
       return;
     }
 
@@ -2285,7 +2285,7 @@ const Cockpit = (() => {
     if (!container) return;
 
     if (!dayRecords.length) {
-      container.innerHTML = '<div class="empty-state">Nenhuma movimentação registrada na data selecionada.</div>';
+      container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Sem movimentação</strong><p class="empty-state-text">Nenhuma movimentação registrada na data selecionada.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>';
       return;
     }
 
@@ -2317,7 +2317,7 @@ const Cockpit = (() => {
     if (!container) return;
 
     if (!dayRecords.length) {
-      container.innerHTML = '<div class="empty-state">Sem viagens registradas para calcular produtividade.</div>';
+      container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Sem viagens</strong><p class="empty-state-text">Sem viagens registradas para calcular produtividade.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>';
       return;
     }
 
@@ -2399,7 +2399,7 @@ const Cockpit = (() => {
     if (!tbody) return;
 
     if (!allDayRecords.length) {
-      tbody.innerHTML = '<tr><td colspan="7" class="empty-state">Nenhum lançamento encontrado para os filtros selecionados.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state"><strong class="empty-state-title">Nenhum lançamento</strong><p class="empty-state-text">Nenhum lançamento encontrado para os filtros selecionados.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div></td></tr>';
       return;
     }
 

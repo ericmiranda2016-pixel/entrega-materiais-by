@@ -1186,7 +1186,7 @@
     const grid = el('componentGrid');
     if (!lot) {
       el('batchMeta').innerHTML = '<span class="meta-badge">Lote não selecionado</span>';
-      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1">Crie um lote para carregar os componentes do catálogo.</div>';
+      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><strong class="empty-state-title">Nenhum lote selecionado</strong><p class="empty-state-text">Crie um lote para carregar os componentes do catálogo.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">＋ Criar lote</button></div>';
       el('componentMetaLabel').textContent = 'AGUARDANDO LOTE';
       selectedComponent = '';
       updateQuantityDisplay();
@@ -1194,7 +1194,7 @@
     }
     const definition = CATALOG[normalizeModelKey(lot.model)];
     if (!definition) {
-      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1">Modelo sem catálogo de metas.</div>';
+      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><strong class="empty-state-title">Modelo sem catálogo</strong><p class="empty-state-text">Este modelo não tem metas cadastradas. Sincronize para buscar o catálogo atualizado.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>';
       return;
     }
     el('batchMeta').innerHTML = `
@@ -1316,7 +1316,7 @@
     const container = el('pendingLotsList');
     const pending = lotProgress.filter((progress) => !progressIsComplete(progress));
     if (!pending.length) {
-      setContainerHtml(container, '<div class="empty-state">Nenhum lote pendente no pátio. Os lotes concluídos foram baixados automaticamente.</div>');
+      setContainerHtml(container, '<div class="empty-state"><strong class="empty-state-title">Pátio zerado ✓</strong><p class="empty-state-text">Todos os lotes foram concluídos e baixados automaticamente.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">＋ Criar lote</button></div>');
       return;
     }
     setContainerHtml(container, pending.map((progress, progressIndex) => {
@@ -1356,7 +1356,7 @@
     const total = tripItems.reduce((sum, item) => sum + (Number(item.Qtd_Enviada) || 0), 0);
     el('tripSummary').textContent = `${tripItems.length} ${tripItems.length === 1 ? 'item' : 'itens'} | ${total} paletes`;
     if (!tripItems.length) {
-      container.innerHTML = '<div class="empty-state">Adicione um ou mais materiais para montar a carga.</div>';
+      container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Carga vazia</strong><p class="empty-state-text">Adicione um ou mais materiais para montar a carga.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="scroll-components">Escolher material</button></div>';
       return;
     }
     container.innerHTML = tripItems.map((item, index) => `
@@ -1591,7 +1591,7 @@
     ).sort((a, b) => String(b.DataHora || '').localeCompare(String(a.DataHora || '')));
     const container = el('historyList');
     if (!history.length) {
-      setContainerHtml(container, '<div class="empty-state">Nenhum lançamento registrado neste turno hoje.</div>');
+      setContainerHtml(container, '<div class="empty-state"><strong class="empty-state-title">Nada lançado neste turno</strong><p class="empty-state-text">Nenhum lançamento registrado neste turno hoje.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="scroll-launch">Lançar primeira viagem</button></div>');
       return;
     }
     const tripCounts = new Map();
@@ -2341,7 +2341,7 @@
       ? `Mostrando ${list.length} cadastro(s) vinculados ao ${linkedShift()}.`
       : `Mostrando ${list.length} usuário(s) cadastrados.`;
     if (!list.length) {
-      container.innerHTML = '<div class="empty-state">Nenhum funcionário encontrado para este filtro/turno.</div>';
+      container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Nenhum funcionário</strong><p class="empty-state-text">Nenhum funcionário encontrado para este filtro/turno.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>';
       return;
     }
     const canDeleteAny = canOpenAdminViews();
@@ -2676,7 +2676,7 @@
       : `Mostrando ${list.length} recurso(s) cadastrados entre os turnos.`;
 
     if (!list.length) {
-      container.innerHTML = '<div class="empty-state">Nenhum motorista ou frota cadastrado neste turno ainda.</div>';
+      container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Nenhum motorista ou frota</strong><p class="empty-state-text">Nenhum motorista ou frota cadastrado neste turno ainda.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="focus-resource">＋ Cadastrar motorista / frota</button></div>';
       return;
     }
 
@@ -3463,6 +3463,22 @@
     document.querySelectorAll('.nav-button').forEach((button) =>
       button.addEventListener('click', () => mudarAba(button.dataset.view))
     );
+
+    // B8 (P8): primeira ação dos estados vazios — um único ouvinte
+    // delegado no documento cobre os botões renderizados por app.js,
+    // cockpit.js, frota.js e estoque.js.
+    document.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-empty-action]');
+      if (!button) return;
+      const action = button.dataset.emptyAction;
+      if (action === 'new-batch') el('newBatchButton')?.click();
+      else if (action === 'sync') syncNow();
+      else if (action === 'goto-settings') mudarAba('settings');
+      else if (action === 'scroll-launch') scrollToEmptyTarget('activeLotSelect');
+      else if (action === 'scroll-components') scrollToEmptyTarget('componentGrid');
+      else if (action === 'focus-resource') scrollToEmptyTarget('resourceName');
+      else if (action === 'focus-stock-lot') scrollToEmptyTarget('estLotSelect');
+    });
     window.addEventListener('online', updateSyncStatusOnOnline);
     window.addEventListener('offline', updateSyncStatus);
     window.addEventListener('resize', moveNavPill);
@@ -3472,6 +3488,14 @@
     });
     window.addEventListener('pagehide', persistTripDraft);
     window.addEventListener('focus', silentSync);
+  }
+
+  // B8 (P8): rola até o alvo da primeira ação e foca quando é campo.
+  function scrollToEmptyTarget(id) {
+    const target = el(id);
+    if (!target) return;
+    target.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
+    if (typeof target.focus === 'function') target.focus({ preventScroll: true });
   }
 
   async function restoreSession() {
