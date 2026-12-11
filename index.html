@@ -1394,6 +1394,38 @@
     .card.attention-warn { border: 2px solid #F59E0B; background: rgba(245, 158, 11, .08); }
     .card.attention-divergence { border: 2px solid #A855F7; background: rgba(168, 85, 247, .10); }
     .card.attention-clear { border: 1px solid rgba(34, 197, 94, .45); background: rgba(34, 197, 94, .07); }
+    /* Destaque de divergência (11/12): pulso único da faixa quando um
+       lote divergente novo aparece; selo permanente no cartão do lote
+       (barra vermelha = .row-exception) e flash ao chegar pelo
+       "Ver lote". Sem piscar contínuo. */
+    .attention-strip.attention-pulse-once { animation: attention-divergence-pulse 1.6s ease-in-out 1; }
+    @keyframes attention-divergence-pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(168, 85, 247, 0); }
+      25%, 75% { box-shadow: 0 0 0 6px rgba(168, 85, 247, .45); }
+      50% { box-shadow: 0 0 0 2px rgba(168, 85, 247, .25); }
+    }
+    .status-tag.lot-divergence-badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      background: var(--danger-soft); color: var(--danger-text);
+      border: 1px solid var(--danger); vertical-align: 1px;
+    }
+    .pending-lot.lot-highlight-flash {
+      border-radius: 8px;
+      animation: lot-highlight-flash 2.4s ease-in-out 1;
+    }
+    @keyframes lot-highlight-flash {
+      0%, 100% { background: transparent; box-shadow: inset 0 0 0 0 rgba(220, 38, 38, 0); }
+      15%, 45%, 75% { background: var(--danger-soft); box-shadow: inset 0 0 0 2px var(--danger); }
+      30%, 60% { background: transparent; box-shadow: inset 0 0 0 2px var(--danger); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .attention-strip.attention-pulse-once { animation: none; }
+      .pending-lot.lot-highlight-flash {
+        animation: none;
+        background: var(--danger-soft);
+        box-shadow: inset 0 0 0 2px var(--danger);
+      }
+    }
 
     /* B4 (P5): micro-interações de toque. P6: sem bounce/elástico. */
     .step-btn.step-pop { animation: step-pop var(--t-panel) var(--ease-out); }

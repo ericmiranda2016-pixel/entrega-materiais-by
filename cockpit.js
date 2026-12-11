@@ -938,6 +938,48 @@ const Cockpit = (() => {
   // Prioridade: frota crítica → frota em atenção → lote com divergência → tudo no trilho.
   // A divergência do lote é a mesma do cockpit: algum item com stock < 0 (enviado > recebido).
   let cockpitAttentionTimerStarted = false;
+  // Destaque de divergência (11/12/2026): identidade do lote divergente
+  // exibido na faixa (nome|modelo) — pulso só quando ela MUDA, nunca a
+  // cada render nem quando só o tamanho do furo muda.
+  let lastAttentionDivergenceId = '';
+  // Cartão do lote mirado pelo "Ver lote": chave + até quando pisca.
+  // Guardado fora do DOM para o flash sobreviver a um re-render do
+  // realtime no meio da rolagem.
+  const lotFlash = { key: '', until: 0 };
+
+  function lotKeyOf(name, model) {
+    return `${normModel(model)}|${String(name || '').trim().toLocaleLowerCase('pt-BR')}`;
+  }
+
+  // "Ver lote": abre o bloco recolhível Progresso dos Lotes, desce até
+  // o cartão exato do lote e pisca o destaque por ~2,4 s (o selo
+  // "Divergência" e a barra vermelha ficam permanentes). Sem cartão
+  // renderizado, cai para rolar até o bloco aberto.
+  function revealLotCard(name, model) {
+    const grid = document.getElementById('cockpitLotsGrid');
+    if (!grid) return;
+    const fold = grid.closest ? grid.closest('details.cockpit-fold') : null;
+    if (fold && !fold.open) fold.open = true;
+    const key = lotKeyOf(name, model);
+    let card = null;
+    grid.querySelectorAll('[data-lot-key]').forEach((node) => {
+      if (!card && node.dataset.lotKey === key) card = node;
+    });
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const target = card || fold || grid;
+    target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: card ? 'center' : 'start' });
+    if (!card) return;
+    lotFlash.key = key;
+    lotFlash.until = Date.now() + 2600;
+    card.classList.remove('lot-highlight-flash');
+    void card.offsetWidth; // reinicia a animação em clique repetido
+    card.classList.add('lot-highlight-flash');
+    if (card._lotFlashTimer) window.clearTimeout(card._lotFlashTimer);
+    card._lotFlashTimer = window.setTimeout(() => {
+      card.classList.remove('lot-highlight-flash');
+      if (lotFlash.key === key) { lotFlash.key = ''; lotFlash.until = 0; }
+    }, 2600);
+  }
 
   function cockpitAttentionItem(lots) {
     const { targetShift } = getFilters();
@@ -966,7 +1008,7 @@ const Cockpit = (() => {
     return { kind: 'clear', fleet: fleetAtt, lot: null };
   }
 
-  function cockpitAttentionStripHtml(item, scopeLabel) {
+  function cockpitAttentionStripHtml(item, scopeLabel, pulseDivergence) {
     const label = `Atenção agora · ${scopeLabel}`;
     if (item.kind === 'clear') {
       const n = item.fleet ? item.fleet.trackedCount : 0;
@@ -981,14 +1023,14 @@ const Cockpit = (() => {
     }
     if (item.kind === 'divergence') {
       const lot = item.lot;
-      return `<article class="card card-hero attention-strip attention-divergence">
+      return `<article class="card card-hero attention-strip attention-divergence${pulseDivergence ? ' attention-pulse-once' : ''}">
         <div class="attention-strip-inner">
           <div>
             <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
             <strong style="font-size:1rem;">${iconSvg('triangle-alert', 18)} Lote ${escapeHtml(lot.name)} · ${escapeHtml(lot.model)} com divergência — ${escapeHtml(lot.item)}: enviado ${lot.sent}, recebido ${lot.received}.</strong>
             <div style="font-size:.82rem;opacity:.85;">Conferir o lançamento antes de fechar o turno.</div>
           </div>
-          <button type="button" class="button" data-attention-action="lote">Ver lote</button>
+          <button type="button" class="button" data-attention-action="lote" data-lot-name="${escapeHtml(lot.name)}" data-lot-model="${escapeHtml(lot.model)}">Ver lote</button>
         </div>
       </article>`;
     }
@@ -1029,13 +1071,11 @@ const Cockpit = (() => {
     host.addEventListener('click', (e) => {
       const btn = e.target && e.target.closest ? e.target.closest('[data-attention-action]') : null;
       if (!btn) return;
-      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (btn.dataset.attentionAction === 'frota') {
         const navBtn = document.querySelector('[data-view="frotas"]');
         if (navBtn) navBtn.click();
       } else if (btn.dataset.attentionAction === 'lote') {
-        const grid = document.getElementById('cockpitLotsGrid');
-        if (grid) grid.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+        revealLotCard(btn.dataset.lotName, btn.dataset.lotModel);
       }
     });
     view.insertAdjacentElement('afterbegin', host);
@@ -1056,7 +1096,13 @@ const Cockpit = (() => {
         : `${item.kind}|${item.fleet.frota}|${item.fleet.totalMin}|${scopeLabel}`;
     if (host.dataset.attentionKey === key) return;
     host.dataset.attentionKey = key;
-    const html = cockpitAttentionStripHtml(item, scopeLabel);
+    // Pulso único só quando um lote divergente NOVO entra na faixa
+    // (identidade nome|modelo). Mesmo lote com furo maior re-renderiza
+    // sem pulsar; divergência que some e volta pulsa de novo.
+    const divergenceId = item.kind === 'divergence' ? lotKeyOf(item.lot.name, item.lot.model) : '';
+    const pulseDivergence = !!divergenceId && divergenceId !== lastAttentionDivergenceId;
+    lastAttentionDivergenceId = divergenceId;
+    const html = cockpitAttentionStripHtml(item, scopeLabel, pulseDivergence);
     if (!host.innerHTML.trim()) { host.innerHTML = html; return; }
     host.classList.add('attention-swapping');
     if (host._attentionTimer) window.clearTimeout(host._attentionTimer);
@@ -2291,9 +2337,13 @@ const Cockpit = (() => {
   }
 
   // Resumo curto visível no bloco recolhível fechado (Cockpit enxuto).
-  function setFoldSummary(id, text) {
+  // tone: 'danger' | 'warn' pinta o resumo (classes já existentes).
+  function setFoldSummary(id, text, tone) {
     const elx = el(id);
-    if (elx) elx.textContent = text || '';
+    if (!elx) return;
+    elx.textContent = text || '';
+    elx.classList.toggle('fold-summary-danger', tone === 'danger');
+    elx.classList.toggle('fold-summary-warn', tone === 'warn');
   }
 
   function renderKpis(dayRecords, lots) {
@@ -2349,7 +2399,12 @@ const Cockpit = (() => {
       const sent = lot.items.reduce((acc, c) => acc + c.sent, 0);
       return meta > 0 && sent >= meta;
     }).length;
-    setFoldSummary('cockpitLotsSummary', `${lots.length} lote(s) · ${doneCount} concluído(s)`);
+    const divergentCount = lots.filter((lot) => lot.items.some((c) => c.stock < 0)).length;
+    if (divergentCount) {
+      setFoldSummary('cockpitLotsSummary', `${lots.length} lote(s) · ${divergentCount} com divergência`, 'danger');
+    } else {
+      setFoldSummary('cockpitLotsSummary', `${lots.length} lote(s) · ${doneCount} concluído(s)`);
+    }
     setContainerHtml(container, lots.map((lot) => {
       const sentTotal = lot.items.reduce((s, c) => s + c.sent, 0);
       const recvTotal = lot.items.reduce((s, c) => s + c.received, 0);
@@ -2357,12 +2412,15 @@ const Cockpit = (() => {
       const pctSent = metaTotal > 0 ? Math.min(100, Math.round((sentTotal / metaTotal) * 100)) : 0;
       const pctRecv = metaTotal > 0 ? Math.min(100, Math.round((recvTotal / metaTotal) * 100)) : 0;
       const done = metaTotal > 0 && sentTotal >= metaTotal;
+      const divergent = lot.items.some((c) => c.stock < 0);
+      const lotKey = lotKeyOf(lot.name, lot.model);
+      const flashing = lotFlash.key === lotKey && Date.now() < lotFlash.until;
 
       return `
-        <article class="pending-lot">
+        <article class="pending-lot${divergent ? ' row-exception lot-divergent' : ''}${flashing ? ' lot-highlight-flash' : ''}" data-lot-key="${escapeHtml(lotKey)}" data-lot-name="${escapeHtml(lot.name)}" data-lot-model="${escapeHtml(lot.model)}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-            <strong style="font-size:.95rem;">${escapeHtml(lot.name)} · ${escapeHtml(lot.model)}${lot.shift ? ` (${escapeHtml(lot.shift)})` : ''}</strong>
-            <span class="status-tag ${done ? 'ok' : ''}">Piso: ${sentTotal}/${metaTotal} (${pctSent}%) · Est: ${recvTotal}/${metaTotal} (${pctRecv}%)</span>
+            <strong style="font-size:.95rem;">${escapeHtml(lot.name)} · ${escapeHtml(lot.model)}${lot.shift ? ` (${escapeHtml(lot.shift)})` : ''}${divergent ? ` <span class="status-tag lot-divergence-badge">${iconSvg('triangle-alert', 12)} Divergência</span>` : ''}</strong>
+            <span class="status-tag ${done && !divergent ? 'ok' : ''}">Piso: ${sentTotal}/${metaTotal} (${pctSent}%) · Est: ${recvTotal}/${metaTotal} (${pctRecv}%)</span>
           </div>
           <div class="pending-track" style="margin-bottom:8px;"><span style="width:${pctSent}%"></span></div>
           <div style="display:grid;gap:4px;font-size:.82rem;">
