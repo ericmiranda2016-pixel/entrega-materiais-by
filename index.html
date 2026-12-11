@@ -1036,7 +1036,20 @@
       .screen.entering .card { animation: none; }
       .screen-leaving { transition: none; }
       .nav-pill { transition: none; }
+      .sla-ring-progress { transition: none; }
+      .sla-ring-critical .sla-ring-progress { animation: none; }
     }
+
+    /* B2 (P1): anel de SLA no card de frota. */
+    .sla-ring { position: relative; width: 64px; height: 64px; flex: none; }
+    .sla-ring-svg { width: 64px; height: 64px; transform: rotate(-90deg); display: block; }
+    .sla-ring-track { fill: none; stroke: var(--border); stroke-width: 6; }
+    .sla-ring-progress { fill: none; stroke-width: 6; stroke-linecap: round; transition: stroke-dashoffset 1s linear, stroke 240ms ease; }
+    .sla-ring-ok .sla-ring-progress { stroke: var(--byd-cyan); }
+    .sla-ring-warn .sla-ring-progress { stroke: #F59E0B; }
+    .sla-ring-critical .sla-ring-progress { stroke: #EF4444; animation: sla-pulse 1.2s ease-in-out infinite; }
+    .sla-ring-time { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-family: monospace; font-size: .78rem; font-weight: 900; white-space: nowrap; }
+    @keyframes sla-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
 
     .modal {
       width: min(92vw, 440px);

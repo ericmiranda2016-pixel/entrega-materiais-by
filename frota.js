@@ -442,6 +442,18 @@ const Frota = (() => {
     }
   }
 
+  // B2 (P1): geometria do anel de SLA (r=26 → circunferência 163,36).
+  const SLA_RING_CIRCUMFERENCE = 163.36;
+  function slaRingOffset(pctSla) {
+    const pct = Math.min(100, Math.max(0, Number(pctSla) || 0));
+    return (SLA_RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
+  }
+  function slaRingBand(totalMin) {
+    if (totalMin >= CYCLE_SLA_LIMIT_MIN) return 'critical';
+    if (totalMin >= CYCLE_SLA_WARN_MIN) return 'warn';
+    return 'ok';
+  }
+
   function startTicker() {
     if (tickerId) return;
     tickerId = setInterval(() => {
@@ -449,6 +461,19 @@ const Frota = (() => {
         const start = node.getAttribute('data-frota-timer');
         const offset = Number(node.getAttribute('data-frota-offset') || 0);
         if (start) node.textContent = formatElapsed(start, offset);
+      });
+      // B2 (P1): atualiza o anel de SLA a cada tick (1 s, linear).
+      document.querySelectorAll('[data-sla-ring]').forEach((node) => {
+        const start = node.getAttribute('data-sla-ring');
+        const offset = Number(node.getAttribute('data-sla-offset') || 0);
+        if (!start) return;
+        const totalSec = elapsedSeconds(start) + offset;
+        const totalMin = totalSec / 60;
+        const circle = node.querySelector('.sla-ring-progress');
+        if (circle) circle.style.strokeDashoffset = slaRingOffset(Math.min(100, (totalMin / CYCLE_SLA_LIMIT_MIN) * 100));
+        const band = slaRingBand(totalMin);
+        node.classList.remove('sla-ring-ok', 'sla-ring-warn', 'sla-ring-critical');
+        node.classList.add(`sla-ring-${band}`);
       });
     }, 1000);
   }
@@ -1779,30 +1804,32 @@ const Frota = (() => {
             // Bloco visual dos 3 tempos (quando a frota está em ciclo de entrega/retorno)
             const threeStagesBlockHtml = cycle.isTrackedCycle ? `
               <div style="margin-top:10px;padding:10px;border-radius:10px;background:rgba(0,0,0,.22);border:1px solid var(--border);">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;">
                   <span style="font-size:.74rem;font-weight:800;text-transform:uppercase;opacity:.85;">Ciclo Total (Meta ≤ ${CYCLE_SLA_LIMIT_MIN}m)</span>
-                  <strong style="font-family:monospace;font-size:1.15rem;color:${accentColor};"
-                    data-frota-timer="${esc(f.etapa_inicio)}" data-frota-offset="${cycle.priorSec}">
-                    ${formatSecondsMMSS(cycle.totalSec)}
-                  </strong>
-                </div>
-
-                <div class="pending-track" style="height:8px;margin-bottom:8px;">
-                  <span style="width:${cycle.pctSla}%;background:${accentColor};"></span>
+                  <div class="sla-ring sla-ring-${cycle.severity.toLowerCase()}" data-sla-ring="${esc(f.etapa_inicio)}" data-sla-offset="${cycle.priorSec}">
+                    <svg class="sla-ring-svg" viewBox="0 0 64 64" aria-hidden="true">
+                      <circle class="sla-ring-track" cx="32" cy="32" r="26"></circle>
+                      <circle class="sla-ring-progress" cx="32" cy="32" r="26" stroke-dasharray="163.36" stroke-dashoffset="${slaRingOffset(cycle.pctSla)}"></circle>
+                    </svg>
+                    <strong class="sla-ring-time" data-frota-timer="${esc(f.etapa_inicio)}" data-frota-offset="${cycle.priorSec}">${formatSecondsMMSS(cycle.totalSec)}</strong>
+                  </div>
                 </div>
 
                 <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center;">
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'EM_ROTA' ? '#F59E0B' : 'var(--border)'};">
                     <div style="font-size:.66rem;opacity:.75;font-weight:700;">1. SAÍDA</div>
                     <strong style="font-size:.88rem;">${cycle.transitoMin} min</strong>
+                    <div class="pending-track" style="height:5px;margin-top:5px;"><span style="width:${Math.min(100, Math.round((cycle.transitoMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:#F59E0B;"></span></div>
                   </div>
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'DESCARREGANDO' ? '#A855F7' : 'var(--border)'};">
                     <div style="font-size:.66rem;opacity:.75;font-weight:700;">2. DESCARGA</div>
                     <strong style="font-size:.88rem;color:${cycle.descargaMin >= 25 ? '#FCA5A5' : 'inherit'};">${cycle.descargaMin} min</strong>
+                    <div class="pending-track" style="height:5px;margin-top:5px;"><span style="width:${Math.min(100, Math.round((cycle.descargaMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:#A855F7;"></span></div>
                   </div>
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'RETORNANDO' ? '#2DD4BF' : 'var(--border)'};">
                     <div style="font-size:.66rem;opacity:.75;font-weight:700;">3. RETORNO</div>
                     <strong style="font-size:.88rem;">${cycle.retornoMin} min</strong>
+                    <div class="pending-track" style="height:5px;margin-top:5px;"><span style="width:${Math.min(100, Math.round((cycle.retornoMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:#2DD4BF;"></span></div>
                   </div>
                 </div>
 
