@@ -1736,7 +1736,8 @@
     } else if (pending.length) {
       status.textContent = `● Enviando ${pending.length} pendência(s)...`;
     } else if (DB.isRealtimeConnected()) {
-      status.innerHTML = '<span class="status-dot dot-live"></span> Tempo Real (&lt;0,3s)';
+      // Selo limpo (11/12/2026): só "Sincronizado", sem tempo/latência.
+      status.innerHTML = '<span class="status-dot dot-live"></span> Sincronizado';
     } else {
       status.innerHTML = '<span class="status-dot dot-ok"></span> Sincronizado';
     }
