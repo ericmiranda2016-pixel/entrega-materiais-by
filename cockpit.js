@@ -34,6 +34,8 @@ const Cockpit = (() => {
   // dateManuallySet = usuário trocou a data na mão (nunca sobrescrever).
   let lastAutoDateShift = null;
   let dateManuallySet = false;
+  // A4: trava reentrância do "Finalizar turno" enquanto grava.
+  let finalizingReport = false;
   let lastGeneratedPng = {
     dataUrl: '',
     filename: 'cockpit-byd.png',
@@ -478,6 +480,18 @@ const Cockpit = (() => {
     if (copyBtn) {
       copyBtn.addEventListener('click', copyBilingualReport);
     }
+    // A4: botão "Finalizar turno" ao lado do copiar — criado aqui para não
+    // tocar o index.html (nenhum ID existente muda).
+    if (copyBtn && !el('finalizeTurnoBtn')) {
+      const finalizeBtn = document.createElement('button');
+      finalizeBtn.id = 'finalizeTurnoBtn';
+      finalizeBtn.type = 'button';
+      finalizeBtn.className = 'button button-success';
+      finalizeBtn.textContent = '✅ Finalizar turno';
+      finalizeBtn.addEventListener('click', handleFinalizeTurno);
+      copyBtn.insertAdjacentElement('afterend', finalizeBtn);
+    }
+    updateFinalizeButtonState();
   }
 
   function copyText(text) {
@@ -498,6 +512,92 @@ const Cockpit = (() => {
     ta.select();
     try { document.execCommand('copy'); } catch (_) {}
     ta.remove();
+  }
+
+  // A4 — relatório final gravado (relatorios_turno). Um dia operacional +
+  // um turno = um relatório final; gerar de novo mostra o gravado.
+  function readBilingualText() {
+    const box = el('cockpitBilingualCard');
+    return box ? (box.value !== undefined ? box.value : box.textContent) : '';
+  }
+
+  function findSavedReportForFilter() {
+    if (typeof DB === 'undefined' || typeof DB.getCachedRelatorios !== 'function') return null;
+    const { targetDate, targetShift } = getFilters();
+    if (targetShift === 'ALL') return null;
+    return (DB.getCachedRelatorios() || []).find((r) =>
+      r.Data_Operacional === targetDate && normTurn(r.Turno) === targetShift) || null;
+  }
+
+  function formatSavedTime(iso) {
+    const d = iso ? new Date(iso) : null;
+    if (!d || Number.isNaN(d.getTime())) return '';
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  function updateFinalizeButtonState() {
+    const btn = el('finalizeTurnoBtn');
+    if (!btn) return;
+    btn.disabled = finalizingReport;
+    if (finalizingReport) {
+      btn.textContent = '⏳ Gravando...';
+      return;
+    }
+    const saved = findSavedReportForFilter();
+    btn.textContent = saved ? '✅ Final gravado' : '✅ Finalizar turno';
+  }
+
+  async function handleFinalizeTurno() {
+    if (finalizingReport) return;
+    if (typeof DB === 'undefined' || typeof DB.sendOrQueue !== 'function') {
+      showToast('⚠️ Banco indisponível no momento. Tente de novo.');
+      return;
+    }
+    const { targetDate, targetShift } = getFilters();
+    if (targetShift === 'ALL') {
+      showToast('Selecione um turno no filtro antes de finalizar.');
+      return;
+    }
+    const text = readBilingualText();
+    if (!text.trim()) {
+      showToast('Nada para finalizar: o resumo bilíngue está vazio.');
+      return;
+    }
+    finalizingReport = true;
+    updateFinalizeButtonState();
+    try {
+      const res = await DB.sendOrQueue({
+        action: 'gravar_relatorio_turno',
+        Data_Operacional: targetDate,
+        Turno: targetShift,
+        Resumo: text
+      });
+      if (res && res.existed && res.relatorio) {
+        const saved = res.relatorio;
+        const box = el('cockpitBilingualCard');
+        if (box) {
+          if ('value' in box) box.value = saved.Resumo;
+          else box.textContent = saved.Resumo;
+        }
+        const when = formatSavedTime(saved.Gerado_Em);
+        showToast(`✅ Relatório final já gravado por ${saved.Gerado_Por || 'alguém da liderança'}${when ? ` às ${when}` : ''} — mostrando o gravado.`);
+      } else {
+        showToast('✅ Relatório final gravado no banco.');
+      }
+      try { await DB.sincronizarLeitura(); } catch (_) {}
+    } catch (err) {
+      const msg = String((err && err.message) || err || '');
+      if (msg.includes('NETWORK_ERROR') || msg.includes('sem conexão')) {
+        showToast('Sem internet. O relatório final será gravado ao reconectar.');
+      } else {
+        showToast(`⚠️ Não consegui gravar o relatório final: ${msg || 'erro desconhecido'}`);
+      }
+    } finally {
+      finalizingReport = false;
+      updateFinalizeButtonState();
+    }
   }
 
   function copyBilingualReport() {
@@ -2125,6 +2225,8 @@ const Cockpit = (() => {
     renderDriverProductivity(dayRecords);
     renderBilingualSummary(dayRecords, lots);
     renderAuditTable(allDayRecords);
+    // A4: reflete se já existe relatório final gravado para o filtro atual.
+    updateFinalizeButtonState();
 
     if (el('cockpitImagePreviewCard') && !el('cockpitImagePreviewCard').hidden) {
       generateReportImage(lastGeneratedPng.mode, lastGeneratedPng.theme, false, false);

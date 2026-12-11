@@ -36,6 +36,7 @@ const DB = (() => {
   const ENTRADAS_ESTOQUE_CACHE_KEY = 'Entradas_Estoque';
   const ESTOQUE_SALDO_CACHE_KEY = 'Estoque_Saldo';
   const PASSAGENS_TURNO_CACHE_KEY = 'Passagens_Turno';
+  const RELATORIOS_TURNO_CACHE_KEY = 'Relatorios_Turno';
 
   const ALLOWED_ROLES = ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA', 'ESTOQUISTA'];
 
@@ -1849,6 +1850,48 @@ const DB = (() => {
         return { ok: true, mensagem: 'Recebimento confirmado.', passagem_id: passagemId };
       }
 
+      if (action === 'gravar_relatorio_turno') {
+        // A4 — relatório final gravado (relatorios_turno). Um dia operacional
+        // + um turno = um relatório final; gerar de novo mostra o gravado.
+        assertPermission(isAdmin || isLeader || isSupport, 'Apenas Liderança, Suporte ou Admin Geral podem finalizar o turno.');
+        const dataOperacional = String(payload.Data_Operacional || payload.data_operacional || '').trim();
+        const turnoKey = turnKey(payload.Turno || payload.turno || '');
+        const resumo = String(payload.Resumo || payload.resumo || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataOperacional)) {
+          throw new Error('Data operacional inválida.');
+        }
+        if (turnoKey === 'ALL' || turnoKey === 'TODOS' || !turnoKey) {
+          throw new Error('Selecione um turno específico antes de finalizar.');
+        }
+        if (!resumo) {
+          throw new Error('Resumo do relatório vazio.');
+        }
+        const turno = normalizeShiftForSql(payload.Turno || payload.turno);
+        const actor = getCurrentActor();
+        const query = `relatorios_turno?select=*&data_operacional=eq.${encodeURIComponent(dataOperacional)}&turno=eq.${encodeURIComponent(turno)}&limit=1`;
+        const existing = await restRequest(query);
+        if (Array.isArray(existing) && existing.length) {
+          return { ok: true, existed: true, relatorio: mapRelatorioTurnoRow(existing[0]) };
+        }
+        try {
+          const created = await restRequest('relatorios_turno', {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: { data_operacional: dataOperacional, turno, resumo, gerado_por: actor }
+          });
+          const row = Array.isArray(created) && created.length ? created[0] : created;
+          return { ok: true, existed: false, relatorio: mapRelatorioTurnoRow(row) };
+        } catch (err) {
+          // Corrida: outro aparelho gravou o mesmo (data, turno) no meio do
+          // caminho — a unique do banco barrou; devolve o gravado.
+          const again = await restRequest(query).catch(() => []);
+          if (Array.isArray(again) && again.length) {
+            return { ok: true, existed: true, relatorio: mapRelatorioTurnoRow(again[0]) };
+          }
+          throw err;
+        }
+      }
+
       throw apiError(`Ação desconhecida: ${payload.action}`, 'INVALID_ACTION');
     } catch (error) {
       if (isAuthorizationError(error)) throw error;
@@ -1999,6 +2042,25 @@ const DB = (() => {
     return readArray(PASSAGENS_TURNO_CACHE_KEY, []);
   }
 
+  // A4 — relatório final gravado (relatorios_turno). Um dia operacional +
+  // um turno = um relatório final (unique no banco); gerar de novo mostra
+  // o gravado, nunca cria um segundo.
+  function mapRelatorioTurnoRow(row) {
+    const r = row || {};
+    return {
+      id: r.id ?? r.ID ?? null,
+      Data_Operacional: r.data_operacional || r.Data_Operacional || '',
+      Turno: r.turno || r.Turno || '',
+      Resumo: r.resumo || r.Resumo || '',
+      Gerado_Por: r.gerado_por || r.Gerado_Por || '',
+      Gerado_Em: r.gerado_em || r.Gerado_Em || ''
+    };
+  }
+
+  function getCachedRelatorios() {
+    return readArray(RELATORIOS_TURNO_CACHE_KEY, []);
+  }
+
   function offlineSnapshot() {
     return {
       Config_Usuarios: getCachedUsers(),
@@ -2014,6 +2076,7 @@ const DB = (() => {
       Entradas_Estoque: getCachedEntradas(),
       Estoque_Saldo: getCachedEstoqueSaldo(),
       Passagens_Turno: getCachedPassagens(),
+      Relatorios_Turno: getCachedRelatorios(),
       offline: true
     };
   }
@@ -2056,7 +2119,8 @@ const DB = (() => {
           configFrotaData,
           entradasEstoqueData,
           estoqueSaldoData,
-          passagensTurnoData
+          passagensTurnoData,
+          relatoriosTurnoData
         ] = await Promise.all([
           skipHeavyRecords
             ? Promise.resolve(getCachedUsers())
@@ -2090,7 +2154,10 @@ const DB = (() => {
             : restRequest('estoque_saldo?select=*&order=nome_lote.asc').catch(() => []),
           isDriver
             ? Promise.resolve([])
-            : restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20').catch(() => [])
+            : restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20').catch(() => []),
+          isDriver
+            ? Promise.resolve([])
+            : restRequest('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc&limit=30').catch(() => [])
         ]);
 
         const users = skipHeavyRecords ? getCachedUsers() : (usersData || []).map(mapUserRow);
@@ -2104,6 +2171,7 @@ const DB = (() => {
         const entradasEstoque = isDriver ? getCachedEntradas() : (entradasEstoqueData || []).map(mapEntradaEstoqueRow);
         const estoqueSaldo = isDriver ? getCachedEstoqueSaldo() : (estoqueSaldoData || []).map(mapEstoqueSaldoRow);
         const passagensTurno = isDriver ? getCachedPassagens() : (passagensTurnoData || []).map(mapPassagemTurnoRow);
+        const relatoriosTurno = isDriver ? getCachedRelatorios() : (relatoriosTurnoData || []).map(mapRelatorioTurnoRow);
 
         if (!skipHeavyRecords) {
           localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
@@ -2116,6 +2184,7 @@ const DB = (() => {
           localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(entradasEstoque));
           localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(estoqueSaldo));
           localStorage.setItem(PASSAGENS_TURNO_CACHE_KEY, JSON.stringify(passagensTurno));
+          localStorage.setItem(RELATORIOS_TURNO_CACHE_KEY, JSON.stringify(relatoriosTurno));
         }
         if (!isEstoquista) {
           localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(resources));
@@ -2137,6 +2206,7 @@ const DB = (() => {
           Entradas_Estoque: entradasEstoque,
           Estoque_Saldo: estoqueSaldo,
           Passagens_Turno: passagensTurno,
+          Relatorios_Turno: relatoriosTurno,
           offline: false
         };
       } catch (err) {
@@ -2243,6 +2313,7 @@ const DB = (() => {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'config_frota' }, triggerFastSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'estoque_saldo' }, triggerFastSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'passagens_turno' }, triggerFastSync)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'relatorios_turno' }, triggerFastSync)
         .subscribe((status) => {
           realtimeConnected = status === 'SUBSCRIBED';
           if (realtimeConnected) {
@@ -2310,6 +2381,7 @@ const DB = (() => {
     getCachedEntradas,
     getCachedEstoqueSaldo,
     getCachedPassagens,
+    getCachedRelatorios,
     sincronizarLeitura,
     subscribeRealtime,
     stopRealtime,
