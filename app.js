@@ -542,6 +542,7 @@
     if (driver) {
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       if (el('motoristaView')) el('motoristaView').classList.add('active');
+      moveNavPill();
       return;
     }
 
@@ -554,6 +555,7 @@
         button.classList.toggle('active', button.dataset.view === 'operation')
       );
     }
+    moveNavPill();
   }
 
   function showApp() {
@@ -2913,6 +2915,27 @@
     }
   }
 
+  // B1 (P3): pill da nav, saída em fade e volta à raiz.
+  let pendingScreenSwitch = null;
+
+  function prefersReducedMotion() {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  function moveNavPill() {
+    const pill = el('navPill');
+    const inner = el('navInner');
+    if (!pill || !inner) return;
+    const active = inner.querySelector('.nav-button.active:not([hidden])');
+    if (!active || (el('bottomNav') && el('bottomNav').hidden)) {
+      pill.style.opacity = '0';
+      return;
+    }
+    pill.style.opacity = '1';
+    pill.style.left = `${active.offsetLeft}px`;
+    pill.style.width = `${active.offsetWidth}px`;
+  }
+
   function mudarAba(view) {
     if (!session) {
       showLogin('Faça login para acessar o sistema.');
@@ -2922,12 +2945,14 @@
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       if (el('motoristaView')) el('motoristaView').classList.add('active');
       if (window.Frota && typeof Frota.render === 'function') Frota.render();
+      window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
       return true;
     }
     if (view === 'estoque' && !canOpenEstoque()) {
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       el('operationView').classList.add('active');
       document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === 'operation'));
+      moveNavPill();
       showToast('Acesso ao Estoque restrito.', 4500);
       return false;
     }
@@ -2935,6 +2960,7 @@
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       el('operationView').classList.add('active');
       document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === 'operation'));
+      moveNavPill();
       showToast('Acesso restrito a Liderança, Suporte ou Admin Geral.', 4500);
       return false;
     }
@@ -2942,6 +2968,7 @@
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       el('operationView').classList.add('active');
       document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === 'operation'));
+      moveNavPill();
       showToast('Acesso restrito a ADMIN_GERAL ou LIDER_TURNO.', 4500);
       return false;
     }
@@ -2953,28 +2980,59 @@
       settings: 'settingsView'
     };
     if (!views[view] || !el(views[view])) return false;
-    document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
-    el(views[view]).classList.add('active');
-    document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
-    if (view === 'estoque' && window.Estoque && typeof Estoque.init === 'function') {
-      Estoque.init(session, buildCurrentSnapshot());
+    const target = el(views[view]);
+    // B1 (P3): tocar na aba ativa volta à raiz — e cancela uma troca em curso.
+    if (target.classList.contains('active')) {
+      clearTimeout(pendingScreenSwitch);
+      pendingScreenSwitch = null;
+      window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+      return true;
     }
-    if (view === 'cockpit' && window.Cockpit && typeof Cockpit.update === 'function') {
-      Cockpit.update(scopedRecordsForShift(), cockpitContext());
-    }
-    if (view === 'frotas' && window.Frota && typeof Frota.init === 'function') {
-      Frota.init(session, {
-        Cadastro_Recursos_Turno: allResources,
-        Frotas_Patio: DB.getCachedFrotasPatio(),
-        Ciclos_Viagens: DB.getCachedCiclosViagens(),
-        Config_Frota: DB.getCachedConfigFrota()
+    clearTimeout(pendingScreenSwitch);
+    pendingScreenSwitch = null;
+    const activate = () => {
+      document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
+      target.classList.add('active');
+      document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
+      moveNavPill();
+      // B1 (P3): entrada escalonada dos cards — stagger de 40 ms, teto 400 ms.
+      target.querySelectorAll('.card').forEach((card, index) => {
+        card.style.setProperty('--i', String(Math.min(index, 10)));
       });
-    }
-    if (view === 'settings') {
-      renderAccess();
-      fillGovernanceForm();
-      renderUsers();
-      renderResources();
+      target.classList.add('entering');
+      setTimeout(() => target.classList.remove('entering'), 700);
+      if (view === 'estoque' && window.Estoque && typeof Estoque.init === 'function') {
+        Estoque.init(session, buildCurrentSnapshot());
+      }
+      if (view === 'cockpit' && window.Cockpit && typeof Cockpit.update === 'function') {
+        Cockpit.update(scopedRecordsForShift(), cockpitContext());
+      }
+      if (view === 'frotas' && window.Frota && typeof Frota.init === 'function') {
+        Frota.init(session, {
+          Cadastro_Recursos_Turno: allResources,
+          Frotas_Patio: DB.getCachedFrotasPatio(),
+          Ciclos_Viagens: DB.getCachedCiclosViagens(),
+          Config_Frota: DB.getCachedConfigFrota()
+        });
+      }
+      if (view === 'settings') {
+        renderAccess();
+        fillGovernanceForm();
+        renderUsers();
+        renderResources();
+      }
+    };
+    const current = document.querySelector('.screen.active');
+    if (current && current !== target && !prefersReducedMotion()) {
+      // B1 (P3): saída em fade de 120 ms antes de entrar a próxima tela.
+      current.classList.add('screen-leaving');
+      pendingScreenSwitch = setTimeout(() => {
+        current.classList.remove('screen-leaving');
+        pendingScreenSwitch = null;
+        activate();
+      }, 120);
+    } else {
+      activate();
     }
     return true;
   }
@@ -3322,6 +3380,7 @@
     );
     window.addEventListener('online', updateSyncStatusOnOnline);
     window.addEventListener('offline', updateSyncStatus);
+    window.addEventListener('resize', moveNavPill);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') silentSync();
       else persistTripDraft();

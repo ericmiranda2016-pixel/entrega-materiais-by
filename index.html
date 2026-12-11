@@ -510,8 +510,32 @@
       gap: 14px;
     }
 
+    @keyframes screen-enter {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @keyframes card-enter {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    /* B1 (P3): entrada da tela — fade + translateY(8px), 240 ms. */
     .screen.active {
       display: flex;
+      animation: screen-enter 240ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    /* B1 (P3): saída da tela anterior — fade de 120 ms antes da troca. */
+    .screen-leaving {
+      opacity: 0;
+      transition: opacity 120ms cubic-bezier(0.3, 0, 1, 1);
+    }
+
+    /* B1 (P3): cards entram em cascata — stagger de 40 ms, teto 400 ms (--i, teto 10). */
+    .screen.entering .card {
+      animation: card-enter 240ms cubic-bezier(0.2, 0, 0, 1) backwards;
+      animation-delay: calc(var(--i, 0) * 40ms);
     }
 
     .card {
@@ -964,13 +988,32 @@
     }
 
     .nav-inner {
+      position: relative;
       max-width: 980px;
       margin: 0 auto;
       display: grid;
       gap: 8px;
     }
 
+    /* B1 (P3): pill deslizante da nav — segue o botão ativo em 240 ms. */
+    .nav-pill {
+      position: absolute;
+      top: 0;
+      left: 0;
+      height: 100%;
+      width: 0;
+      border-radius: 10px;
+      background: var(--byd-cyan-soft);
+      border: 1px solid var(--byd-cyan-border);
+      transition: left 240ms cubic-bezier(0.2, 0, 0, 1), width 240ms cubic-bezier(0.2, 0, 0, 1), opacity 150ms ease;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0;
+    }
+
     .nav-button {
+      position: relative;
+      z-index: 1;
       min-height: 44px;
       border-radius: 10px;
       border: 1px solid transparent;
@@ -981,10 +1024,18 @@
       cursor: pointer;
     }
 
+    /* B1 (P3): o fundo do ativo agora é o pill — o botão só muda o texto. */
     .nav-button.active {
-      background: var(--byd-cyan-soft);
-      border-color: var(--byd-cyan-border);
+      background: transparent;
+      border-color: transparent;
       color: var(--byd-cyan-text);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .screen.active { animation: none; }
+      .screen.entering .card { animation: none; }
+      .screen-leaving { transition: none; }
+      .nav-pill { transition: none; }
     }
 
     .modal {
@@ -1469,6 +1520,7 @@
     <!-- NAVEGAÇÃO INFERIOR -->
     <nav id="bottomNav" class="bottom-nav">
       <div id="navInner" class="nav-inner">
+        <span id="navPill" class="nav-pill" aria-hidden="true"></span>
         <button class="nav-button active" type="button" data-view="operation">📦 Operação</button>
         <button class="nav-button estoque-only" type="button" data-view="estoque" hidden>📥 Estoque</button>
         <button class="nav-button cockpit-only" type="button" data-view="cockpit" hidden>📊 Cockpit</button>
