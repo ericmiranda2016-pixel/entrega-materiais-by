@@ -1113,7 +1113,7 @@
     activeLots.forEach((lot) => ensure(lot.name, lot.model, lot));
     records.forEach((record) => {
       const progress = ensure(record.Nome_Lote, record.Modelo_Base);
-      if (normalizeDate(record.Data_Ref, record.DataHora) === dateRef()) progress.MovidoHoje = true;
+      if (normalizeDate(record.Data_Ref, record.DataHora, record.Turno) === dateRef(new Date(), record.Turno)) progress.MovidoHoje = true;
       if (record.Status === 'ESTORNADO') return;
       const component = progress.Itens.find((item) =>
         item.Componente.toLocaleLowerCase('pt-BR') === String(record.Componente || '').toLocaleLowerCase('pt-BR')
@@ -1517,9 +1517,18 @@
     updateQuantityDisplay();
   }
 
-  function dateRef(date = new Date()) {
+  // Data operacional: Turno C antes das 09:00 pertence ao dia
+  // anterior — mesma regra de cockpit.js/estoque.js/frota.js.
+  // Sem isso, apontamento de madrugada gravava data_ref do
+  // calendário e sumia do filtro do turno (revisão 11/12).
+  function dateRef(date = new Date(), shift = null) {
+    const effective = shift || (session ? currentShift() : '');
+    const d = new Date(date.getTime());
+    if (turnKey(effective) === 'C' && d.getHours() * 60 + d.getMinutes() < 9 * 60) {
+      d.setDate(d.getDate() - 1);
+    }
     const pad = (value) => String(value).padStart(2, '0');
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   }
 
   function nowParts() {
@@ -1694,17 +1703,17 @@
     );
   }
 
-  function normalizeDate(dateValue, dateTimeValue) {
+  function normalizeDate(dateValue, dateTimeValue, turno) {
     const match = String(dateValue || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (match) return `${match[1]}-${match[2]}-${match[3]}`;
     const date = new Date(dateTimeValue || dateValue);
-    return Number.isNaN(date.getTime()) ? '' : dateRef(date);
+    return Number.isNaN(date.getTime()) ? '' : dateRef(date, turno);
   }
 
   function renderHistory() {
     const today = dateRef();
     const history = records.filter((record) =>
-      normalizeDate(record.Data_Ref, record.DataHora) === today &&
+      normalizeDate(record.Data_Ref, record.DataHora, record.Turno) === today &&
       (currentShift() === 'Geral' || turnKey(record.Turno) === turnKey(currentShift()))
     ).sort((a, b) => String(b.DataHora || '').localeCompare(String(a.DataHora || '')));
     const container = el('historyList');
@@ -1746,13 +1755,17 @@
   function updateSyncStatus() {
     const status = el('syncStatus');
     let pending = [];
-    try { pending = DB.getQueue(); } catch (_) {}
+    let queueErrors = [];
+    try { pending = DB.getQueue().filter((item) => !item._queueError); } catch (_) {}
+    try { queueErrors = DB.getQueueErrors ? DB.getQueueErrors() : []; } catch (_) {}
     status.classList.toggle('offline', !navigator.onLine);
-    status.classList.toggle('pending', navigator.onLine && pending.length > 0);
+    status.classList.toggle('pending', navigator.onLine && (pending.length > 0 || queueErrors.length > 0));
     if (!navigator.onLine) {
       status.textContent = `● Offline · ${pending.length} na fila`;
     } else if (pending.length) {
       status.textContent = `● Enviando ${pending.length} pendência(s)...`;
+    } else if (queueErrors.length) {
+      status.textContent = `● ${queueErrors.length} lançamento(s) não enviado(s) — verifique`;
     } else if (DB.isRealtimeConnected()) {
       // Selo limpo (11/12/2026): só "Sincronizado", sem tempo/latência.
       status.innerHTML = '<span class="status-dot dot-live"></span> Sincronizado';
@@ -2636,7 +2649,8 @@
     el('userOriginalMatricula').value = editingUserOriginal;
     el('newUserMatricula').value = user.Matricula;
     el('newUserName').value = user.Nome;
-    el('newUserPin').value = String(user.PIN || '');
+    el('newUserPin').value = '';
+    el('newUserPin').placeholder = 'Deixe vazio para manter o PIN atual';
     el('newUserRole').value = user.Perfil;
     el('newUserShift').value = user.Turno_Vinculado;
     el('newUserActive').value = user.Ativo;
@@ -2651,7 +2665,6 @@
     const updated = {
       Matricula: String(payload.Matricula),
       Nome: String(payload.Nome),
-      PIN: String(payload.PIN),
       Perfil: String(payload.Perfil),
       Turno_Vinculado: String(payload.Turno_Vinculado),
       Ativo: String(payload.Ativo)
@@ -2753,9 +2766,12 @@
       Turno_Vinculado: isLeader() ? linkedShift() : el('newUserShift').value,
       Ativo: el('newUserActive').value
     };
-    if (!/^[A-Za-z0-9._-]{3,30}$/.test(payload.Matricula) ||
-        !payload.Nome || !/^\d{4}$/.test(payload.PIN)) {
-      showToast('Matrícula, nome e PIN de exatamente 4 dígitos são obrigatórios.');
+    const editingUser = Boolean(payload.Matricula_Original);
+    if (!/^[A-Za-z0-9._-]{3,30}$/.test(payload.Matricula) || !payload.Nome ||
+        (payload.PIN ? !/^\d{4}$/.test(payload.PIN) : !editingUser)) {
+      showToast(editingUser
+        ? 'Matrícula e nome são obrigatórios. PIN novo, se informado, precisa ter 4 dígitos.'
+        : 'Matrícula, nome e PIN de exatamente 4 dígitos são obrigatórios.');
       return;
     }
     const duplicate = DB.getCachedUsers().some((user) =>
@@ -3717,6 +3733,12 @@
       else if (action === 'scroll-components') scrollToEmptyTarget('componentGrid');
       else if (action === 'focus-resource') scrollToEmptyTarget('resourceName');
       else if (action === 'focus-stock-lot') scrollToEmptyTarget('estLotSelect');
+    });
+    window.addEventListener('byd:fila-offline-erro', (event) => {
+      const detail = event.detail || {};
+      if (detail.bestEffort) return;
+      showToast(`Lançamento não enviado: ${detail.message || 'verifique e lance novamente.'}`, 7000);
+      updateSyncStatus();
     });
     window.addEventListener('online', updateSyncStatusOnOnline);
     window.addEventListener('offline', updateSyncStatus);

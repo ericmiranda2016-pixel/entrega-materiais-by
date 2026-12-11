@@ -17,8 +17,20 @@ const DB = (() => {
   // Economia de Egress (Plano Free 5GB/mês): janela de leitura operacional em dias
   const DATA_WINDOW_DAYS_GESTAO = 3;
   const DATA_WINDOW_DAYS_MOTORISTA = 2;
-  const FALLBACK_POLL_INTERVAL_MS = 45000;
+  // Item 1 (revisão 11/12/2026): NÃO há polling de reserva no db.js.
+  // O único polling é o do app.js (backoff 15s→60s, só com realtime
+  // caído). Primeira carga = sincronizarLeitura() chamado pelo app;
+  // reconexão = listener 'online'/'visibilitychange' abaixo + polling
+  // do app. Dois pollings de snapshot completo estouravam o egress.
   const MAX_REALTIME_FAILURES = 2;
+  // Item 7: PIN só existe na consulta de autenticação (1 usuário).
+  // Snapshot/sync/cache de usuários NUNCA carregam a coluna pin.
+  const USUARIO_SELECT_SEM_PIN = 'matricula,nome,perfil,turno_vinculado,ativo';
+  const USUARIO_SELECT_AUTH = 'matricula,nome,pin,perfil,turno_vinculado,ativo';
+  const OFFLINE_LOGIN_KEY = 'byd_offline_login_v1';
+  // Item 5: evento consumível pela UI para qualquer falha definitiva
+  // da fila offline (ver getQueueErrors/clearQueueErrors).
+  const QUEUE_ERROR_EVENT = 'byd:fila-offline-erro';
 
   const CONFIG_KEY = 'byd_apps_script_url';
   const CACHE_KEY = 'byd_records_cache_v1';
@@ -52,12 +64,12 @@ const DB = (() => {
     { Turno: 'Turno C', Status: 'ABERTO', Atualizado_Por: 'Sistema', Atualizado_Em: '' }
   ];
 
-  const FALLBACK_USERS = [
-    { Matricula: '9165', Nome: 'Eric Miranda', PIN: '9165', Perfil: 'ADMIN_GERAL', Turno_Vinculado: 'TODOS', Ativo: 'SIM' },
-    { Matricula: '1001', Nome: 'Admin Reserva', PIN: '1234', Perfil: 'ADMIN_GERAL', Turno_Vinculado: 'TODOS', Ativo: 'SIM' },
-    { Matricula: '1002', Nome: 'Daniela Menezes', PIN: '2026', Perfil: 'LIDER_TURNO', Turno_Vinculado: 'Turno B', Ativo: 'SIM' },
-    { Matricula: '1003', Nome: 'Operador Pátio', PIN: '0000', Perfil: 'OPERADOR', Turno_Vinculado: 'Turno B', Ativo: 'SIM' }
-  ];
+  // Item 7 (revisão 11/12/2026): credenciais fixas hardcoded REMOVIDAS.
+  // Login online valida no banco; login offline só para quem já logou
+  // online neste aparelho (verificador local, sem PIN em texto claro —
+  // saveOfflineLoginVerifier/authenticateLocal). Sem cache e sem rede,
+  // não há login: era exatamente a porta dos fundos a fechar.
+  const FALLBACK_USERS = [];
 
   const FALLBACK_RESOURCES = [
     { ID_Recurso: 'seed-m1', Tipo: 'MOTORISTA', Nome: 'ANGELO', Turno_Vinculado: 'Turno B', Ativo: 'SIM' },
@@ -79,7 +91,6 @@ const DB = (() => {
   let realtimeFailures = 0;
   let realtimeBlockedByNetwork = false;
   let realtimeDebounceTimer = null;
-  let realtimePollingTimer = null;
   let lifecycleListenersBound = false;
   let lastRealtimeHandlers = { onSnapshotUpdate: null, onStatusChange: null };
   let syncInFlight = null;
@@ -245,15 +256,35 @@ const DB = (() => {
   // =========================================================================
   // 2. MAPEAMENTO DE LINHAS SQL <-> FORMATO DO APLICATIVO
   // =========================================================================
-  function mapUserRow(row) {
-    return {
+  // Por padrão SEM PIN (snapshot, cache, cadastros). Só a autenticação
+  // pede incluirPin — e mesmo ela devolve o usuário sem PIN para a UI.
+  function mapUserRow(row, incluirPin = false) {
+    const mapped = {
       Matricula: String(row.matricula || row.Matricula || '').trim(),
       Nome: String(row.nome || row.Nome || '').trim(),
-      PIN: String(row.pin || row.PIN || '').padStart(4, '0'),
       Perfil: String(row.perfil || row.Perfil || 'OPERADOR').toUpperCase(),
       Turno_Vinculado: String(row.turno_vinculado || row.Turno_Vinculado || 'Turno B'),
       Ativo: String(row.ativo || row.Ativo || 'SIM').toUpperCase()
     };
+    if (incluirPin) {
+      mapped.PIN = String(row.pin || row.PIN || '').padStart(4, '0');
+    }
+    return mapped;
+  }
+
+  // Remove PIN/pin de qualquer estrutura (cache legado, admin cache,
+  // sessão antiga) antes de ler/gravar no aparelho.
+  function stripPinDeep(value) {
+    if (Array.isArray(value)) return value.map(stripPinDeep);
+    if (value && typeof value === 'object') {
+      const out = {};
+      Object.keys(value).forEach((key) => {
+        if (key === 'PIN' || key === 'pin') return;
+        out[key] = stripPinDeep(value[key]);
+      });
+      return out;
+    }
+    return value;
   }
 
   function mapResourceRow(row) {
@@ -607,15 +638,17 @@ const DB = (() => {
       ? 'TODOS'
       : normalizeTurn(source.Turno_Vinculado || user.Turno_Vinculado || source.Turno);
     const turn = normalizeTurn(source.Turno || (perfil === 'ADMIN_GERAL' ? 'Turno B' : perfil === 'COORDENADOR' ? 'Geral' : linkedTurn));
+    const { PIN: _pinSessao, pin: _pinSessao2, ...sourceSemPin } = source;
+    const { PIN: _pinUser, pin: _pinUser2, ...userSemPin } = user;
     return {
-      ...source,
+      ...sourceSemPin,
       Matricula: matricula,
       Nome: nome,
       Perfil: perfil,
       Turno: turn,
       Turno_Vinculado: linkedTurn,
       user: {
-        ...user,
+        ...userSemPin,
         Matricula: matricula,
         Nome: nome,
         Nome_Completo: nome,
@@ -656,18 +689,31 @@ const DB = (() => {
   }
 
   function getAdminCache() {
-    try { return JSON.parse(localStorage.getItem(ADMIN_CACHE_KEY) || 'null'); }
-    catch (_) { return null; }
+    try {
+      const raw = localStorage.getItem(ADMIN_CACHE_KEY);
+      const parsed = JSON.parse(raw || 'null');
+      const clean = stripPinDeep(parsed);
+      // Migração: cache legado com PIN é regravado sem PIN na 1ª leitura.
+      if (raw && JSON.stringify(clean) !== raw) {
+        localStorage.setItem(ADMIN_CACHE_KEY, JSON.stringify(clean));
+      }
+      return clean;
+    } catch (_) { return null; }
   }
 
   function setAdminCache(data) {
-    localStorage.setItem(ADMIN_CACHE_KEY, JSON.stringify(data || {}));
+    localStorage.setItem(ADMIN_CACHE_KEY, JSON.stringify(stripPinDeep(data || {})));
   }
 
   function getCachedUsers() {
     const cached = readArray(USER_CACHE_KEY, []);
     const source = cached.length ? cached : FALLBACK_USERS;
-    return source.map(mapUserRow);
+    const mapped = source.map((row) => mapUserRow(row));
+    // Migração: se o cache legado tinha PIN, regrava sem PIN.
+    if (cached.some((row) => row && (row.PIN !== undefined || row.pin !== undefined))) {
+      try { localStorage.setItem(USER_CACHE_KEY, JSON.stringify(mapped)); } catch (_) {}
+    }
+    return mapped;
   }
 
   function getCachedResources() {
@@ -699,13 +745,65 @@ const DB = (() => {
     return '';
   }
 
+  // Verificador de login offline (item 7): guarda SÓ o usuário que
+  // logou online neste aparelho, sem PIN em texto claro. É um hash
+  // com salt (cyrb53 iterado) — PIN de 4 dígitos é fraco por natureza;
+  // o ganho é não expor PIN de todos nem o próprio em claro. A
+  // correção definitiva é autenticação no servidor (Supabase Auth/RLS).
+  function offlinePinHash(salt, matricula, pin) {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    const input = `${salt}|${matricula}|${pin}`;
+    for (let round = 0; round < 2000; round++) {
+      for (let i = 0; i < input.length; i++) {
+        const ch = input.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    }
+    return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+  }
+
+  function saveOfflineLoginVerifier(user, pin) {
+    try {
+      const salt = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      localStorage.setItem(OFFLINE_LOGIN_KEY, JSON.stringify({
+        Matricula: user.Matricula,
+        Nome: user.Nome,
+        Perfil: user.Perfil,
+        Turno_Vinculado: user.Turno_Vinculado,
+        Ativo: user.Ativo,
+        salt,
+        pinHash: offlinePinHash(salt, user.Matricula, pin),
+        atualizadoEm: new Date().toISOString()
+      }));
+    } catch (_) {}
+  }
+
+  function readOfflineLoginVerifier() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(OFFLINE_LOGIN_KEY) || 'null');
+      return parsed && parsed.Matricula && parsed.pinHash ? parsed : null;
+    } catch (_) { return null; }
+  }
+
   function authenticateLocal(matricula, pin, turno) {
-    const local = getCachedUsers().find((u) => {
-      if (u.Ativo !== 'SIM' || u.PIN !== pin) return false;
-      if (matricula) return u.Matricula === matricula;
-      return u.Perfil === 'MOTORISTA';
-    });
-    if (!local) throw apiError('Matrícula, PIN ou status inválido.', 'INVALID_CREDENTIALS');
+    const verifier = readOfflineLoginVerifier();
+    const matches = verifier
+      && String(verifier.Ativo || 'SIM').toUpperCase() === 'SIM'
+      && (!matricula
+        ? String(verifier.Perfil || '').toUpperCase() === 'MOTORISTA'
+        : String(verifier.Matricula) === String(matricula))
+      && offlinePinHash(verifier.salt, verifier.Matricula, pin) === verifier.pinHash;
+    if (!matches) {
+      throw apiError(
+        'Sem internet e sem login anterior neste aparelho. Conecte-se para entrar a primeira vez.',
+        'INVALID_CREDENTIALS'
+      );
+    }
+    const local = mapUserRow(verifier);
     if (!ALLOWED_ROLES.includes(local.Perfil)) {
       throw apiError('Perfil sem permissão de acesso.', 'FORBIDDEN');
     }
@@ -729,7 +827,7 @@ const DB = (() => {
       try {
         if (matricula) {
           const { data, error } = await withTimeout(
-            sb.from('usuarios').select('*').eq('matricula', matricula).maybeSingle(),
+            sb.from('usuarios').select(USUARIO_SELECT_AUTH).eq('matricula', matricula).maybeSingle(),
             6000
           );
           if (error) throw error;
@@ -737,7 +835,7 @@ const DB = (() => {
         }
         if (pin) {
           const { data, error } = await withTimeout(
-            sb.from('usuarios').select('*').eq('pin', pin).eq('perfil', 'MOTORISTA').eq('ativo', 'SIM').limit(2),
+            sb.from('usuarios').select(USUARIO_SELECT_AUTH).eq('pin', pin).eq('perfil', 'MOTORISTA').eq('ativo', 'SIM').limit(2),
             6000
           );
           if (error) throw error;
@@ -752,12 +850,12 @@ const DB = (() => {
     }
 
     if (matricula) {
-      const rows = await restRequest(`usuarios?select=*&matricula=eq.${encodeURIComponent(matricula)}&limit=1`);
+      const rows = await restRequest(`usuarios?select=${USUARIO_SELECT_AUTH}&matricula=eq.${encodeURIComponent(matricula)}&limit=1`);
       return Array.isArray(rows) && rows.length ? rows[0] : null;
     }
     if (pin) {
       const rows = await restRequest(
-        `usuarios?select=*&pin=eq.${encodeURIComponent(pin)}&perfil=eq.MOTORISTA&ativo=eq.SIM&limit=2`
+        `usuarios?select=${USUARIO_SELECT_AUTH}&pin=eq.${encodeURIComponent(pin)}&perfil=eq.MOTORISTA&ativo=eq.SIM&limit=2`
       );
       if (Array.isArray(rows) && rows.length > 1) {
         throw apiError('PIN compartilhado por mais de um motorista. Informe também sua matrícula.', 'INVALID_INPUT');
@@ -780,14 +878,16 @@ const DB = (() => {
       const data = await fetchUserRowRemote(matricula, pin);
       if (!data) throw apiError('Matrícula, PIN ou status inválido.', 'INVALID_CREDENTIALS');
 
-      const user = mapUserRow(data);
-      if (user.PIN !== pin || user.Ativo !== 'SIM') {
+      const userComPin = mapUserRow(data, true);
+      if (userComPin.PIN !== pin || userComPin.Ativo !== 'SIM') {
         throw apiError('Matrícula, PIN ou status inválido.', 'INVALID_CREDENTIALS');
       }
-      if (!ALLOWED_ROLES.includes(user.Perfil)) {
+      if (!ALLOWED_ROLES.includes(userComPin.Perfil)) {
         throw apiError('Perfil sem permissão de acesso.', 'FORBIDDEN');
       }
+      const user = mapUserRow(data);
       const selectedTurn = ['ADMIN_GERAL', 'COORDENADOR'].includes(user.Perfil) ? turno : user.Turno_Vinculado;
+      saveOfflineLoginVerifier(user, pin);
       if (getApiUrl()) {
         refreshGasTokenSilently(user.Matricula, pin, selectedTurn);
       }
@@ -821,20 +921,17 @@ const DB = (() => {
     const session = getSession();
     if (!session) return false;
 
-    let gasToken = session.gasToken || '';
-    if (!gasToken) {
-      const cachedUser = getCachedUsers().find((u) => u.Matricula === session.Matricula);
-      if (cachedUser && cachedUser.PIN) {
-        gasToken = await refreshGasTokenSilently(session.Matricula, cachedUser.PIN, session.Turno);
-      }
-    }
+    // Sem PIN cacheado (item 7): o token do espelho só vem do login.
+    // Se expirar, o espelho pausa até o próximo login — nunca relê PIN.
+    const gasToken = session.gasToken || '';
     if (!gasToken) return false;
 
+    const { PIN: _pinMirror, pin: _pinMirror2, ...payloadSemPin } = payload || {};
     try {
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ ...payload, _sessionToken: gasToken, _queuedBy: session.Matricula }),
+        body: JSON.stringify({ ...payloadSemPin, _sessionToken: gasToken, _queuedBy: session.Matricula }),
         redirect: 'follow'
       });
       if (!response.ok) return false;
@@ -894,6 +991,122 @@ const DB = (() => {
     if (key === 'B') return 'Turno B';
     if (key === 'C') return 'Turno C';
     return 'Turno B';
+  }
+
+  // ---- Validação de escrita (item 4, revisão 11/12/2026) ----
+  // Turno da escrita vem do vínculo da sessão, não do payload:
+  // perfil de turno único só escreve no próprio turno (payload
+  // divergente = FORBIDDEN, nunca reescrito em silêncio).
+  // ADMIN_GERAL escreve em turno específico A/B/C (payload ou sessão);
+  // "Geral"/"TODOS" não é turno de escrita. COORDENADOR já é barrado
+  // antes (somente leitura) e continua barrado.
+  function assertTurnoDaSessao(session, payloadTurno) {
+    const role = String(session.Perfil || '').toUpperCase();
+    const pedido = turnKey(payloadTurno);
+    if (role === 'ADMIN_GERAL') {
+      const alvo = ['A', 'B', 'C'].includes(pedido)
+        ? pedido
+        : turnKey(session.Turno);
+      if (!['A', 'B', 'C'].includes(alvo)) {
+        throw apiError('Selecione um turno específico (A, B ou C) para lançar.', 'INVALID_INPUT');
+      }
+      return normalizeShiftForSql(alvo);
+    }
+    const vinculado = turnKey(session.Turno_Vinculado || session.Turno);
+    if (!['A', 'B', 'C'].includes(vinculado)) {
+      throw apiError('Sessão sem turno vinculado. Entre novamente.', 'FORBIDDEN');
+    }
+    if (pedido && pedido !== vinculado && pedido !== 'TODOS' && pedido !== 'GERAL') {
+      throw apiError(
+        `Você só pode lançar no seu turno vinculado (Turno ${vinculado}).`,
+        'FORBIDDEN'
+      );
+    }
+    return normalizeShiftForSql(vinculado);
+  }
+
+  function assertQuantidadeInteiraPositiva(valor, rotulo = 'A quantidade') {
+    const qtd = Number(valor);
+    if (!Number.isInteger(qtd) || qtd <= 0) {
+      throw apiError(`${rotulo} deve ser um número inteiro maior que zero.`, 'INVALID_INPUT');
+    }
+    return qtd;
+  }
+
+  function assertTextoObrigatorio(valor, rotulo) {
+    const texto = String(valor === null || valor === undefined ? '' : valor).trim();
+    if (!texto) throw apiError(`${rotulo} é obrigatório.`, 'INVALID_INPUT');
+    return texto;
+  }
+
+  // Catálogo oficial (modelos) + componente + meta, como registrar_entrada.
+  async function fetchComponenteCatalogo(modeloBase, componente) {
+    const modelRows = await restRequest(
+      `modelos?select=*&modelo_base=ilike.${encodeURIComponent(modeloBase)}&limit=1`
+    );
+    const modelRow = Array.isArray(modelRows) && modelRows.length ? mapModelRow(modelRows[0]) : null;
+    if (!modelRow) {
+      throw apiError(`Modelo "${modeloBase}" não encontrado no catálogo oficial do banco.`, 'NOT_FOUND');
+    }
+    const comp = modelRow.Componentes.find(
+      (c) => c.Nome && c.Nome.toLocaleLowerCase('pt-BR') === String(componente || '').trim().toLocaleLowerCase('pt-BR')
+    );
+    if (!comp) {
+      throw apiError(`Componente "${componente}" não pertence ao modelo ${modeloBase}.`, 'INVALID_INPUT');
+    }
+    return { modelRow, componente: comp };
+  }
+
+  async function fetchLoteAtivo(nomeLote, modeloBase) {
+    const rows = await restRequest(
+      `lotes?select=*&nome_lote=ilike.${encodeURIComponent(nomeLote)}&modelo_base=ilike.${encodeURIComponent(modeloBase)}&ativo=eq.SIM&limit=1`
+    );
+    return Array.isArray(rows) && rows.length ? rows[0] : null;
+  }
+
+  // Total já enviado (não estornado) de lote+componente, opcionalmente
+  // ignorando um apontamento (edição).
+  async function fetchEnviadoTotal(nomeLote, modeloBase, componente, ignorarId = '') {
+    const rows = await restRequest(
+      `apontamentos?select=id_apontamento,qtd_enviada,status&modelo_base=ilike.${encodeURIComponent(modeloBase)}&nome_lote=ilike.${encodeURIComponent(nomeLote)}&componente=ilike.${encodeURIComponent(componente)}&limit=1000`
+    );
+    return (Array.isArray(rows) ? rows : [])
+      .filter((r) => String(r.status || '').toUpperCase() !== 'ESTORNADO')
+      .filter((r) => !ignorarId || String(r.id_apontamento) !== String(ignorarId))
+      .reduce((sum, r) => sum + (Number(r.qtd_enviada) || 0), 0);
+  }
+
+  // PATCH/DELETE que não atinge linha nenhuma NÃO é sucesso.
+  function assertLinhasAfetadas(rows, mensagemNaoEncontrado) {
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw apiError(mensagemNaoEncontrado, 'NOT_FOUND');
+    }
+    return rows;
+  }
+
+  // Timestamp de etapa de frota coerente: parseável, não futuro
+  // (tolerância de relógio 5 min), não anterior à etapa anterior e
+  // não velho demais para ser desta operação (fila offline longa).
+  // Sem isso o SLA era falsificável com um timestamp qualquer.
+  function assertTimestampEtapa(iso, anteriorIso, rotulo = 'Horário da etapa') {
+    const t = new Date(iso || '').getTime();
+    if (Number.isNaN(t)) {
+      throw apiError(`${rotulo} inválido.`, 'INVALID_INPUT');
+    }
+    const agora = Date.now();
+    if (t > agora + 5 * 60000) {
+      throw apiError(`${rotulo} está no futuro. Confira o relógio do aparelho.`, 'INVALID_INPUT');
+    }
+    if (t < agora - 48 * 3600000) {
+      throw apiError(`${rotulo} é antigo demais para esta operação.`, 'INVALID_INPUT');
+    }
+    if (anteriorIso) {
+      const anterior = new Date(anteriorIso).getTime();
+      if (!Number.isNaN(anterior) && t < anterior) {
+        throw apiError(`${rotulo} é anterior à etapa anterior do ciclo.`, 'INVALID_INPUT');
+      }
+    }
+    return new Date(t).toISOString();
   }
 
   function buildStockKeyId(modelo, lote, componente) {
@@ -957,6 +1170,9 @@ const DB = (() => {
     const isLeader = role === 'LIDER_TURNO';
     const isSupport = role === 'SUPORTE_TURNO';
     const isEstoquista = role === 'ESTOQUISTA';
+    const isMotorista = role === 'MOTORISTA';
+    const isOperador = role === 'OPERADOR';
+    const isGestao = isAdmin || isLeader || isSupport;
 
     // COORDENADOR é somente leitura de verdade: nenhuma ação de escrita
     // passa pela camada de dados, mesmo chamada direto (sem botão na UI).
@@ -1027,16 +1243,12 @@ const DB = (() => {
           'Apenas Estoquista, Liderança ou Admin podem registrar entradas no estoque.'
         );
 
-        const qtd = Math.trunc(Number(payload.Qtd_Recebida));
+        const qtd = assertQuantidadeInteiraPositiva(payload.Qtd_Recebida, 'A quantidade recebida');
         const nomeLote = String(payload.Nome_Lote || '').trim();
         const modeloBase = String(payload.Modelo_Base || '').trim().toUpperCase();
         const componente = String(payload.Componente || '').trim();
-        const turno = normalizeShiftForSql(payload.Turno || session.Turno);
+        const turno = assertTurnoDaSessao(session, payload.Turno);
         const isAvulso = nomeLote.toUpperCase() === 'AVULSO';
-
-        if (!Number.isInteger(qtd) || qtd <= 0) {
-          throw apiError('A quantidade recebida deve ser um número inteiro maior que zero.', 'INVALID_INPUT');
-        }
         if (!nomeLote || !modeloBase || !componente) {
           throw apiError('Lote, modelo e componente são obrigatórios para registrar a entrada.', 'INVALID_INPUT');
         }
@@ -1102,8 +1314,8 @@ const DB = (() => {
           data_hora: nowIso,
           data_ref: String(payload.Data_Ref || nowIso.slice(0, 10)),
           hora_ref: String(payload.Hora_Ref || new Date().toTimeString().slice(0, 8)),
-          estoquista: String(payload.Estoquista || session.Nome).trim(),
-          matricula_estoquista: String(payload.Matricula_Estoquista || session.Matricula).trim(),
+          estoquista: String(session.Nome || '').trim(),
+          matricula_estoquista: String(session.Matricula || '').trim(),
           turno,
           nome_lote: isAvulso ? 'AVULSO' : nomeLote,
           modelo_base: modeloBase,
@@ -1152,18 +1364,28 @@ const DB = (() => {
         if (!idEntrada) throw apiError('ID da entrada não informado.', 'INVALID_INPUT');
         if (!motivo) throw apiError('O motivo do estorno é obrigatório.', 'INVALID_INPUT');
 
+        const existingRows = await restRequest(
+          `entradas_estoque?select=id_entrada,status&id_entrada=eq.${encodeURIComponent(idEntrada)}&limit=1`
+        );
+        const existing = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
+        if (!existing) throw apiError('Entrada de estoque não encontrada.', 'NOT_FOUND');
+        if (String(existing.status || '').toUpperCase() === 'ESTORNADO') {
+          return { ok: true, jaEstornada: true, mensagem: 'Entrada já estava estornada.' };
+        }
+
         const horaAgora = new Date().toLocaleTimeString('pt-BR');
         const auditoria = `Estornado por ${session.Nome} (${session.Matricula}) às ${horaAgora}: ${motivo}`;
 
-        await restRequest(`entradas_estoque?id_entrada=eq.${encodeURIComponent(idEntrada)}`, {
+        const updated = await restRequest(`entradas_estoque?id_entrada=eq.${encodeURIComponent(idEntrada)}`, {
           method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
+          headers: { Prefer: 'return=representation' },
           body: {
             status: 'ESTORNADO',
             motivo_estorno: motivo,
             observacao_auditoria: auditoria
           }
         });
+        assertLinhasAfetadas(updated, 'Entrada de estoque não encontrada.');
 
         mirrorToSheets({
           ...payload,
@@ -1178,16 +1400,42 @@ const DB = (() => {
       // ---------------------------------------------------------------------
       // MÓDULO DE FROTAS E CICLOS DE VIAGENS (TRAVA DE TITULARIDADE + LEAD TIME)
       // ---------------------------------------------------------------------
-      if (payload.action === 'assumir_frota') {
-        const frota = String(payload.frota || '').trim().toUpperCase();
-        if (!frota) throw apiError('Selecione uma frota válida.', 'INVALID_INPUT');
+      // Frotas (item 4): identidade SEMPRE da sessão (motorista,
+      // matrícula e turno do payload são ignorados), transições de
+      // etapa conferidas contra frotas_patio + ciclos_viagens, e
+      // PATCH com return=representation (0 linhas não é sucesso).
+      // Nada de upsert que cria frota fantasma ou troca o titular.
+      const frotaIdentidade = () => ({
+        motorista: String(session.Nome || '').trim().toUpperCase(),
+        matricula: String(session.Matricula || '').trim()
+      });
+      const fetchFrotaAtual = async (frota) => {
+        const rows = await restRequest(`frotas_patio?select=*&frota=eq.${encodeURIComponent(frota)}&limit=1`);
+        return Array.isArray(rows) && rows.length ? rows[0] : null;
+      };
+      const patchFrota = async (frota, body, naoEncontrada = 'Frota não encontrada no pátio.') => {
+        const updated = await restRequest(`frotas_patio?frota=eq.${encodeURIComponent(frota)}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body
+        });
+        return assertLinhasAfetadas(updated, naoEncontrada)[0];
+      };
+      const assertGestaoDoTurno = (turnoAlvo) => {
+        if ((isLeader || isSupport) && turnKey(turnoAlvo) !== turnKey(session.Turno_Vinculado)) {
+          throw apiError('Você só pode agir nas frotas do seu próprio turno.', 'FORBIDDEN');
+        }
+      };
 
-        const motorista = String(payload.motorista || session.Nome).trim().toUpperCase();
-        const matricula = String(payload.matricula || session.Matricula).trim();
-        const turno = normalizeShiftForSql(payload.turno || session.Turno);
+      if (payload.action === 'assumir_frota') {
+        assertPermission(session, () => isMotorista, 'Apenas motorista pode assumir uma frota.');
+        const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
+        const { motorista, matricula } = frotaIdentidade();
+        const turno = assertTurnoDaSessao(session, payload.turno);
 
         const allPatio = await restRequest('frotas_patio?select=*');
-        const otherActive = (Array.isArray(allPatio) ? allPatio : []).find(
+        const patio = Array.isArray(allPatio) ? allPatio : [];
+        const otherActive = patio.find(
           (row) => row.frota !== frota && isSameDriverRecord(row, motorista, matricula) &&
             !['AGUARDANDO_TURNO', 'MANUTENCAO'].includes(String(row.status || '').toUpperCase())
         );
@@ -1198,9 +1446,17 @@ const DB = (() => {
           );
         }
 
-        const current = (Array.isArray(allPatio) ? allPatio : []).find((row) => row.frota === frota) || null;
-        if (current && current.status === 'MANUTENCAO' && !payload.forcar) {
+        const current = patio.find((row) => row.frota === frota) || null;
+        const statusAtual = String(current?.status || '').toUpperCase();
+        if (current && statusAtual === 'MANUTENCAO' && !payload.forcar) {
           throw apiError(`A frota ${frota} está sinalizada em MANUTENÇÃO.`, 'FORBIDDEN');
+        }
+        if (current && isSameDriverRecord(current, motorista, matricula)
+          && ['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) {
+          throw apiError(
+            `A frota ${frota} já está em viagem com você. Finalize o ciclo antes de assumir de novo.`,
+            'FORBIDDEN'
+          );
         }
         if (isFrotaOccupiedByOther(current, motorista, matricula)) {
           throw apiError(
@@ -1214,7 +1470,6 @@ const DB = (() => {
         const pontoRef = payload.ponto_referencia !== undefined
           ? String(payload.ponto_referencia).trim()
           : String(current?.ponto_referencia || '').trim();
-
         const updateBody = {
           local_atual: localAtual,
           ponto_referencia: pontoRef,
@@ -1237,7 +1492,6 @@ const DB = (() => {
             ...(matricula ? [`matricula_atual.eq.${encodeURIComponent(matricula)}`] : []),
             ...(payload.forcar ? ['status.eq.MANUTENCAO'] : [])
           ].join(',');
-
           const updatedRows = await restRequest(
             `frotas_patio?frota=eq.${encodeURIComponent(frota)}&or=(${atomicFilter})`,
             {
@@ -1246,21 +1500,25 @@ const DB = (() => {
               body: updateBody
             }
           );
-
           if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
-            const latestRows = await restRequest(`frotas_patio?select=*&frota=eq.${encodeURIComponent(frota)}&limit=1`);
-            const holder = Array.isArray(latestRows) && latestRows[0]?.motorista_atual
-              ? latestRows[0].motorista_atual
-              : 'outro motorista';
-            throw apiError(
-              `Frota bloqueada! Acabou de ser assumida por ${holder}.`,
-              'FORBIDDEN'
-            );
+            const latest = await fetchFrotaAtual(frota);
+            const holder = latest?.motorista_atual || 'outro motorista';
+            throw apiError(`Frota bloqueada! Acabou de ser assumida por ${holder}.`, 'FORBIDDEN');
           }
         } else {
-          await restRequest('frotas_patio?on_conflict=frota', {
+          // Frota sem linha no pátio só nasce se estiver cadastrada
+          // como recurso ativo do turno — nada de frota inventada.
+          const recursos = await restRequest(
+            `recursos_turno?select=*&tipo=eq.FROTA&nome=ilike.${encodeURIComponent(frota)}&ativo=eq.SIM&limit=5`
+          );
+          const cadastrada = (Array.isArray(recursos) ? recursos : []).some((r) =>
+            turnKey(r.turno_vinculado) === 'TODOS' || turnKey(r.turno_vinculado) === turnKey(turno));
+          if (!cadastrada) {
+            throw apiError(`Frota "${frota}" não está cadastrada para o ${turno}.`, 'NOT_FOUND');
+          }
+          await restRequest('frotas_patio', {
             method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            headers: { Prefer: 'return=minimal' },
             body: { frota, ...updateBody }
           });
         }
@@ -1275,51 +1533,60 @@ const DB = (() => {
       }
 
       if (payload.action === 'passar_turno_frota') {
-        const frota = String(payload.frota || '').trim().toUpperCase();
-        if (!frota) throw apiError('Frota não informada.', 'INVALID_INPUT');
+        const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
+        const canForceRelease = isGestao && Boolean(payload.forcar_gestao);
+        assertPermission(
+          session,
+          () => isMotorista || canForceRelease,
+          'Apenas o motorista da frota ou a liderança (liberação forçada) pode passar o turno da frota.'
+        );
+        const current = await fetchFrotaAtual(frota);
+        if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
+        const statusAtual = String(current.status || '').toUpperCase();
+        const { motorista, matricula } = frotaIdentidade();
 
-        const canForceRelease = (isAdmin || isLeader || isSupport) && Boolean(payload.forcar_gestao);
-        const existingRows = await restRequest(`frotas_patio?select=*&frota=eq.${encodeURIComponent(frota)}&limit=1`);
-        const current = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
-
-        if (current && !canForceRelease && isFrotaOccupiedByOther(current, session.Nome, session.Matricula)) {
-          throw apiError(
-            `Apenas ${current.motorista_atual} ou a liderança pode encerrar o turno desta frota.`,
-            'FORBIDDEN'
-          );
+        if (canForceRelease) {
+          assertGestaoDoTurno(current.turno_atual || payload.turno || session.Turno_Vinculado);
+        } else {
+          assertTurnoDaSessao(session, payload.turno);
+          if (!isSameDriverRecord(current, motorista, matricula)) {
+            if (statusAtual === 'AGUARDANDO_TURNO'
+              && String(current.ultimo_motorista || '').trim().toUpperCase() === motorista) {
+              return { ok: true, jaPassada: true, mensagem: `Passagem da ${frota} já estava registrada.` };
+            }
+            throw apiError(
+              `Apenas ${current.motorista_atual || 'o motorista atual'} ou a liderança pode encerrar o turno desta frota.`,
+              'FORBIDDEN'
+            );
+          }
+        }
+        if (['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) {
+          throw apiError('Finalize a viagem em andamento antes de passar o turno da frota.', 'FORBIDDEN');
         }
 
         const nowIso = new Date().toISOString();
-        const ultimoMotorista = canForceRelease
-          ? String(current?.motorista_atual || payload.motorista || session.Nome).trim().toUpperCase()
-          : String(payload.motorista || session.Nome).trim().toUpperCase();
-        const ultimoTurno = canForceRelease
-          ? normalizeShiftForSql(current?.turno_atual || payload.turno || session.Turno)
-          : normalizeShiftForSql(payload.turno || session.Turno);
-
-        await restRequest('frotas_patio?on_conflict=frota', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: {
-            frota,
-            local_atual: String(payload.local_atual || current?.local_atual || 'Tenda 10').trim(),
-            ponto_referencia: String(payload.ponto_referencia || '').trim(),
-            status: 'AGUARDANDO_TURNO',
-            motorista_atual: '',
-            matricula_atual: '',
-            turno_atual: '',
-            ultimo_motorista: ultimoMotorista,
-            ultimo_turno: ultimoTurno,
-            destino: '',
-            viagem_atual_id: '',
-            etapa_inicio: nowIso,
-            observacao: String(payload.observacao || '').trim(),
-            atualizado_em: nowIso
-          }
+        const ultimoMotorista = String(current.motorista_atual || motorista).trim().toUpperCase();
+        const ultimoTurno = normalizeShiftForSql(current.turno_atual || session.Turno_Vinculado || session.Turno);
+        await patchFrota(frota, {
+          local_atual: String(payload.local_atual || current.local_atual || 'Tenda 10').trim(),
+          ponto_referencia: String(payload.ponto_referencia || '').trim(),
+          status: 'AGUARDANDO_TURNO',
+          motorista_atual: '',
+          matricula_atual: '',
+          turno_atual: '',
+          ultimo_motorista: ultimoMotorista,
+          ultimo_turno: ultimoTurno,
+          destino: '',
+          viagem_atual_id: '',
+          etapa_inicio: nowIso,
+          observacao: String(payload.observacao || '').trim(),
+          atualizado_em: nowIso
         });
         if (!payload._eventoRegistrado) {
           recordMotoristaEventoBestEffort(buildMotoristaEvento({
-            tipo: 'PASSAGEM', motorista: ultimoMotorista, matricula: session.Matricula,
+            tipo: 'PASSAGEM',
+            motorista: ultimoMotorista,
+            matricula: canForceRelease ? String(current.matricula_atual || '') : matricula,
             frota, turno: ultimoTurno, registradoEm: payload._eventoEm || nowIso
           }));
         }
@@ -1332,27 +1599,57 @@ const DB = (() => {
       }
 
       if (payload.action === 'manutencao_frota') {
-        const frota = String(payload.frota || '').trim().toUpperCase();
+        const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
         const emManutencao = payload.ativo !== false;
-        const nowIso = new Date().toISOString();
+        const current = await fetchFrotaAtual(frota);
+        if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
+        const statusAtual = String(current.status || '').toUpperCase();
+        const { motorista, matricula } = frotaIdentidade();
+        const souTitular = isSameDriverRecord(current, motorista, matricula);
 
-        await restRequest('frotas_patio?on_conflict=frota', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: {
-            frota,
-            local_atual: String(payload.local_atual || 'Oficina / Pátio').trim(),
-            ponto_referencia: String(payload.ponto_referencia || '').trim(),
-            status: emManutencao ? 'MANUTENCAO' : 'AGUARDANDO_TURNO',
-            motorista_atual: '',
-            matricula_atual: '',
-            turno_atual: '',
-            ultimo_motorista: String(payload.motorista || session.Nome).trim().toUpperCase(),
-            ultimo_turno: normalizeShiftForSql(payload.turno || session.Turno),
-            etapa_inicio: nowIso,
-            observacao: emManutencao ? String(payload.observacao || 'Problemas técnicos com a frota.').trim() : '',
-            atualizado_em: nowIso
+        if (emManutencao) {
+          assertPermission(
+            session,
+            () => isGestao || (isMotorista && souTitular),
+            'Apenas o motorista da frota ou a liderança pode sinalizar manutenção.'
+          );
+          if (isGestao && !souTitular) assertGestaoDoTurno(current.turno_atual || payload.turno || session.Turno_Vinculado);
+          if (['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) {
+            throw apiError('Finalize a viagem em andamento antes de sinalizar manutenção.', 'FORBIDDEN');
           }
+          if (isFrotaOccupiedByOther(current, motorista, matricula) && !isGestao) {
+            throw apiError(`A frota ${frota} está em condução por ${current.motorista_atual}.`, 'FORBIDDEN');
+          }
+        } else {
+          assertPermission(
+            session,
+            () => isGestao || isMotorista,
+            'Apenas a liderança ou um motorista pode liberar a frota da manutenção.'
+          );
+          if (isGestao) assertGestaoDoTurno(current.ultimo_turno || payload.turno || session.Turno_Vinculado);
+          if (statusAtual !== 'MANUTENCAO') {
+            if (statusAtual === 'AGUARDANDO_TURNO') {
+              return { ok: true, jaLiberada: true, mensagem: `${frota} já estava liberada no pátio.` };
+            }
+            throw apiError(`A frota ${frota} não está em manutenção (status ${statusAtual}).`, 'INVALID_INPUT');
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        await patchFrota(frota, {
+          local_atual: String(payload.local_atual || current.local_atual || 'Oficina / Pátio').trim(),
+          ponto_referencia: String(payload.ponto_referencia || '').trim(),
+          status: emManutencao ? 'MANUTENCAO' : 'AGUARDANDO_TURNO',
+          motorista_atual: '',
+          matricula_atual: '',
+          turno_atual: '',
+          ultimo_motorista: String(current.motorista_atual || current.ultimo_motorista || motorista).trim().toUpperCase(),
+          ultimo_turno: normalizeShiftForSql(current.turno_atual || current.ultimo_turno || session.Turno_Vinculado || session.Turno),
+          destino: '',
+          viagem_atual_id: '',
+          etapa_inicio: nowIso,
+          observacao: emManutencao ? String(payload.observacao || 'Problemas técnicos com a frota.').trim() : '',
+          atualizado_em: nowIso
         });
         return {
           ok: true,
@@ -1363,30 +1660,56 @@ const DB = (() => {
       }
 
       if (payload.action === 'iniciar_carregamento_frota') {
-        await assertShiftOpenForOperator(session, payload.turno || session.Turno, true);
-        const nowIso = payload.inicio_carregamento || new Date().toISOString();
-        const frota = String(payload.frota || '').trim().toUpperCase();
+        assertPermission(session, () => isMotorista, 'Apenas motorista pode iniciar o carregamento.');
+        const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
         const origem = String(payload.origem || 'Tenda 10').trim();
-        const idViagem = String(payload.id_viagem || `VG-${Date.now()}`).trim();
-        const turno = normalizeShiftForSql(payload.turno || session.Turno);
-        const motorista = String(payload.motorista || session.Nome).trim().toUpperCase();
-        const matricula = String(payload.matricula || session.Matricula).trim();
+        const idViagem = assertTextoObrigatorio(payload.id_viagem, 'O ID da viagem');
+        const turno = assertTurnoDaSessao(session, payload.turno);
+        await assertShiftOpenForOperator(session, turno, true);
+        const { motorista, matricula } = frotaIdentidade();
+        const nowIso = assertTimestampEtapa(
+          payload.inicio_carregamento || new Date().toISOString(), null, 'Horário de início do carregamento'
+        );
+        const dataRef = String(payload.data_ref || nowIso.slice(0, 10)).trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRef)) {
+          throw apiError('Data da viagem inválida.', 'INVALID_INPUT');
+        }
 
-        const existingRows = await restRequest(`frotas_patio?select=*&frota=eq.${encodeURIComponent(frota)}&limit=1`);
-        const current = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
-        if (isFrotaOccupiedByOther(current, motorista, matricula)) {
+        const current = await fetchFrotaAtual(frota);
+        if (!current) throw apiError('Frota não encontrada no pátio. Assuma a frota antes de carregar.', 'NOT_FOUND');
+        if (!isSameDriverRecord(current, motorista, matricula)) {
           throw apiError(
-            `Frota bloqueada! Em condução por ${current.motorista_atual}.`,
+            `Frota bloqueada! Em condução por ${current.motorista_atual || 'outro motorista'}.`,
+            'FORBIDDEN'
+          );
+        }
+        const statusAtual = String(current.status || '').toUpperCase();
+        const cicloRows = await restRequest(
+          `ciclos_viagens?select=*&id_viagem=eq.${encodeURIComponent(idViagem)}&limit=1`
+        );
+        const cicloExistente = Array.isArray(cicloRows) && cicloRows.length ? cicloRows[0] : null;
+        if (cicloExistente) {
+          const mesmoCiclo = String(cicloExistente.frota || '').toUpperCase() === frota
+            && String(cicloExistente.matricula || '') === matricula
+            && String(cicloExistente.status || '').toUpperCase() === 'EM_CURSO';
+          if (!mesmoCiclo) {
+            throw apiError('ID de viagem já utilizado em outro ciclo. Inicie uma nova viagem.', 'INVALID_INPUT');
+          }
+          return { ok: true, id_viagem: idViagem, jaIniciada: true };
+        }
+        if (statusAtual !== 'DISPONIVEL') {
+          throw apiError(
+            `A frota ${frota} não está disponível para carregar (status ${statusAtual}).`,
             'FORBIDDEN'
           );
         }
 
-        await restRequest('ciclos_viagens?on_conflict=id_viagem', {
+        await restRequest('ciclos_viagens', {
           method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          headers: { Prefer: 'return=minimal' },
           body: {
             id_viagem: idViagem,
-            data_ref: String(payload.data_ref || nowIso.slice(0, 10)),
+            data_ref: dataRef,
             turno,
             matricula,
             motorista,
@@ -1398,234 +1721,275 @@ const DB = (() => {
             atualizado_em: nowIso
           }
         });
-
-        await restRequest('frotas_patio?on_conflict=frota', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: {
-            frota,
-            local_atual: origem,
-            ponto_referencia: '',
-            status: 'CARREGANDO',
-            motorista_atual: motorista,
-            matricula_atual: matricula,
-            turno_atual: turno,
-            destino: '',
-            viagem_atual_id: idViagem,
-            etapa_inicio: nowIso,
-            atualizado_em: nowIso
-          }
+        await patchFrota(frota, {
+          local_atual: origem,
+          ponto_referencia: '',
+          status: 'CARREGANDO',
+          motorista_atual: motorista,
+          matricula_atual: matricula,
+          turno_atual: turno,
+          destino: '',
+          viagem_atual_id: idViagem,
+          etapa_inicio: nowIso,
+          atualizado_em: nowIso
         });
-
         return { ok: true, id_viagem: idViagem };
       }
 
       if (payload.action === 'avancar_etapa_frota') {
+        assertPermission(session, () => isMotorista, 'Apenas motorista pode avançar a etapa da frota.');
         const etapa = String(payload.etapa || '').toUpperCase();
-        const nowIso = payload.timestamp || new Date().toISOString();
-        const frota = String(payload.frota || '').trim().toUpperCase();
-        const idViagem = String(payload.id_viagem || '').trim();
-        const motorista = String(payload.motorista || session.Nome).trim().toUpperCase();
-        const matricula = String(payload.matricula || session.Matricula).trim();
-        const turno = normalizeShiftForSql(payload.turno || session.Turno);
-
-        let ciclo = null;
-        if (idViagem) {
-          const rows = await restRequest(`ciclos_viagens?select=*&id_viagem=eq.${encodeURIComponent(idViagem)}&limit=1`);
-          ciclo = Array.isArray(rows) && rows.length ? rows[0] : null;
+        if (!['SAIDA_ROTA', 'CHEGADA_DESCARGA', 'FINALIZAR_ENTREGA', 'CONCLUIR_RETORNO'].includes(etapa)) {
+          throw apiError(`Etapa de frota inválida: ${etapa || '(vazia)'}`, 'INVALID_INPUT');
         }
+        const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
+        const idViagem = assertTextoObrigatorio(payload.id_viagem, 'O ID da viagem');
+        const turno = assertTurnoDaSessao(session, payload.turno);
+        const { motorista, matricula } = frotaIdentidade();
+
+        const cicloRows = await restRequest(
+          `ciclos_viagens?select=*&id_viagem=eq.${encodeURIComponent(idViagem)}&limit=1`
+        );
+        const ciclo = Array.isArray(cicloRows) && cicloRows.length ? cicloRows[0] : null;
+        if (!ciclo) throw apiError('Viagem não encontrada. Inicie o carregamento antes de avançar.', 'NOT_FOUND');
+        if (String(ciclo.frota || '').toUpperCase() !== frota) {
+          throw apiError('Esta viagem pertence a outra frota.', 'FORBIDDEN');
+        }
+        if (String(ciclo.matricula || '') && String(ciclo.matricula) !== matricula) {
+          throw apiError('Esta viagem pertence a outro motorista.', 'FORBIDDEN');
+        }
+        const current = await fetchFrotaAtual(frota);
+        if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
+        if (!isSameDriverRecord(current, motorista, matricula)) {
+          throw apiError(
+            `Frota bloqueada! Em condução por ${current.motorista_atual || 'outro motorista'}.`,
+            'FORBIDDEN'
+          );
+        }
+        const statusAtual = String(current.status || '').toUpperCase();
+        const viagemAtual = String(current.viagem_atual_id || '');
+        const patchCiclo = async (body) => {
+          const updated = await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body
+          });
+          assertLinhasAfetadas(updated, 'Viagem não encontrada.');
+        };
+        const transicaoInvalida = (esperado) => apiError(
+          `Etapa fora de ordem: a frota está em ${statusAtual || 'status desconhecido'} e esta ação exige ${esperado}.`,
+          'INVALID_INPUT'
+        );
 
         if (etapa === 'SAIDA_ROTA') {
-          const destino = String(payload.destino || '').trim();
-          const minCarreg = ciclo ? diffMinutes(ciclo.inicio_carregamento, nowIso) : 0;
-          if (idViagem) {
-            await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: {
-                destino,
-                saida_rota: nowIso,
-                min_carregamento: minCarreg,
-                atualizado_em: nowIso
-              }
-            });
+          if (statusAtual !== 'CARREGANDO' || viagemAtual !== idViagem || ciclo.saida_rota) {
+            throw transicaoInvalida('CARREGANDO nesta viagem, sem saída registrada');
           }
-          await restRequest('frotas_patio?on_conflict=frota', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-            body: {
-              frota,
-              local_atual: ciclo?.origem || payload.origem || '',
-              status: 'EM_ROTA',
-              motorista_atual: motorista,
-              matricula_atual: matricula,
-              turno_atual: turno,
-              destino,
-              viagem_atual_id: idViagem,
-              etapa_inicio: nowIso,
-              atualizado_em: nowIso
-            }
+          const destino = assertTextoObrigatorio(payload.destino, 'O destino');
+          const nowIso = assertTimestampEtapa(
+            payload.timestamp || new Date().toISOString(), ciclo.inicio_carregamento, 'Horário de saída'
+          );
+          await patchCiclo({
+            destino,
+            saida_rota: nowIso,
+            min_carregamento: diffMinutes(ciclo.inicio_carregamento, nowIso),
+            atualizado_em: nowIso
+          });
+          await patchFrota(frota, {
+            local_atual: ciclo.origem || payload.origem || current.local_atual || '',
+            status: 'EM_ROTA',
+            motorista_atual: motorista,
+            matricula_atual: matricula,
+            turno_atual: turno,
+            destino,
+            viagem_atual_id: idViagem,
+            etapa_inicio: nowIso,
+            atualizado_em: nowIso
           });
           return { ok: true };
         }
 
         if (etapa === 'CHEGADA_DESCARGA') {
-          const destino = String(payload.destino || ciclo?.destino || '').trim();
-          const minTransito = ciclo && ciclo.saida_rota ? diffMinutes(ciclo.saida_rota, nowIso) : 0;
-          if (idViagem) {
-            await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: {
-                destino,
-                chegada_descarga: nowIso,
-                min_transito: minTransito,
-                atualizado_em: nowIso
-              }
-            });
+          if (statusAtual !== 'EM_ROTA' || viagemAtual !== idViagem || !ciclo.saida_rota || ciclo.chegada_descarga) {
+            throw transicaoInvalida('EM_ROTA nesta viagem, sem chegada registrada');
           }
-          await restRequest('frotas_patio?on_conflict=frota', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-            body: {
-              frota,
-              local_atual: destino,
-              status: 'DESCARREGANDO',
-              motorista_atual: motorista,
-              matricula_atual: matricula,
-              turno_atual: turno,
-              destino,
-              viagem_atual_id: idViagem,
-              etapa_inicio: nowIso,
-              atualizado_em: nowIso
-            }
+          const destino = String(payload.destino || ciclo.destino || '').trim();
+          const nowIso = assertTimestampEtapa(
+            payload.timestamp || new Date().toISOString(), ciclo.saida_rota, 'Horário de chegada'
+          );
+          await patchCiclo({
+            destino,
+            chegada_descarga: nowIso,
+            min_transito: diffMinutes(ciclo.saida_rota, nowIso),
+            atualizado_em: nowIso
+          });
+          await patchFrota(frota, {
+            local_atual: destino,
+            status: 'DESCARREGANDO',
+            motorista_atual: motorista,
+            matricula_atual: matricula,
+            turno_atual: turno,
+            destino,
+            viagem_atual_id: idViagem,
+            etapa_inicio: nowIso,
+            atualizado_em: nowIso
           });
           return { ok: true };
         }
 
         if (etapa === 'FINALIZAR_ENTREGA') {
-          const destino = String(payload.destino || ciclo?.destino || payload.local_atual || '').trim();
+          const destino = String(payload.destino || ciclo.destino || payload.local_atual || '').trim();
           const retornoPara = String(payload.retorno_para || '').trim();
-          const minDescarga = ciclo && ciclo.chegada_descarga ? diffMinutes(ciclo.chegada_descarga, nowIso) : 0;
-          const minTotal = ciclo && ciclo.inicio_carregamento ? diffMinutes(ciclo.inicio_carregamento, nowIso) : 0;
-
-          if (idViagem) {
-            await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: {
-                fim_entrega: nowIso,
-                retorno_para: retornoPara,
-                min_descarga: minDescarga,
-                min_total: minTotal,
-                status: 'CONCLUIDA',
-                atualizado_em: nowIso
-              }
-            });
-          }
-
-          await restRequest('frotas_patio?on_conflict=frota', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-            body: {
-              frota,
-              local_atual: destino,
-              status: retornoPara ? 'RETORNANDO' : 'DISPONIVEL',
+          // Fluxo real da UI: finalizar sem retorno (DISPONIVEL) e
+          // depois escolher "retornar vazio" repete FINALIZAR_ENTREGA
+          // com retorno_para. Esse segundo passo só marca o retorno —
+          // não reescreve fim_entrega/min_total (SLA já fechado).
+          const retornoAposEntrega = statusAtual === 'DISPONIVEL'
+            && String(ciclo.status || '').toUpperCase() === 'CONCLUIDA'
+            && Boolean(ciclo.fim_entrega) && !ciclo.fim_retorno && Boolean(retornoPara);
+          if (retornoAposEntrega) {
+            const nowIso = assertTimestampEtapa(
+              payload.timestamp || new Date().toISOString(), ciclo.fim_entrega, 'Horário de início do retorno'
+            );
+            await patchCiclo({ retorno_para: retornoPara, atualizado_em: nowIso });
+            await patchFrota(frota, {
+              local_atual: destino || current.local_atual || '',
+              status: 'RETORNANDO',
               motorista_atual: motorista,
               matricula_atual: matricula,
               turno_atual: turno,
               destino: retornoPara,
-              viagem_atual_id: retornoPara ? idViagem : '',
+              viagem_atual_id: idViagem,
               etapa_inicio: nowIso,
               atualizado_em: nowIso
-            }
+            });
+            return { ok: true };
+          }
+          if (statusAtual !== 'DESCARREGANDO' || viagemAtual !== idViagem || !ciclo.chegada_descarga || ciclo.fim_entrega) {
+            throw transicaoInvalida('DESCARREGANDO nesta viagem, sem entrega finalizada');
+          }
+          const nowIso = assertTimestampEtapa(
+            payload.timestamp || new Date().toISOString(), ciclo.chegada_descarga, 'Horário de fim da entrega'
+          );
+          const minDescarga = diffMinutes(ciclo.chegada_descarga, nowIso);
+          const minTotal = diffMinutes(ciclo.inicio_carregamento, nowIso);
+          await patchCiclo({
+            fim_entrega: nowIso,
+            retorno_para: retornoPara,
+            min_descarga: minDescarga,
+            min_total: minTotal,
+            status: 'CONCLUIDA',
+            atualizado_em: nowIso
           });
-
+          await patchFrota(frota, {
+            local_atual: destino,
+            status: retornoPara ? 'RETORNANDO' : 'DISPONIVEL',
+            motorista_atual: motorista,
+            matricula_atual: matricula,
+            turno_atual: turno,
+            destino: retornoPara,
+            viagem_atual_id: retornoPara ? idViagem : '',
+            etapa_inicio: nowIso,
+            atualizado_em: nowIso
+          });
           mirrorToSheets({
             action: 'registrar_ciclo_frota',
             id_viagem: idViagem,
             motorista,
             frota,
             turno,
-            origem: ciclo?.origem || '',
+            origem: ciclo.origem || '',
             destino,
             min_total: minTotal,
-            ocorrencia: ciclo?.ocorrencia || 'Não'
-          });
-
-          return { ok: true };
-        }
-
-        if (etapa === 'CONCLUIR_RETORNO') {
-          const baseChegada = String(payload.local_atual || ciclo?.retorno_para || 'Tenda 10').trim();
-          const minRetorno = ciclo && ciclo.fim_entrega ? diffMinutes(ciclo.fim_entrega, nowIso) : 0;
-          if (idViagem) {
-            await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: {
-                fim_retorno: nowIso,
-                min_retorno: minRetorno,
-                atualizado_em: nowIso
-              }
-            });
-          }
-          await restRequest('frotas_patio?on_conflict=frota', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-            body: {
-              frota,
-              local_atual: baseChegada,
-              status: 'DISPONIVEL',
-              motorista_atual: motorista,
-              matricula_atual: matricula,
-              turno_atual: turno,
-              destino: '',
-              viagem_atual_id: '',
-              etapa_inicio: nowIso,
-              atualizado_em: nowIso
-            }
+            ocorrencia: ciclo.ocorrencia || 'Não'
           });
           return { ok: true };
         }
 
-        // Etapa desconhecida não pode "passar" em silêncio (teste E2E
-        // 11/12/2026): retornava undefined e a UI seguia como sucesso.
-        throw apiError(`Etapa de frota inválida: ${etapa || '(vazia)'}`, 'INVALID_INPUT');
+        // CONCLUIR_RETORNO
+        if (statusAtual !== 'RETORNANDO' || viagemAtual !== idViagem || !ciclo.fim_entrega || ciclo.fim_retorno) {
+          throw transicaoInvalida('RETORNANDO nesta viagem, sem retorno concluído');
+        }
+        const baseChegada = String(payload.local_atual || ciclo.retorno_para || 'Tenda 10').trim();
+        const nowIso = assertTimestampEtapa(
+          payload.timestamp || new Date().toISOString(), ciclo.fim_entrega, 'Horário de conclusão do retorno'
+        );
+        await patchCiclo({
+          fim_retorno: nowIso,
+          min_retorno: diffMinutes(ciclo.fim_entrega, nowIso),
+          atualizado_em: nowIso
+        });
+        await patchFrota(frota, {
+          local_atual: baseChegada,
+          status: 'DISPONIVEL',
+          motorista_atual: motorista,
+          matricula_atual: matricula,
+          turno_atual: turno,
+          destino: '',
+          viagem_atual_id: '',
+          etapa_inicio: nowIso,
+          atualizado_em: nowIso
+        });
+        return { ok: true };
       }
 
       if (payload.action === 'reportar_ocorrencia_frota') {
-        const nowIso = new Date().toISOString();
-        const frota = String(payload.frota || '').trim().toUpperCase();
+        const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
         const idViagem = String(payload.id_viagem || '').trim();
-        const ocorrencia = String(payload.ocorrencia || '').trim();
-
+        const ocorrencia = assertTextoObrigatorio(payload.ocorrencia, 'A ocorrência');
+        const { motorista, matricula } = frotaIdentidade();
+        const current = await fetchFrotaAtual(frota);
+        if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
+        if (isGestao) {
+          assertGestaoDoTurno(current.turno_atual || current.ultimo_turno || payload.turno || session.Turno_Vinculado);
+        } else if (!(isMotorista && isSameDriverRecord(current, motorista, matricula))) {
+          throw apiError('Apenas o motorista da frota ou a liderança pode registrar ocorrência nela.', 'FORBIDDEN');
+        }
+        const nowIso = new Date().toISOString();
         if (idViagem) {
-          await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+          const cicloRows = await restRequest(
+            `ciclos_viagens?select=id_viagem,frota&id_viagem=eq.${encodeURIComponent(idViagem)}&limit=1`
+          );
+          const ciclo = Array.isArray(cicloRows) && cicloRows.length ? cicloRows[0] : null;
+          if (!ciclo) throw apiError('Viagem não encontrada para registrar a ocorrência.', 'NOT_FOUND');
+          if (String(ciclo.frota || '').toUpperCase() !== frota) {
+            throw apiError('Esta viagem pertence a outra frota.', 'FORBIDDEN');
+          }
+          const updated = await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
             method: 'PATCH',
-            headers: { Prefer: 'return=minimal' },
-            body: {
-              houve_ocorrencia: 'Sim',
-              ocorrencia,
-              atualizado_em: nowIso
-            }
+            headers: { Prefer: 'return=representation' },
+            body: { houve_ocorrencia: 'Sim', ocorrencia, atualizado_em: nowIso }
           });
+          assertLinhasAfetadas(updated, 'Viagem não encontrada para registrar a ocorrência.');
         }
-        if (frota) {
-          await restRequest(`frotas_patio?frota=eq.${encodeURIComponent(frota)}`, {
-            method: 'PATCH',
-            headers: { Prefer: 'return=minimal' },
-            body: {
-              observacao: ocorrencia,
-              atualizado_em: nowIso
-            }
-          });
-        }
+        await patchFrota(frota, { observacao: ocorrencia, atualizado_em: nowIso });
         return { ok: true, mensagem: 'Ocorrência registrada no painel da gestão!' };
       }
 
       if (payload.action === 'registrar_evento_motorista') {
-        const evento = mapMotoristaEventoRow(payload.evento || {});
+        const bruto = payload.evento || {};
+        const tipo = String(bruto.tipo || '').toUpperCase();
+        if (!['INICIO', 'PASSAGEM'].includes(tipo)) {
+          throw apiError('Tipo de evento do motorista inválido.', 'INVALID_INPUT');
+        }
+        const frotaEvento = assertTextoObrigatorio(bruto.frota, 'A frota do evento').toUpperCase();
+        const registradoEm = assertTimestampEtapa(
+          bruto.registrado_em || new Date().toISOString(), null, 'Horário do evento do motorista'
+        );
+        // Motorista registra o próprio evento; gestão só registra a
+        // passagem que ela forçou (titular original vem do evento
+        // carimbado na fila). Identidade livre do payload, não.
+        const evento = buildMotoristaEvento({
+          tipo,
+          motorista: isMotorista ? session.Nome : bruto.motorista,
+          matricula: isMotorista ? session.Matricula : bruto.matricula,
+          frota: frotaEvento,
+          turno: isMotorista ? assertTurnoDaSessao(session, bruto.turno) : bruto.turno,
+          registradoEm
+        });
+        if (!evento.motorista || !evento.matricula) {
+          throw apiError('Evento do motorista sem identificação.', 'INVALID_INPUT');
+        }
         cacheMotoristaEvento(evento);
         await restRequest('motorista_turno_eventos', {
           method: 'POST',
@@ -1682,96 +2046,338 @@ const DB = (() => {
       // ---------------------------------------------------------------------
       // MÓDULO ORIGINAL: ENTREGA DE MATERIAIS (LOTES E PALETES)
       // ---------------------------------------------------------------------
-      if (['criar_viagem', 'criar_apontamento'].includes(payload.action)) {
-        const sourceItems = Array.isArray(payload.itens) ? payload.itens : [payload];
-        const firstTurn = sourceItems[0]?.Turno || session.Turno;
-        await assertShiftOpenForOperator(session, firstTurn, true);
+      // Viagem/apontamento/lote (item 4): mesma régua de
+      // registrar_entrada — perfil, turno do vínculo, quantidade
+      // inteira positiva, lote ativo, componente do catálogo e teto
+      // da meta. Upsert não ressuscita estornado nem sobrescreve
+      // apontamento existente (ignore-duplicates + conferência prévia).
+      const podeOperacao = isAdmin || isLeader || isSupport || isOperador;
+      const assertApontamentoDoTurno = (row) => {
+        if (!isAdmin && turnKey(row.turno) !== turnKey(session.Turno_Vinculado)) {
+          throw apiError('Você só pode alterar lançamentos do seu próprio turno.', 'FORBIDDEN');
+        }
+      };
+      const fetchApontamento = async (id) => {
+        const rows = await restRequest(
+          `apontamentos?select=*&id_apontamento=eq.${encodeURIComponent(id)}&limit=1`
+        );
+        return Array.isArray(rows) && rows.length ? rows[0] : null;
+      };
 
-        const rows = sourceItems.map((item) => ({
-          id_apontamento: String(item.ID_Apontamento),
-          id_viagem: String(item.ID_Viagem || payload.ID_Viagem || ''),
-          data_hora: item.DataHora || new Date().toISOString(),
-          data_ref: String(item.Data_Ref),
-          hora_ref: String(item.Hora_Ref),
-          operador: String(item.Operador || session.Nome),
-          matricula_operador: String(session.Matricula || ''),
-          turno: normalizeShiftForSql(item.Turno),
-          nome_lote: String(item.Nome_Lote),
-          modelo_base: String(item.Modelo_Base),
-          componente: String(item.Componente),
-          qtd_enviada: Number(item.Qtd_Enviada),
-          motorista: String(item.Motorista).trim().toUpperCase(),
-          frota: String(item.Frota).trim().toUpperCase(),
-          status: 'ENTREGUE',
-          motivo_estorno: '',
-          observacao_auditoria: ''
-        }));
+      if (['criar_viagem', 'criar_apontamento'].includes(payload.action)) {
+        assertPermission(
+          session, () => podeOperacao,
+          'Apenas Operador, Liderança, Suporte ou Admin Geral podem lançar viagem.'
+        );
+        const sourceItems = Array.isArray(payload.itens) ? payload.itens : [payload];
+        if (!sourceItems.length) {
+          throw apiError('Adicione ao menos um material à viagem.', 'INVALID_INPUT');
+        }
+        const turno = assertTurnoDaSessao(
+          session, sourceItems[0]?.Turno || payload.Turno
+        );
+        await assertShiftOpenForOperator(session, turno, true);
+
+        const idsVistos = new Set();
+        const itens = sourceItems.map((item) => {
+          const idApontamento = assertTextoObrigatorio(item.ID_Apontamento, 'O ID do apontamento');
+          if (idsVistos.has(idApontamento)) {
+            throw apiError('A viagem tem itens duplicados. Revise e lance de novo.', 'INVALID_INPUT');
+          }
+          idsVistos.add(idApontamento);
+          assertTurnoDaSessao(session, item.Turno || turno);
+          const dataRef = assertTextoObrigatorio(item.Data_Ref, 'A data do lançamento');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRef)) {
+            throw apiError('Data do lançamento inválida.', 'INVALID_INPUT');
+          }
+          const dataHora = item.DataHora || new Date().toISOString();
+          if (Number.isNaN(new Date(dataHora).getTime())) {
+            throw apiError('Data/hora do lançamento inválida.', 'INVALID_INPUT');
+          }
+          return {
+            id_apontamento: idApontamento,
+            id_viagem: String(item.ID_Viagem || payload.ID_Viagem || ''),
+            data_hora: dataHora,
+            data_ref: dataRef,
+            hora_ref: assertTextoObrigatorio(item.Hora_Ref, 'A hora do lançamento'),
+            operador: String(session.Nome || '').trim(),
+            matricula_operador: String(session.Matricula || ''),
+            turno,
+            nome_lote: assertTextoObrigatorio(item.Nome_Lote, 'O lote'),
+            modelo_base: assertTextoObrigatorio(item.Modelo_Base, 'O modelo').toUpperCase(),
+            componente: assertTextoObrigatorio(item.Componente, 'O componente'),
+            qtd_enviada: assertQuantidadeInteiraPositiva(item.Qtd_Enviada, 'A quantidade enviada'),
+            motorista: assertTextoObrigatorio(item.Motorista, 'O motorista').toUpperCase(),
+            frota: assertTextoObrigatorio(item.Frota, 'A frota').toUpperCase(),
+            status: 'ENTREGUE',
+            motivo_estorno: '',
+            observacao_auditoria: ''
+          };
+        });
+
+        // Existência prévia: estornado não ressuscita; já gravado
+        // idêntico é replay idempotente (fila/rede), não sobrescrita.
+        const existentesRows = await restRequest(
+          `apontamentos?select=id_apontamento,status,nome_lote,modelo_base,componente,qtd_enviada&id_apontamento=in.(${itens.map((i) => encodeURIComponent(i.id_apontamento)).join(',')})`
+        );
+        const existentes = new Map(
+          (Array.isArray(existentesRows) ? existentesRows : []).map((r) => [String(r.id_apontamento), r])
+        );
+        const novos = [];
+        for (const item of itens) {
+          const existente = existentes.get(item.id_apontamento);
+          if (!existente) { novos.push(item); continue; }
+          if (String(existente.status || '').toUpperCase() === 'ESTORNADO') {
+            throw apiError(
+              'Este lançamento já foi estornado e não pode ser recriado. Lance uma nova viagem.',
+              'INVALID_INPUT'
+            );
+          }
+          const identico = String(existente.nome_lote || '').toLocaleLowerCase('pt-BR') === item.nome_lote.toLocaleLowerCase('pt-BR')
+            && String(existente.modelo_base || '').toUpperCase() === item.modelo_base
+            && String(existente.componente || '').toLocaleLowerCase('pt-BR') === item.componente.toLocaleLowerCase('pt-BR')
+            && Number(existente.qtd_enviada) === item.qtd_enviada;
+          if (!identico) {
+            throw apiError('ID de apontamento já utilizado com outros dados. Lance uma nova viagem.', 'INVALID_INPUT');
+          }
+        }
+        if (!novos.length) {
+          return { ok: true, jaGravada: true, mensagem: 'Viagem já estava gravada.' };
+        }
+
+        // Lote ativo + catálogo/meta por (lote, modelo, componente),
+        // somando os itens novos da própria viagem.
+        const grupos = new Map();
+        for (const item of novos) {
+          const key = `${item.modelo_base}|${item.nome_lote.toLocaleLowerCase('pt-BR')}|${item.componente.toLocaleLowerCase('pt-BR')}`;
+          if (!grupos.has(key)) grupos.set(key, { item, total: 0 });
+          grupos.get(key).total += item.qtd_enviada;
+        }
+        for (const { item, total } of grupos.values()) {
+          const lote = await fetchLoteAtivo(item.nome_lote, item.modelo_base);
+          if (!lote) {
+            throw apiError(
+              `Lote "${item.nome_lote}" (${item.modelo_base}) não está ativo ou não foi encontrado.`,
+              'NOT_FOUND'
+            );
+          }
+          item.nome_lote = String(lote.nome_lote || item.nome_lote).trim();
+          const { componente: compCatalog } = await fetchComponenteCatalogo(item.modelo_base, item.componente);
+          item.componente = compCatalog.Nome;
+          const meta = Number(compCatalog.Meta) || 0;
+          if (meta > 0) {
+            const enviadoAtual = await fetchEnviadoTotal(item.nome_lote, item.modelo_base, compCatalog.Nome);
+            if (enviadoAtual + total > meta) {
+              throw apiError(
+                `Quantidade (${enviadoAtual + total}) ultrapassa a meta do lote ${item.nome_lote} · ${compCatalog.Nome} (${meta} paletes). Saldo pendente: ${Math.max(0, meta - enviadoAtual)}.`,
+                'INVALID_INPUT'
+              );
+            }
+          }
+        }
+        // Nome/componente oficiais do catálogo em todos os itens novos.
+        for (const item of novos) {
+          const grupo = [...grupos.values()].find(({ item: ref }) =>
+            ref.modelo_base === item.modelo_base
+            && ref.nome_lote.toLocaleLowerCase('pt-BR') === item.nome_lote.toLocaleLowerCase('pt-BR')
+            && ref.componente.toLocaleLowerCase('pt-BR') === item.componente.toLocaleLowerCase('pt-BR'));
+          if (grupo) {
+            item.nome_lote = grupo.item.nome_lote;
+            item.componente = grupo.item.componente;
+          }
+        }
+
         await restRequest('apontamentos?on_conflict=id_apontamento', {
           method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: rows
+          headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+          body: novos
         });
         mirrorToSheets(payload);
         return { ok: true };
       }
 
       if (payload.action === 'editar_apontamento') {
-        await restRequest(`apontamentos?id_apontamento=eq.${encodeURIComponent(String(payload.ID_Apontamento))}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: {
-            nome_lote: String(payload.Nome_Lote),
-            modelo_base: String(payload.Modelo_Base),
-            componente: String(payload.Componente),
-            qtd_enviada: Number(payload.Qtd_Enviada),
-            motorista: String(payload.Motorista).trim().toUpperCase(),
-            frota: String(payload.Frota).trim().toUpperCase(),
-            observacao_auditoria: `Editado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`
+        assertPermission(
+          session, () => podeOperacao,
+          'Apenas Operador, Liderança, Suporte ou Admin Geral podem editar lançamento.'
+        );
+        const idApontamento = assertTextoObrigatorio(payload.ID_Apontamento, 'O ID do apontamento');
+        const existente = await fetchApontamento(idApontamento);
+        if (!existente) throw apiError('Lançamento não encontrado.', 'NOT_FOUND');
+        assertApontamentoDoTurno(existente);
+        if (String(existente.status || '').toUpperCase() === 'ESTORNADO') {
+          throw apiError('Lançamento estornado não pode ser editado. Lance uma nova viagem.', 'INVALID_INPUT');
+        }
+        const nomeLote = assertTextoObrigatorio(payload.Nome_Lote, 'O lote');
+        const modeloBase = assertTextoObrigatorio(payload.Modelo_Base, 'O modelo').toUpperCase();
+        const componente = assertTextoObrigatorio(payload.Componente, 'O componente');
+        const qtd = assertQuantidadeInteiraPositiva(payload.Qtd_Enviada, 'A quantidade enviada');
+        const motorista = assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase();
+        const frota = assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase();
+
+        const lote = await fetchLoteAtivo(nomeLote, modeloBase);
+        if (!lote) {
+          throw apiError(`Lote "${nomeLote}" (${modeloBase}) não está ativo ou não foi encontrado.`, 'NOT_FOUND');
+        }
+        const { componente: compCatalog } = await fetchComponenteCatalogo(modeloBase, componente);
+        const meta = Number(compCatalog.Meta) || 0;
+        if (meta > 0) {
+          const enviadoOutros = await fetchEnviadoTotal(
+            String(lote.nome_lote || nomeLote), modeloBase, compCatalog.Nome, idApontamento
+          );
+          // Teto = meta, ou o total já enviado se ele já passou da
+          // meta (divergência antiga não trava edição para baixo).
+          const teto = Math.max(meta, enviadoOutros + (Number(existente.qtd_enviada) || 0));
+          if (enviadoOutros + qtd > teto) {
+            throw apiError(
+              `Quantidade (${enviadoOutros + qtd}) ultrapassa a meta do lote (${meta} paletes).`,
+              'INVALID_INPUT'
+            );
           }
-        });
+        }
+
+        const updated = await restRequest(
+          `apontamentos?id_apontamento=eq.${encodeURIComponent(idApontamento)}`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: {
+              nome_lote: String(lote.nome_lote || nomeLote).trim(),
+              modelo_base: modeloBase,
+              componente: compCatalog.Nome,
+              qtd_enviada: qtd,
+              motorista,
+              frota,
+              observacao_auditoria: `Editado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`
+            }
+          }
+        );
+        assertLinhasAfetadas(updated, 'Lançamento não encontrado.');
         mirrorToSheets(payload);
         return { ok: true };
       }
 
       if (['reverse', 'estornar_apontamento'].includes(payload.action)) {
-        await restRequest(`apontamentos?id_apontamento=eq.${encodeURIComponent(String(payload.ID_Apontamento))}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: {
-            status: 'ESTORNADO',
-            motivo_estorno: String(payload.Motivo_Estorno),
-            observacao_auditoria: `Estornado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`
+        assertPermission(
+          session, () => podeOperacao,
+          'Apenas Operador, Liderança, Suporte ou Admin Geral podem estornar lançamento.'
+        );
+        const idApontamento = assertTextoObrigatorio(payload.ID_Apontamento, 'O ID do apontamento');
+        const motivo = assertTextoObrigatorio(payload.Motivo_Estorno, 'O motivo do estorno');
+        const existente = await fetchApontamento(idApontamento);
+        if (!existente) throw apiError('Lançamento não encontrado.', 'NOT_FOUND');
+        assertApontamentoDoTurno(existente);
+        if (String(existente.status || '').toUpperCase() === 'ESTORNADO') {
+          return { ok: true, jaEstornado: true, mensagem: 'Lançamento já estava estornado.' };
+        }
+        const updated = await restRequest(
+          `apontamentos?id_apontamento=eq.${encodeURIComponent(idApontamento)}`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: {
+              status: 'ESTORNADO',
+              motivo_estorno: motivo,
+              observacao_auditoria: `Estornado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`
+            }
           }
-        });
+        );
+        assertLinhasAfetadas(updated, 'Lançamento não encontrado.');
         mirrorToSheets(payload);
         return { ok: true };
       }
 
       if (['salvar_lote', 'criar_lote'].includes(payload.action)) {
-        await assertShiftOpenForOperator(session, payload.Turno_Vinculado || session.Turno, true);
-        const row = {
-          id_lote: String(payload.ID_Lote),
-          nome_lote: String(payload.Nome_Lote).trim(),
-          modelo_base: String(payload.Modelo_Base).trim(),
-          turno_vinculado: normalizeShiftForSql(payload.Turno_Vinculado),
-          ativo: 'SIM',
-          data_criacao: payload.Data_Criacao || new Date().toISOString()
-        };
-        await restRequest('lotes?on_conflict=id_lote', {
+        assertPermission(
+          session, () => podeOperacao,
+          'Apenas Operador, Liderança, Suporte ou Admin Geral podem criar lote.'
+        );
+        const idLote = assertTextoObrigatorio(payload.ID_Lote, 'O ID do lote');
+        const nomeLote = assertTextoObrigatorio(payload.Nome_Lote, 'O nome do lote');
+        const modeloBase = assertTextoObrigatorio(payload.Modelo_Base, 'O modelo do lote').toUpperCase();
+        const turnoVinculado = assertTurnoDaSessao(session, payload.Turno_Vinculado);
+        await assertShiftOpenForOperator(session, turnoVinculado, true);
+
+        const modelRows = await restRequest(
+          `modelos?select=modelo_base&modelo_base=ilike.${encodeURIComponent(modeloBase)}&limit=1`
+        );
+        if (!Array.isArray(modelRows) || !modelRows.length) {
+          throw apiError(`Modelo "${modeloBase}" não encontrado no catálogo oficial do banco.`, 'NOT_FOUND');
+        }
+
+        const porIdRows = await restRequest(
+          `lotes?select=*&id_lote=eq.${encodeURIComponent(idLote)}&limit=1`
+        );
+        const porId = Array.isArray(porIdRows) && porIdRows.length ? porIdRows[0] : null;
+        if (porId) {
+          const mesmoLote = String(porId.nome_lote || '').toLocaleLowerCase('pt-BR') === nomeLote.toLocaleLowerCase('pt-BR')
+            && String(porId.modelo_base || '').toUpperCase() === modeloBase;
+          if (!mesmoLote) {
+            throw apiError('ID de lote já utilizado com outros dados.', 'INVALID_INPUT');
+          }
+          if (String(porId.ativo || 'SIM').toUpperCase() !== 'SIM') {
+            throw apiError('Este lote foi excluído/inativado e não pode ser recriado com o mesmo ID.', 'INVALID_INPUT');
+          }
+          return { ok: true, jaGravado: true, mensagem: 'Lote já estava gravado.' };
+        }
+        const duplicado = await fetchLoteAtivo(nomeLote, modeloBase);
+        if (duplicado) {
+          throw apiError(`O lote "${nomeLote}" (${modeloBase}) já está ativo no catálogo.`, 'INVALID_INPUT');
+        }
+
+        await restRequest('lotes', {
           method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: row
+          headers: { Prefer: 'return=minimal' },
+          body: {
+            id_lote: idLote,
+            nome_lote: nomeLote,
+            modelo_base: modeloBase,
+            turno_vinculado: turnoVinculado,
+            ativo: 'SIM',
+            data_criacao: payload.Data_Criacao || new Date().toISOString()
+          }
         });
         mirrorToSheets(payload);
         return { ok: true };
       }
 
       if (['excluir_lote', 'deletar_lote'].includes(payload.action)) {
-        await assertShiftOpenForOperator(session, session.Turno, true);
-        const query = payload.ID_Lote
-          ? `lotes?id_lote=eq.${encodeURIComponent(String(payload.ID_Lote))}`
-          : `lotes?nome_lote=eq.${encodeURIComponent(String(payload.Nome_Lote))}&modelo_base=eq.${encodeURIComponent(String(payload.Modelo_Base))}`;
-        await restRequest(query, { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
+        assertPermission(
+          session, () => podeOperacao,
+          'Apenas Operador, Liderança, Suporte ou Admin Geral podem excluir lote.'
+        );
+        await assertShiftOpenForOperator(session, session.Turno_Vinculado || session.Turno, true);
+        let lote = null;
+        if (payload.ID_Lote) {
+          const rows = await restRequest(
+            `lotes?select=*&id_lote=eq.${encodeURIComponent(String(payload.ID_Lote))}&limit=1`
+          );
+          lote = Array.isArray(rows) && rows.length ? rows[0] : null;
+        } else {
+          const nomeLote = assertTextoObrigatorio(payload.Nome_Lote, 'O nome do lote');
+          const modeloBase = assertTextoObrigatorio(payload.Modelo_Base, 'O modelo do lote');
+          const rows = await restRequest(
+            `lotes?select=*&nome_lote=ilike.${encodeURIComponent(nomeLote)}&modelo_base=ilike.${encodeURIComponent(modeloBase)}&limit=1`
+          );
+          lote = Array.isArray(rows) && rows.length ? rows[0] : null;
+        }
+        if (!lote) throw apiError('Lote não encontrado.', 'NOT_FOUND');
+        if (!isAdmin && turnKey(lote.turno_vinculado) !== turnKey(session.Turno_Vinculado)) {
+          throw apiError('Você só pode excluir lotes do seu próprio turno.', 'FORBIDDEN');
+        }
+        const ativosRows = await restRequest(
+          `apontamentos?select=id_apontamento,status&nome_lote=ilike.${encodeURIComponent(lote.nome_lote)}&modelo_base=ilike.${encodeURIComponent(lote.modelo_base)}&limit=1000`
+        );
+        const temAtivo = (Array.isArray(ativosRows) ? ativosRows : [])
+          .some((r) => String(r.status || '').toUpperCase() !== 'ESTORNADO');
+        if (temAtivo) {
+          throw apiError('Este lote possui lançamentos ativos. Estorne-os antes de excluir o lote.', 'LOT_HAS_RECORDS');
+        }
+        const deleted = await restRequest(
+          `lotes?id_lote=eq.${encodeURIComponent(String(lote.id_lote))}`,
+          { method: 'DELETE', headers: { Prefer: 'return=representation' } }
+        );
+        assertLinhasAfetadas(deleted, 'Lote não encontrado.');
         mirrorToSheets(payload);
         return { ok: true };
       }
@@ -1812,6 +2418,21 @@ const DB = (() => {
         if (!ALLOWED_ROLES.includes(targetPerfil)) {
           throw apiError('Perfil de acesso inválido.', 'INVALID_INPUT');
         }
+        if (!/^[A-Za-z0-9._-]{3,30}$/.test(targetMatricula)) {
+          throw apiError('Matrícula inválida.', 'INVALID_INPUT');
+        }
+        if (!String(payload.Nome || '').trim()) {
+          throw apiError('O nome do funcionário é obrigatório.', 'INVALID_INPUT');
+        }
+        if (!['SIM', 'NAO'].includes(targetAtivo)) {
+          throw apiError('Status do cadastro inválido.', 'INVALID_INPUT');
+        }
+        // PIN (item 7): a tela não recebe mais o PIN atual. PIN vazio
+        // em edição = manter o atual; cadastro novo exige 4 dígitos.
+        const pinInformado = String(payload.PIN === null || payload.PIN === undefined ? '' : payload.PIN).trim();
+        if (pinInformado && !/^\d{4}$/.test(pinInformado)) {
+          throw apiError('O PIN deve ter exatamente 4 dígitos.', 'INVALID_INPUT');
+        }
 
         // Só ADMIN_GERAL cadastra/edita COORDENADOR (e ADMIN_GERAL).
         if (['COORDENADOR', 'ADMIN_GERAL'].includes(targetPerfil) && !isAdmin) {
@@ -1831,18 +2452,37 @@ const DB = (() => {
           }
         }
 
+        let pinFinal = pinInformado;
+        if (!pinFinal) {
+          const existingMatricula = original || targetMatricula;
+          const existingRows = await restRequest(
+            `usuarios?select=pin&matricula=eq.${encodeURIComponent(existingMatricula)}&limit=1`
+          );
+          const existingPin = Array.isArray(existingRows) && existingRows.length
+            ? String(existingRows[0].pin || '').trim()
+            : '';
+          if (!existingPin) {
+            throw apiError('Informe um PIN de 4 dígitos para o novo cadastro.', 'INVALID_INPUT');
+          }
+          pinFinal = existingPin;
+        }
+
         if (original && original !== targetMatricula) {
           const conflicts = await restRequest(`usuarios?select=matricula&matricula=eq.${encodeURIComponent(targetMatricula)}&limit=1`);
           if (Array.isArray(conflicts) && conflicts.length) {
             throw apiError('Matrícula já cadastrada para outro funcionário.', 'DUPLICATE_MATRICULA');
           }
-          await restRequest(`usuarios?matricula=eq.${encodeURIComponent(original)}`, { method: 'DELETE' });
+          const deleted = await restRequest(`usuarios?matricula=eq.${encodeURIComponent(original)}`, {
+            method: 'DELETE',
+            headers: { Prefer: 'return=representation' }
+          });
+          assertLinhasAfetadas(deleted, 'Cadastro original não encontrado.');
         }
 
         const row = {
           matricula: targetMatricula,
           nome: String(payload.Nome || '').trim(),
-          pin: String(payload.PIN || '').trim(),
+          pin: pinFinal,
           perfil: targetPerfil,
           turno_vinculado: targetTurno,
           ativo: targetAtivo
@@ -1854,8 +2494,8 @@ const DB = (() => {
         });
 
         mirrorToSheets(payload);
-        const allUsers = await restRequest('usuarios?select=*&order=nome.asc');
-        const mappedUsers = Array.isArray(allUsers) ? allUsers.map(mapUserRow) : [];
+        const allUsers = await restRequest(`usuarios?select=${USUARIO_SELECT_SEM_PIN}&order=nome.asc`);
+        const mappedUsers = Array.isArray(allUsers) ? allUsers.map((row) => mapUserRow(row)) : [];
         localStorage.setItem(USER_CACHE_KEY, JSON.stringify(mappedUsers));
 
         return {
@@ -1903,13 +2543,14 @@ const DB = (() => {
           throw apiError('Líder de turno só pode excluir cadastros do seu próprio turno.', 'FORBIDDEN');
         }
 
-        await restRequest(`usuarios?matricula=eq.${encodeURIComponent(targetMatricula)}`, {
+        const deletedUser = await restRequest(`usuarios?matricula=eq.${encodeURIComponent(targetMatricula)}`, {
           method: 'DELETE',
-          headers: { Prefer: 'return=minimal' }
+          headers: { Prefer: 'return=representation' }
         });
+        assertLinhasAfetadas(deletedUser, 'Cadastro não encontrado.');
 
-        const allUsers = await restRequest('usuarios?select=*&order=nome.asc');
-        const mappedUsers = Array.isArray(allUsers) ? allUsers.map(mapUserRow) : [];
+        const allUsers = await restRequest(`usuarios?select=${USUARIO_SELECT_SEM_PIN}&order=nome.asc`);
+        const mappedUsers = Array.isArray(allUsers) ? allUsers.map((row) => mapUserRow(row)) : [];
         localStorage.setItem(USER_CACHE_KEY, JSON.stringify(mappedUsers));
         return { ok: true, mensagem: 'Cadastro excluído com sucesso.', users: mappedUsers };
       }
@@ -1933,11 +2574,12 @@ const DB = (() => {
               throw apiError('Você só pode editar motoristas e frotas do seu próprio turno.', 'FORBIDDEN');
             }
           }
-          await restRequest(`recursos_turno?id=eq.${encodeURIComponent(payload.ID_Recurso)}`, {
+          const updatedRecurso = await restRequest(`recursos_turno?id=eq.${encodeURIComponent(payload.ID_Recurso)}`, {
             method: 'PATCH',
-            headers: { Prefer: 'return=minimal' },
+            headers: { Prefer: 'return=representation' },
             body: { tipo, nome, turno_vinculado: turno, ativo }
           });
+          assertLinhasAfetadas(updatedRecurso, 'Cadastro de motorista/frota não encontrado.');
         } else {
           const dup = await restRequest(
             `recursos_turno?select=id&tipo=eq.${encodeURIComponent(tipo)}&nome=ilike.${encodeURIComponent(nome)}&turno_vinculado=eq.${encodeURIComponent(turno)}&limit=1`
@@ -1971,7 +2613,11 @@ const DB = (() => {
             throw apiError('Você só pode remover cadastros do seu próprio turno.', 'FORBIDDEN');
           }
         }
-        await restRequest(`recursos_turno?id=eq.${encodeURIComponent(String(payload.ID_Recurso))}`, { method: 'DELETE' });
+        const deletedRecurso = await restRequest(`recursos_turno?id=eq.${encodeURIComponent(String(payload.ID_Recurso))}`, {
+          method: 'DELETE',
+          headers: { Prefer: 'return=representation' }
+        });
+        assertLinhasAfetadas(deletedRecurso, 'Cadastro de motorista/frota não encontrado.');
         const allResources = await restRequest('recursos_turno?select=*&order=nome.asc');
         const mapped = Array.isArray(allResources) ? allResources.map(mapResourceRow) : [];
         localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(mapped));
@@ -2122,20 +2768,111 @@ const DB = (() => {
     }
   }
 
+  // ---- Fila offline (item 5, revisão 11/12/2026) ----
+  // Falha definitiva (validação/permissão/não encontrado) NÃO some
+  // em silêncio e NÃO fica presa desligando o payload direto:
+  // o item fica na fila marcado com _queueError/_queueErrorCode/
+  // _queueErrorEm, sai do caminho de retry e do payload direto
+  // (refreshTableSlice só considera itens sem erro), e cada falha
+  // emite CustomEvent 'byd:fila-offline-erro' no window com detail:
+  // { action, code, message, itemId, queuedBy, em, bestEffort,
+  //   descartado, mantidoNaFila, totalErros }
+  // A UI lê com DB.getQueueErrors() e dispensa com
+  // DB.clearQueueErrors() depois de avisar o usuário.
+  const QUEUE_DEFINITIVE_CODES = [
+    'INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA',
+    'DUPLICATE_PASSAGEM', 'SHIFT_CLOSED', 'FORBIDDEN', 'LOT_HAS_RECORDS',
+    'LAST_ADMIN'
+  ];
+
+  function queueItemId(item) {
+    if (!item) return '';
+    const primeiroItem = Array.isArray(item.itens) && item.itens.length ? item.itens[0] : {};
+    return String(
+      item.ID_Apontamento || primeiroItem.ID_Apontamento || item.ID_Lote || item.ID_Viagem
+      || primeiroItem.ID_Viagem || item.ID_Recurso || item.id_viagem
+      || item.ID_Entrada || item.Matricula || ''
+    );
+  }
+
+  function getQueueErrors() {
+    return getQueue()
+      .filter((item) => item && item._queueError)
+      .map((item) => ({
+        action: item.action || '',
+        code: item._queueErrorCode || 'SERVER_ERROR',
+        message: item._queueError,
+        itemId: queueItemId(item),
+        queuedBy: item._queuedBy || '',
+        em: item._queueErrorEm || '',
+        tentativas: Number(item._queueAttempts) || 0
+      }));
+  }
+
+  // Remove só os itens com erro definitivo já avisados ao usuário.
+  // Devolve quantos saíram. Itens pendentes normais ficam.
+  function clearQueueErrors() {
+    const queue = getQueue();
+    const remaining = queue.filter((item) => !(item && item._queueError));
+    setQueue(remaining);
+    return queue.length - remaining.length;
+  }
+
+  function hasPendingQueueWork() {
+    return getQueue().some((item) => item && !item._queueError);
+  }
+
+  function emitQueueError(detail) {
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+    try {
+      window.dispatchEvent(new CustomEvent(QUEUE_ERROR_EVENT, { detail }));
+      // Compatibilidade: evento antigo do estoque continua saindo.
+      if (['registrar_entrada', 'estornar_entrada'].includes(detail.action)) {
+        window.dispatchEvent(new CustomEvent('byd:stock-queue-error', { detail }));
+      }
+    } catch (_) {}
+  }
+
   function enqueue(payload) {
     const session = getSession();
     const queueItem = { ...payload };
     delete queueItem._sessionToken;
+    // PIN nunca fica gravado na fila (localStorage). Cadastro novo
+    // enfileirado offline volta como erro definitivo visível pedindo
+    // o PIN de novo; edição mantém o PIN atual no banco.
+    delete queueItem.PIN;
+    delete queueItem.pin;
+    delete queueItem._queueError;
+    delete queueItem._queueErrorCode;
+    delete queueItem._queueErrorEm;
     if (!queueItem._queuedBy && session && session.Matricula) {
       queueItem._queuedBy = String(session.Matricula);
     }
-    const queue = getQueue();
-    const id = queueItem.ID_Apontamento || queueItem.ID_Lote || queueItem.ID_Viagem || queueItem.ID_Recurso || queueItem.id_viagem || queueItem.ID_Entrada;
+    // Identidade de quem enfileirou (sem PIN): ao sincronizar, a
+    // escrita roda como esse usuário, não como quem estiver logado
+    // depois no mesmo aparelho.
+    if (!queueItem._queuedSession && session && session.Matricula) {
+      queueItem._queuedSession = {
+        Matricula: String(session.Matricula),
+        Nome: String(session.Nome || ''),
+        Perfil: String(session.Perfil || '').toUpperCase(),
+        Turno: session.Turno || session.Turno_Vinculado || '',
+        Turno_Vinculado: session.Turno_Vinculado || session.Turno || ''
+      };
+    }
+    if (!queueItem._queuedAt) queueItem._queuedAt = new Date().toISOString();
+    let queue = getQueue();
+    const id = queueItemId(queueItem);
     if (id && !['editar_apontamento', 'reverse', 'estornar_apontamento', 'estornar_entrada', 'salvar_recurso', 'avancar_etapa_frota'].includes(queueItem.action)) {
+      // Reenvio corrigido substitui o item com erro definitivo do
+      // mesmo ID/ação — antes o dedupe engolia a correção.
+      queue = queue.filter((item) => !(
+        item._queueError && queueItemId(item) === id && item.action === queueItem.action
+      ));
       const sameItem = queue.some((item) =>
-        (item.ID_Apontamento || item.ID_Lote || item.ID_Viagem || item.ID_Recurso || item.id_viagem || item.ID_Entrada) === id && item.action === queueItem.action
+        queueItemId(item) === id && item.action === queueItem.action && !item._queueError
       );
-      if (sameItem) return;
+      if (sameItem) { setQueue(queue); return; }
     }
     queue.push(queueItem);
     setQueue(queue);
@@ -2145,15 +2882,18 @@ const DB = (() => {
   // original para o registro best-effort não perder o marco se a ação
   // cair na fila offline (o evento entra na fila com o horário certo e a
   // ação principal é marcada para não duplicar ao sincronizar).
+  // Identidade sempre da sessão, nunca do payload.
   function stampDriverEvent(payload, session) {
     if (!['assumir_frota', 'passar_turno_frota'].includes(payload.action)) return null;
     if (!payload._eventoEm) payload._eventoEm = new Date().toISOString();
+    const isGestaoForcando = payload.action === 'passar_turno_frota' && payload.forcar_gestao
+      && String(session.Perfil || '').toUpperCase() !== 'MOTORISTA';
     return buildMotoristaEvento({
       tipo: payload.action === 'assumir_frota' ? 'INICIO' : 'PASSAGEM',
-      motorista: payload.motorista || session.Nome,
-      matricula: payload.matricula || session.Matricula,
+      motorista: isGestaoForcando ? (payload.motorista || session.Nome) : session.Nome,
+      matricula: isGestaoForcando ? (payload.matricula || session.Matricula) : session.Matricula,
       frota: payload.frota,
-      turno: payload.turno || session.Turno,
+      turno: payload.turno || session.Turno_Vinculado || session.Turno,
       registradoEm: payload._eventoEm
     });
   }
@@ -2174,6 +2914,14 @@ const DB = (() => {
       throw apiError('Perfil Coordenador é somente leitura: Cockpit, Relatórios e Frotas para acompanhar, sem alterar a operação.', 'FORBIDDEN');
     }
     stampDriverEvent(payload, activeSession);
+    // Carimba a hora da AÇÃO nas etapas de frota: se cair na fila
+    // offline, o replay usa a hora real do toque, não a da reconexão.
+    if (payload.action === 'iniciar_carregamento_frota' && !payload.inicio_carregamento) {
+      payload.inicio_carregamento = new Date().toISOString();
+    }
+    if (payload.action === 'avancar_etapa_frota' && !payload.timestamp) {
+      payload.timestamp = new Date().toISOString();
+    }
 
     // Nota D7: registrar_entrada e estornar_entrada NÃO entram na trava de turno fechado
     if (['criar_viagem', 'criar_apontamento', 'salvar_lote', 'criar_lote', 'excluir_lote', 'deletar_lote', 'iniciar_carregamento_frota'].includes(payload.action)) {
@@ -2202,10 +2950,11 @@ const DB = (() => {
     const queue = getQueue();
     const session = getSession();
     if (!queue.length || !session || !navigator.onLine) return 0;
+    if (!hasPendingQueueWork()) return 0;
 
     const remaining = [];
     let sent = 0;
-    let stockQueueAlert = '';
+    const errosDefinitivos = [];
 
     for (let index = 0; index < queue.length; index++) {
       const payload = queue[index];
@@ -2213,35 +2962,75 @@ const DB = (() => {
         remaining.push(payload);
         continue;
       }
+      // Roda como quem enfileirou; item antigo sem snapshot de sessão
+      // roda como a sessão atual (comportamento anterior).
+      const itemSession = payload._queuedSession && payload._queuedSession.Matricula
+        ? normalizeSession(payload._queuedSession)
+        : session;
       try {
-        await executeSupabaseWrite(payload, session);
+        await executeSupabaseWrite(payload, itemSession || session);
         sent++;
       } catch (error) {
-        // Evento do motorista é best-effort: tabela ausente/erro qualquer
-        // descarta o item sem travar nem poluir a fila.
-        if (payload._bestEffort || payload.action === 'registrar_evento_motorista') {
+        const bestEffort = Boolean(payload._bestEffort || payload.action === 'registrar_evento_motorista');
+        if (bestEffort) {
+          // Best-effort descarta, mas avisa pelo mesmo canal
+          // (detail.bestEffort=true; a UI pode ignorar o toast).
+          errosDefinitivos.push({
+            action: payload.action || '',
+            code: error.code || 'SERVER_ERROR',
+            message: error.message || 'Evento do motorista não registrado.',
+            itemId: queueItemId(payload),
+            queuedBy: payload._queuedBy || '',
+            em: new Date().toISOString(),
+            bestEffort: true,
+            descartado: true,
+            mantidoNaFila: false
+          });
           continue;
         }
-        const isStockAction = ['registrar_entrada', 'estornar_entrada'].includes(payload.action);
-        if (['INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA', 'DUPLICATE_PASSAGEM', 'SHIFT_CLOSED', 'FORBIDDEN'].includes(error.code)) {
-          if (isStockAction) {
-            // Não descarta silenciosamente ações de estoque: marca com erro visível
-            remaining.push({ ...payload, _queueError: error.message || 'Erro de validação na fila.' });
-            stockQueueAlert = error.message || 'Falha ao sincronizar lançamento de estoque pendente.';
-          }
+        if (QUEUE_DEFINITIVE_CODES.includes(error.code)) {
+          // Qualquer ação (estoque ou não): fica marcada e visível,
+          // fora do retry e do payload direto, até a UI dispensar.
+          const marcado = {
+            ...payload,
+            _queueError: error.message || 'Erro de validação na fila offline.',
+            _queueErrorCode: error.code,
+            _queueErrorEm: new Date().toISOString(),
+            _queueAttempts: (Number(payload._queueAttempts) || 0) + 1
+          };
+          remaining.push(marcado);
+          errosDefinitivos.push({
+            action: payload.action || '',
+            code: error.code,
+            message: marcado._queueError,
+            itemId: queueItemId(payload),
+            queuedBy: payload._queuedBy || '',
+            em: marcado._queueErrorEm,
+            bestEffort: false,
+            descartado: false,
+            mantidoNaFila: true
+          });
           continue;
         }
         if (isAuthorizationError(error)) {
           setQueue(remaining.concat(queue.slice(index)));
+          errosDefinitivos.forEach((detail) => emitQueueError({
+            ...detail,
+            totalErros: getQueueErrors().length
+          }));
           throw error;
         }
-        remaining.push(payload);
+        // Rede/servidor: continua pendente para a próxima tentativa.
+        remaining.push({
+          ...payload,
+          _queueAttempts: (Number(payload._queueAttempts) || 0) + 1,
+          _lastQueueError: error.message || ''
+        });
       }
     }
     setQueue(remaining);
-    if (stockQueueAlert && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('byd:stock-queue-error', { detail: { message: stockQueueAlert } }));
-    }
+    const totalErros = getQueueErrors().length;
+    errosDefinitivos.forEach((detail) => emitQueueError({ ...detail, totalErros }));
     return sent;
   }
 
@@ -2441,7 +3230,7 @@ const DB = (() => {
           : getCachedShiftControls();
         localStorage.setItem(SHIFT_CONTROL_CACHE_KEY, JSON.stringify(shiftControls));
 
-        if (getQueue().length) {
+        if (hasPendingQueueWork()) {
           await syncQueue().catch(() => 0);
         }
 
@@ -2469,7 +3258,7 @@ const DB = (() => {
         ] = await Promise.all([
           skipHeavyRecords
             ? Promise.resolve(getCachedUsers())
-            : restRequest('usuarios?select=*&order=nome.asc'),
+            : restRequest(`usuarios?select=${USUARIO_SELECT_SEM_PIN}&order=nome.asc`),
           isEstoquista
             ? Promise.resolve(getCachedResources())
             : restRequest('recursos_turno?select=*&order=nome.asc'),
@@ -2509,7 +3298,7 @@ const DB = (() => {
             : restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(minDate)}&order=registrado_em.asc&limit=500`).catch(() => null)
         ]);
 
-        const users = skipHeavyRecords ? getCachedUsers() : (usersData || []).map(mapUserRow);
+        const users = skipHeavyRecords ? getCachedUsers() : (usersData || []).map((row) => mapUserRow(row));
         const resources = isEstoquista ? getCachedResources() : (resourcesData || []).map(mapResourceRow);
         const models = isDriver ? readArray(MODEL_CACHE_KEY, []) : (modelsData || []).map(mapModelRow);
         const lots = isDriver ? readArray(LOT_CACHE_KEY, []) : (lotsData || []).map(mapLotRow);
@@ -2578,26 +3367,6 @@ const DB = (() => {
     return syncInFlight;
   }
 
-  function startFallbackPolling() {
-    if (realtimePollingTimer) return;
-    realtimePollingTimer = setInterval(async () => {
-      if (!getSession() || !navigator.onLine || realtimeConnected || document.hidden) return;
-      try {
-        const snapshot = await sincronizarLeitura();
-        if (typeof lastRealtimeHandlers.onSnapshotUpdate === 'function') {
-          lastRealtimeHandlers.onSnapshotUpdate(snapshot);
-        }
-      } catch (_) {}
-    }, FALLBACK_POLL_INTERVAL_MS);
-  }
-
-  function stopFallbackPolling() {
-    if (realtimePollingTimer) {
-      clearInterval(realtimePollingTimer);
-      realtimePollingTimer = null;
-    }
-  }
-
   function bindLifecycleListeners() {
     if (lifecycleListenersBound) return;
     lifecycleListenersBound = true;
@@ -2640,7 +3409,7 @@ const DB = (() => {
 
   // A6 — sync por tabela / pelo payload do evento. O sync completo
   // continua existindo (abrir o app, reconectar, puxar para atualizar,
-  // polling de 45 s quando o realtime cai) e é o fallback de qualquer
+  // polling com backoff do app.js quando o realtime cai) e é o fallback de qualquer
   // falha aqui. Item 5 do plano (select só com as colunas usadas) NÃO
   // foi aplicado: as linhas mapeadas usam quase todas as colunas —
   // o ganho seria marginal e o risco de quebrar uma tela, alto.
@@ -2761,7 +3530,8 @@ const DB = (() => {
   // lança — quem chama cai para o sync completo.
   async function refreshTableSlice(table, payloads) {
     if (!lastFullSnapshot) throw new Error('A6: sem snapshot base');
-    if (getQueue().length) throw new Error('A6: fila offline pendente');
+    // Item com erro definitivo não desliga o payload direto (item 5).
+    if (hasPendingQueueWork()) throw new Error('A6: fila offline pendente');
     if (!navigator.onLine || !hasValidSupabaseConfig()) throw new Error('A6: offline');
     const ctx = roleSyncContext();
     const snap = lastFullSnapshot;
@@ -2777,7 +3547,7 @@ const DB = (() => {
       }
       case 'usuarios': {
         if (ctx.skipHeavyRecords) return snap;
-        const rows = (await restRequest('usuarios?select=*&order=nome.asc')).map(mapUserRow);
+        const rows = (await restRequest(`usuarios?select=${USUARIO_SELECT_SEM_PIN}&order=nome.asc`)).map((row) => mapUserRow(row));
         localStorage.setItem(USER_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Config_Usuarios', rows);
         break;
@@ -3023,7 +3793,6 @@ const DB = (() => {
     stopRealtime();
     lastRealtimeHandlers = { onSnapshotUpdate, onStatusChange };
     bindLifecycleListeners();
-    startFallbackPolling();
 
     if (realtimeBlockedByNetwork) return;
 
@@ -3052,10 +3821,8 @@ const DB = (() => {
           if (realtimeConnected) {
             realtimeFailures = 0;
             realtimeBlockedByNetwork = false;
-            stopFallbackPolling();
           } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) {
             realtimeFailures += 1;
-            startFallbackPolling();
             if (realtimeFailures >= MAX_REALTIME_FAILURES) {
               realtimeBlockedByNetwork = true;
               teardownRealtimeSocketOnly();
@@ -3066,12 +3833,12 @@ const DB = (() => {
           }
         });
     } catch (_) {
-      startFallbackPolling();
+      // Sem polling de reserva aqui: quem cobre a queda do realtime
+      // é o polling com backoff do app.js (item 1).
     }
   }
 
   function stopRealtime() {
-    stopFallbackPolling();
     teardownRealtimeSocketOnly();
   }
 
@@ -3097,6 +3864,8 @@ const DB = (() => {
     getCache,
     setCache,
     getQueue,
+    getQueueErrors,
+    clearQueueErrors,
     sendOrQueue,
     syncQueue,
     syncAll,

@@ -59,13 +59,13 @@ const Frota = (() => {
   ];
 
   const STATUS_META = {
-    AGUARDANDO_TURNO: { label: 'AGUARDANDO TURNO', icon: 'hourglass', color: '#94A3B8', bg: 'rgba(148,163,184,.16)' },
-    DISPONIVEL: { label: 'DISPONÍVEL', icon: 'circle-check', color: '#22C55E', bg: 'rgba(34,197,94,.16)' },
-    CARREGANDO: { label: 'CARREGANDO', icon: 'package', color: '#38BDF8', bg: 'rgba(56,189,248,.16)' },
-    EM_ROTA: { label: '1. SAÍDA / EM ROTA', icon: 'truck', color: '#F59E0B', bg: 'rgba(245,158,11,.16)' },
-    DESCARREGANDO: { label: '2. ESPERA / DESCARGA', icon: 'map-pin', color: '#A855F7', bg: 'rgba(168,85,247,.16)' },
-    RETORNANDO: { label: '3. RETORNANDO', icon: 'refresh-cw', color: '#2DD4BF', bg: 'rgba(45,212,191,.16)' },
-    MANUTENCAO: { label: 'MANUTENÇÃO', icon: 'wrench', color: '#EF4444', bg: 'rgba(239,68,68,.18)' }
+    AGUARDANDO_TURNO: { label: 'AGUARDANDO TURNO', icon: 'hourglass', color: 'var(--muted)', bg: 'rgba(148,163,184,.16)' },
+    DISPONIVEL: { label: 'DISPONÍVEL', icon: 'circle-check', color: 'var(--success-text)', bg: 'var(--success-soft)' },
+    CARREGANDO: { label: 'CARREGANDO', icon: 'package', color: 'var(--byd-cyan-text)', bg: 'var(--byd-cyan-soft)' },
+    EM_ROTA: { label: '1. SAÍDA / EM ROTA', icon: 'truck', color: 'var(--warning-text)', bg: 'var(--warning-soft)' },
+    DESCARREGANDO: { label: '2. ESPERA / DESCARGA', icon: 'map-pin', color: 'var(--byd-blue-text)', bg: 'var(--byd-blue-soft)' },
+    RETORNANDO: { label: '3. RETORNANDO', icon: 'refresh-cw', color: 'var(--byd-cyan-text)', bg: 'var(--byd-cyan-soft)' },
+    MANUTENCAO: { label: 'MANUTENÇÃO', icon: 'wrench', color: 'var(--danger-text)', bg: 'var(--danger-soft)' }
   };
 
   let state = {
@@ -1083,8 +1083,8 @@ const Frota = (() => {
               const bgCol = isLockedOther
                 ? 'rgba(239,68,68,.06)'
                 : (isSelected ? 'rgba(34,197,94,.12)' : 'var(--surface-2, rgba(255,255,255,.03))');
-              const badgeBg = isMaint || isLockedOther ? 'rgba(239,68,68,.2)' : 'rgba(34,197,94,.2)';
-              const badgeColor = isMaint || isLockedOther ? '#FCA5A5' : '#86EFAC';
+              const badgeBg = isMaint || isLockedOther ? 'var(--danger-soft)' : 'var(--success-soft)';
+              const badgeColor = isMaint || isLockedOther ? 'var(--danger-text)' : 'var(--success-text)';
 
               return `
                 <button type="button" data-pick-frota="${esc(f.frota)}" ${isLockedOther ? 'disabled aria-disabled="true"' : ''}
@@ -1102,7 +1102,7 @@ const Frota = (() => {
           </div>
 
           ${!state.selectedFrota ? `
-            <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.4);font-size:.86rem;font-weight:600;color:#FCA5A5;">
+            <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.4);font-size:.86rem;font-weight:600;color:var(--danger-text);">
               ${iconSvg('lock', 16)} Nenhuma frota livre vinculada ao ${esc(myTurn)} no momento. Aguarde a passagem de turno ou a liberação da liderança.
             </div>
           ` : `
@@ -1228,8 +1228,8 @@ const Frota = (() => {
             ${iconSvg('map-pin', 14)} Local: <strong>${esc(currentFrota.local_atual)}</strong>
             ${currentFrota.destino ? ` → ${iconSvg('target', 14)} Destino: <strong>${esc(currentFrota.destino)}</strong>` : ''}
             ${activeTripOccs.length > 0
-              ? `<div style="color:#F59E0B;margin-top:6px;font-size:.82rem;">${iconSvg('triangle-alert', 14)} <strong>Ocorrências nesta viagem (${activeTripOccs.length}):</strong><br>${activeTripOccs.map((o) => `• ${esc(o)}`).join('<br>')}</div>`
-              : (currentFrota.observacao ? `<div style="color:#F59E0B;margin-top:4px;">${iconSvg('triangle-alert', 14)} ${esc(currentFrota.observacao)}</div>` : '')}
+              ? `<div style="color:var(--warning-text);margin-top:6px;font-size:.82rem;">${iconSvg('triangle-alert', 14)} <strong>Ocorrências nesta viagem (${activeTripOccs.length}):</strong><br>${activeTripOccs.map((o) => `• ${esc(o)}`).join('<br>')}</div>`
+              : (currentFrota.observacao ? `<div style="color:var(--warning-text);margin-top:4px;">${iconSvg('triangle-alert', 14)} ${esc(currentFrota.observacao)}</div>` : '')}
           </div>
 
           ${stepActionBlock}
@@ -1245,7 +1245,7 @@ const Frota = (() => {
               ${iconSvg('arrow-right-left', 16)} Passar Turno
             </button>
           </div>
-          ${tripLocked ? `<div style="font-size:.75rem;color:#F59E0B;margin-top:8px;">${iconSvg('info', 14)} Finalize a viagem em curso antes de passar o turno.</div>` : ''}
+          ${tripLocked ? `<div style="font-size:.75rem;color:var(--warning-text);margin-top:8px;">${iconSvg('info', 14)} Finalize a viagem em curso antes de passar o turno.</div>` : ''}
         </article>`;
     }
 
@@ -1473,6 +1473,8 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaLiberarManutencao')?.addEventListener('click', () => {
+      const chosen = getCatalogFrotas(myTurn).find((f) => f.frota === state.selectedFrota);
+      if (!chosen || chosen.status !== 'MANUTENCAO') { render(); return; }
       const s = state.session;
       const local = resolveLocationValue('frotaDriverStartLocal', 'frotaDriverStartLocalCustom', state.selectedLocal || 'Tenda 10');
       runAction({
@@ -1495,7 +1497,7 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaIniciarCarregamento')?.addEventListener('click', () => {
-      if (!currentFrota) return;
+      if (!currentFrota || currentFrota.status !== 'DISPONIVEL') return;
       const s = state.session;
       const origem = resolveLocationValue('frotaOrigemSelect', 'frotaOrigemCustom', currentFrota.local_atual);
       state.selectedLocal = origem;
@@ -1522,7 +1524,7 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaSairRota')?.addEventListener('click', () => {
-      if (!currentFrota) return;
+      if (!currentFrota || currentFrota.status !== 'CARREGANDO') return;
       const s = state.session;
       const destino = resolveLocationValue('frotaDestinoSelect', 'frotaDestinoCustom', state.selectedDestino);
       state.selectedDestino = destino;
@@ -1541,7 +1543,7 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaChegadaDescarga')?.addEventListener('click', () => {
-      if (!currentFrota) return;
+      if (!currentFrota || currentFrota.status !== 'EM_ROTA') return;
       const s = state.session;
       runAction({
         action: 'avancar_etapa_frota',
@@ -1556,7 +1558,7 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaFinalizarEntrega')?.addEventListener('click', () => {
-      if (!currentFrota) return;
+      if (!currentFrota || currentFrota.status !== 'DESCARREGANDO') return;
       const s = state.session;
       state.lastCompletedTripId = currentFrota.viagem_atual_id;
       state.lastDeliveryLocation = currentFrota.local_atual;
@@ -1585,7 +1587,7 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaRetornarVazio')?.addEventListener('click', () => {
-      if (!currentFrota) return;
+      if (!currentFrota || currentFrota.status !== 'DISPONIVEL' || !state.showPostDeliveryChoice) return;
       const s = state.session;
       const retornoPara = resolveLocationValue('frotaRetornoSelect', 'frotaRetornoCustom', 'Tenda 10');
       state.selectedRetorno = retornoPara;
@@ -1606,7 +1608,7 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaNovoCarregamentoAqui')?.addEventListener('click', () => {
-      if (!currentFrota) return;
+      if (!currentFrota || currentFrota.status !== 'DISPONIVEL' || !state.showPostDeliveryChoice) return;
       const s = state.session;
       state.selectedLocal = currentFrota.local_atual;
       state.showPostDeliveryChoice = false;
@@ -1623,7 +1625,7 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaConcluirRetorno')?.addEventListener('click', () => {
-      if (!currentFrota) return;
+      if (!currentFrota || currentFrota.status !== 'RETORNANDO') return;
       const s = state.session;
       const chegadaLocal = currentFrota.destino || 'Tenda 10';
       state.selectedLocal = chegadaLocal;
@@ -1897,7 +1899,7 @@ const Frota = (() => {
       <article class="card" style="border:2px solid #EF4444;background:rgba(220,38,38,.14);">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
           <div>
-            <strong style="color:#FCA5A5;font-size:.98rem;">${iconSvg('siren', 18)} ALERTA DE GARGALO (${criticalFrotas.length} FROTA(S) ≥ ${CYCLE_SLA_LIMIT_MIN} MIN)</strong>
+            <strong style="color:var(--danger-text);font-size:.98rem;">${iconSvg('siren', 18)} ALERTA DE GARGALO (${criticalFrotas.length} FROTA(S) ≥ ${CYCLE_SLA_LIMIT_MIN} MIN)</strong>
             <div style="font-size:.84rem;margin-top:6px;display:grid;gap:4px;">
               ${criticalFrotas.map((r) => `
                 <div>
@@ -2007,7 +2009,7 @@ const Frota = (() => {
       <div class="kpi-grid">
         <article class="kpi-card kpi-hero" style="border-top-color:${criticalFrotas.length ? '#EF4444' : '#22C55E'};">
           <div class="kpi-label">Gargalos Ativos</div>
-          <div class="kpi-value" style="color:${criticalFrotas.length ? '#FCA5A5' : '#86EFAC'};">${criticalFrotas.length}</div>
+          <div class="kpi-value" style="color:${criticalFrotas.length ? 'var(--danger-text)' : 'var(--success-text)'};">${criticalFrotas.length}</div>
           <div class="kpi-sub"><span class="status-dot dot-warn"></span> ${warnFrotas.length} atenção · <span class="status-dot dot-ok"></span> ${okActiveFrotas.length} no prazo</div>
         </article>
         <article class="kpi-card">
@@ -2063,10 +2065,10 @@ const Frota = (() => {
 
             const slaPillHtml = cycle.isTrackedCycle
               ? (cycle.severity === 'CRITICAL'
-                ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:600;background:rgba(239,68,68,.24);color:#FCA5A5;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATRASADO +${cycle.totalMin - CYCLE_SLA_LIMIT_MIN}m</span>`
+                ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:600;background:var(--danger-soft);color:var(--danger-text);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATRASADO +${cycle.totalMin - CYCLE_SLA_LIMIT_MIN}m</span>`
                 : (cycle.severity === 'WARN'
-                  ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:600;background:rgba(245,158,11,.24);color:#FCD34D;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATENÇÃO (${cycle.totalMin}m)</span>`
-                  : `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:600;background:rgba(34,197,94,.20);color:#86EFAC;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> NO PRAZO</span>`))
+                  ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:600;background:var(--warning-soft);color:var(--warning-text);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATENÇÃO (${cycle.totalMin}m)</span>`
+                  : `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:600;background:var(--success-soft);color:var(--success-text);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> NO PRAZO</span>`))
               : '';
 
             // Bloco visual dos 3 tempos (quando a frota está em ciclo de entrega/retorno)
@@ -2091,7 +2093,7 @@ const Frota = (() => {
                   </div>
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'DESCARREGANDO' ? '#A855F7' : 'var(--border)'};">
                     <div style="font-size:.66rem;opacity:.75;font-weight:600;">2. DESCARGA</div>
-                    <strong style="font-size:.88rem;color:${cycle.descargaMin >= 25 ? '#FCA5A5' : 'inherit'};">${cycle.descargaMin} min</strong>
+                    <strong style="font-size:.88rem;color:${cycle.descargaMin >= 25 ? 'var(--danger-text)' : 'inherit'};">${cycle.descargaMin} min</strong>
                     <div class="pending-track" style="height:5px;margin-top:5px;"><span style="width:${Math.min(100, Math.round((cycle.descargaMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:#A855F7;"></span></div>
                   </div>
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'RETORNANDO' ? '#2DD4BF' : 'var(--border)'};">
@@ -2144,10 +2146,10 @@ const Frota = (() => {
 
                   <!-- Ocorrências / Observações -->
                   ${cycle.occurrences.length > 0
-                    ? `<div style="margin-top:7px;padding:7px 9px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.35);font-size:.78rem;color:#FCD34D;">
+                    ? `<div style="margin-top:7px;padding:7px 9px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.35);font-size:.78rem;color:var(--warning-text);">
                         ${iconSvg('triangle-alert', 14)} ${esc(cycle.occurrences[cycle.occurrences.length - 1])}
                       </div>`
-                    : (f.observacao ? `<div style="margin-top:7px;font-size:.78rem;color:#F59E0B;">${iconSvg('triangle-alert', 14)} ${esc(f.observacao)}</div>` : '')}
+                    : (f.observacao ? `<div style="margin-top:7px;font-size:.78rem;color:var(--warning-text);">${iconSvg('triangle-alert', 14)} ${esc(f.observacao)}</div>` : '')}
 
                   <!-- Bloco de Tempos (3 Etapas ou Tempo Parado) -->
                   ${threeStagesBlockHtml}
@@ -2200,10 +2202,10 @@ const Frota = (() => {
                 <div style="font-size:.78rem;opacity:.88;margin-top:4px;">
                   Rota: <strong>${esc(dt.rota)}</strong> · Etapas: Saída <strong>${dt.transito}m</strong> + Desc. <strong>${dt.descarga}m</strong> + Ret. <strong>${dt.retorno}m</strong>
                 </div>
-                <div style="font-size:.78rem;color:#FCA5A5;margin-top:3px;">
+                <div style="font-size:.78rem;color:var(--danger-text);margin-top:3px;">
                   Gargalo principal: <strong>${esc(dt.maiorEtapa)}</strong>
                 </div>
-                <div style="font-size:.8rem;margin-top:4px;color:#FCD34D;">
+                <div style="font-size:.8rem;margin-top:4px;color:var(--warning-text);">
                   ${iconSvg('file-text', 14)} ${esc(dt.justificativa)}
                 </div>
               </div>`).join('')}
@@ -2247,7 +2249,7 @@ const Frota = (() => {
                   <td>${r.avgDescarga !== null ? `${r.avgDescarga} min` : '--'}</td>
                   <td>${r.avgRetorno !== null ? `${r.avgRetorno} min` : '--'}</td>
                   <td><strong>${r.avgTotal !== null ? `${r.avgTotal} min` : '--'}</strong></td>
-                  <td>${r.atrasos50 > 0 ? `<span style="color:#FCA5A5;font-weight:600;">${iconSvg('siren', 12)} ${r.atrasos50}</span>` : '0'}</td>
+                  <td>${r.atrasos50 > 0 ? `<span style="color:var(--danger-text);font-weight:600;">${iconSvg('siren', 12)} ${r.atrasos50}</span>` : '0'}</td>
                   <td>
                     <span class="status-tag ${r.concluidas >= rowMeta ? 'ok' : ''}">
                       ${r.concluidas >= rowMeta ? 'META BATIDA' : (r.concluidas > 0 || r.emCurso > 0 ? 'EM ANDAMENTO' : 'AGUARDANDO')}
@@ -2275,7 +2277,7 @@ const Frota = (() => {
                 <strong>${iconSvg('truck', 14)} ${esc(log.frota)} · ${iconSvg('hard-hat', 14)} ${esc(log.motorista)}</strong>
                 <span style="opacity:.78;font-size:.76rem;">${esc(log.turno)} · ${esc(log.rota)}</span>
               </div>
-              <div style="margin-top:4px;color:#F59E0B;">${esc(log.texto)}</div>
+              <div style="margin-top:4px;color:var(--warning-text);">${esc(log.texto)}</div>
             </div>`).join('') : '<div class="empty-state"><strong class="empty-state-title">Nenhuma ocorrência</strong><p class="empty-state-text">Nenhuma ocorrência registrada neste turno/data.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>'}
         </div>
         </div>

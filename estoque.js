@@ -942,6 +942,8 @@ window.Estoque = (() => {
   }
 
   async function handleAllocateAvulso(avulsoItem) {
+    if (state.allocatingItem) return;
+
     const lots = getActiveLots().filter(
       (l) => String(l.Modelo_Base || '').toUpperCase() === String(avulsoItem.Modelo_Base || '').toUpperCase()
     );
@@ -950,9 +952,40 @@ window.Estoque = (() => {
       return;
     }
 
+    // Entradas avulsas ATIVAS e já confirmadas no banco, em ordem FIFO.
+    // A alocação consome entrada por entrada (pool 30+70 alocando 80
+    // estorna as duas e recria a sobra de 20) — nunca só a primeira,
+    // senão o total criado passava do pool e nascia palete do nada.
+    // Entrada otimista pendente (offline, ainda sem gravar) fica fora:
+    // alocar sobre ela criaria palete se o registro original falhasse
+    // na sincronização.
+    const activeAvulsoEntries = getEntradas()
+      .filter(
+        (e) =>
+          String(e.Status).toUpperCase() === 'ATIVO' &&
+          !e._pendente &&
+          String(e.Nome_Lote).toUpperCase() === 'AVULSO' &&
+          String(e.Modelo_Base).toUpperCase() === String(avulsoItem.Modelo_Base).toUpperCase() &&
+          String(e.Componente).toLocaleLowerCase('pt-BR') === String(avulsoItem.Componente).toLocaleLowerCase('pt-BR') &&
+          (Number(e.Qtd_Recebida) || 0) > 0
+      )
+      .sort((a, b) =>
+        String(a.DataHora || '').localeCompare(String(b.DataHora || '')) ||
+        String(a.ID_Entrada).localeCompare(String(b.ID_Entrada))
+      );
+
+    const somaEntradas = activeAvulsoEntries.reduce((s, e) => s + (Number(e.Qtd_Recebida) || 0), 0);
+    // Nunca alocar acima do que as entradas localizadas sustentam,
+    // mesmo se o saldo agregado mostrar mais (divergência de leitura).
+    const poolDisponivel = Math.min(Number(avulsoItem.Entrado_Total) || 0, somaEntradas);
+    if (poolDisponivel <= 0) {
+      notify('Nenhuma entrada avulsa ativa e sincronizada localizada para alocação. Atualize a tela e tente de novo.', true);
+      return;
+    }
+
     const lotNames = lots.map((l) => l.Nome_Lote).join(', ');
     const chosenLotName = window.prompt(
-      `Alocar ${avulsoItem.Componente} (${avulsoItem.Modelo_Base} · ${avulsoItem.Entrado_Total} paletes disponíveis no AVULSO).\n\nDigite o nome exato do lote destino:\n(${lotNames})`,
+      `Alocar ${avulsoItem.Componente} (${avulsoItem.Modelo_Base} · ${poolDisponivel} paletes disponíveis no AVULSO).\n\nDigite o nome exato do lote destino:\n(${lotNames})`,
       lots[0].Nome_Lote
     );
     if (!chosenLotName) return;
@@ -966,80 +999,184 @@ window.Estoque = (() => {
     }
 
     const qtdStr = window.prompt(
-      `Quantidade de paletes para alocar no lote ${targetLot.Nome_Lote} (máx: ${avulsoItem.Entrado_Total}):`,
-      String(avulsoItem.Entrado_Total)
+      `Quantidade de paletes para alocar no lote ${targetLot.Nome_Lote} (máx: ${poolDisponivel}):`,
+      String(poolDisponivel)
     );
     if (!qtdStr) return;
     const qtdAlocar = Math.trunc(Number(qtdStr) || 0);
-    if (qtdAlocar <= 0 || qtdAlocar > Number(avulsoItem.Entrado_Total)) {
+    if (qtdAlocar <= 0 || qtdAlocar > poolDisponivel) {
       notify('Quantidade inválida para alocação.', true);
       return;
     }
 
-    const activeAvulsoEntries = getEntradas().filter(
-      (e) =>
-        String(e.Status).toUpperCase() === 'ATIVO' &&
-        String(e.Nome_Lote).toUpperCase() === 'AVULSO' &&
-        String(e.Modelo_Base).toUpperCase() === String(avulsoItem.Modelo_Base).toUpperCase() &&
-        String(e.Componente).toLocaleLowerCase('pt-BR') === String(avulsoItem.Componente).toLocaleLowerCase('pt-BR')
+    // Pré-checagem do teto do lote destino com a mesma regra do banco
+    // (teto = maior entre meta e total já enviado ao piso, o acerto de
+    // divergência): barrar aqui evita enfileirar offline uma alocação
+    // que o banco recusaria na sincronização depois dos estornos.
+    const modelObj = getModels().find(
+      (m) => String(m.Modelo_Base || '').toUpperCase() === String(targetLot.Modelo_Base || '').toUpperCase()
     );
+    const compCatalog = (modelObj?.Componentes || []).find(
+      (c) => String(c.Nome).toLocaleLowerCase('pt-BR') === String(avulsoItem.Componente).toLocaleLowerCase('pt-BR')
+    );
+    if (compCatalog) {
+      const metrics = getComponentMetrics(targetLot.Modelo_Base, targetLot.Nome_Lote, compCatalog);
+      if (qtdAlocar > metrics.tetoEntrada) {
+        notify(
+          `Alocação bloqueada: o lote ${targetLot.Nome_Lote} aceita no máximo ${metrics.tetoEntrada} paletes de ${avulsoItem.Componente} agora (meta ${metrics.meta}, já entrou ${metrics.entrado}, enviado ao piso ${metrics.enviado}). Nada foi alterado no AVULSO.`,
+          true
+        );
+        return;
+      }
+    }
 
-    if (!activeAvulsoEntries.length) {
-      notify('Nenhuma entrada avulsa ativa localizada para estorno.', true);
+    // Plano de consumo FIFO: quanto sai de cada entrada e a sobra da
+    // última entrada parcialmente consumida.
+    const consumo = [];
+    let restante = qtdAlocar;
+    for (const entry of activeAvulsoEntries) {
+      if (restante <= 0) break;
+      const qtdEntry = Number(entry.Qtd_Recebida) || 0;
+      const usado = Math.min(qtdEntry, restante);
+      consumo.push({ entry, usado, sobra: qtdEntry - usado });
+      restante -= usado;
+    }
+    if (restante > 0) {
+      notify('Quantidade acima das entradas avulsas localizadas. Nada foi alterado.', true);
       return;
     }
+    const parcial = consumo.find((c) => c.sobra > 0) || null;
 
+    const now = new Date();
+    const turno = getActiveShift();
+    const stamp = Date.now();
+    const novoId = (sufixo) => `EN-${stamp}-${sufixo}${Math.floor(Math.random() * 900 + 100)}`;
+    const baseEntrada = {
+      action: 'registrar_entrada',
+      DataHora: now.toISOString(),
+      Data_Ref: operationalDateStr(turno, now),
+      Hora_Ref: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
+      Estoquista: state.session?.Nome || '',
+      Matricula_Estoquista: state.session?.Matricula || '',
+      Turno: turno,
+      Modelo_Base: targetLot.Modelo_Base,
+      Componente: avulsoItem.Componente
+    };
+    const destinoPayload = {
+      ...baseEntrada,
+      ID_Entrada: novoId('AL'),
+      Nome_Lote: targetLot.Nome_Lote,
+      Qtd_Recebida: qtdAlocar,
+      Origem: `Alocado do AVULSO (${consumo.map((c) => c.entry.ID_Entrada).join(', ')})`
+    };
+
+    // Ordem segura: 1) registra no lote destino, 2) estorna as entradas
+    // avulsas consumidas, 3) recria a sobra no AVULSO. Se o destino
+    // falhar (teto, lote inativo), nada foi tocado e o pool fica
+    // inteiro. Offline, sendOrQueue enfileira e lança NETWORK_ERROR:
+    // seguimos enfileirando os passos seguintes NA ORDEM, para a fila
+    // sincronizar a alocação completa (antes o estorno ia sozinho para
+    // a fila e o pool sumia sem chegar ao lote).
+    const steps = [
+      { kind: 'destino', payload: destinoPayload },
+      ...consumo.map((c) => ({
+        kind: 'estorno',
+        consumo: c,
+        payload: {
+          action: 'estornar_entrada',
+          ID_Entrada: c.entry.ID_Entrada,
+          Motivo_Estorno: `Alocado para o lote ${targetLot.Nome_Lote} (${c.usado} de ${Number(c.entry.Qtd_Recebida) || 0} paletes)`
+        }
+      })),
+      ...(parcial
+        ? [{
+            kind: 'sobra',
+            payload: {
+              ...baseEntrada,
+              ID_Entrada: novoId('SB'),
+              Nome_Lote: 'AVULSO',
+              Qtd_Recebida: parcial.sobra,
+              Origem: `Saldo remanescente de ${parcial.entry.ID_Entrada} após alocação para ${targetLot.Nome_Lote}`
+            }
+          }]
+        : [])
+    ];
+
+    state.allocatingItem = avulsoItem;
+    let queuedOffline = false;
+    let destinoGravado = false;
+    const estornados = [];
     try {
-      const targetEntry = activeAvulsoEntries[0];
-      const now = new Date();
-      const turno = getActiveShift();
-
-      await DB.sendOrQueue({
-        action: 'estornar_entrada',
-        ID_Entrada: targetEntry.ID_Entrada,
-        Motivo_Estorno: `Alocado para o lote ${targetLot.Nome_Lote} (${qtdAlocar} paletes)`
-      });
-
-      await DB.sendOrQueue({
-        action: 'registrar_entrada',
-        ID_Entrada: `EN-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
-        DataHora: now.toISOString(),
-        Data_Ref: operationalDateStr(turno, now),
-        Hora_Ref: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
-        Estoquista: state.session?.Nome || '',
-        Matricula_Estoquista: state.session?.Matricula || '',
-        Turno: turno,
-        Nome_Lote: targetLot.Nome_Lote,
-        Modelo_Base: targetLot.Modelo_Base,
-        Componente: avulsoItem.Componente,
-        Qtd_Recebida: qtdAlocar,
-        Origem: `Alocado do AVULSO (${targetEntry.ID_Entrada})`
-      });
-
-      const sobra = Number(targetEntry.Qtd_Recebida) - qtdAlocar;
-      if (sobra > 0) {
-        await DB.sendOrQueue({
-          action: 'registrar_entrada',
-          ID_Entrada: `EN-${Date.now() + 1}-${Math.floor(Math.random() * 900 + 100)}`,
-          DataHora: now.toISOString(),
-          Data_Ref: operationalDateStr(turno, now),
-          Hora_Ref: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
-          Estoquista: state.session?.Nome || '',
-          Matricula_Estoquista: state.session?.Matricula || '',
-          Turno: turno,
-          Nome_Lote: 'AVULSO',
-          Modelo_Base: targetLot.Modelo_Base,
-          Componente: avulsoItem.Componente,
-          Qtd_Recebida: sobra,
-          Origem: `Saldo remanescente de ${targetEntry.ID_Entrada}`
-        });
+      for (const step of steps) {
+        try {
+          await DB.sendOrQueue(step.payload);
+        } catch (err) {
+          if (err.code === 'NETWORK_ERROR') {
+            // Passo na fila offline: continua para enfileirar o resto
+            // na mesma ordem; a sincronização executa FIFO.
+            queuedOffline = true;
+          } else {
+            throw err;
+          }
+        }
+        if (step.kind === 'destino') destinoGravado = true;
+        if (step.kind === 'estorno') estornados.push(step.consumo);
       }
-
-      notify(`Alocado: ${qtdAlocar} paletes transferidos para ${targetLot.Nome_Lote}!`);
-      await refreshEstoqueFromBackend();
     } catch (err) {
-      notify(err.message || 'Erro ao alocar entrada avulsa.', true);
+      if (!destinoGravado) {
+        notify(`${err.message || 'Erro ao alocar entrada avulsa.'} Nada foi alterado no AVULSO.`, true);
+        return;
+      }
+      if (queuedOffline) {
+        // Parte já está na fila offline: reverter agora brigaria com a
+        // sincronização (estorno de entrada ainda não gravada é no-op).
+        notify(`Falha ao alocar (${err.message || 'erro'}) com passos já na fila offline. Confira a fila e o lote ${targetLot.Nome_Lote} após sincronizar, antes de tentar de novo.`, true);
+        return;
+      }
+      // Falha no meio (online): o destino já entrou. Desfaz para não
+      // duplicar nem perder palete — recria no AVULSO o que já foi
+      // estornado e estorna a entrada do lote destino.
+      const falhasRollback = [];
+      for (const c of estornados) {
+        try {
+          await DB.sendOrQueue({
+            ...baseEntrada,
+            ID_Entrada: novoId('RB'),
+            Nome_Lote: 'AVULSO',
+            Qtd_Recebida: Number(c.entry.Qtd_Recebida) || 0,
+            Origem: `Restauração de ${c.entry.ID_Entrada} (alocação para ${targetLot.Nome_Lote} desfeita)`
+          });
+        } catch (rollbackErr) {
+          if (rollbackErr.code !== 'NETWORK_ERROR') falhasRollback.push(c.entry.ID_Entrada);
+        }
+      }
+      try {
+        await DB.sendOrQueue({
+          action: 'estornar_entrada',
+          ID_Entrada: destinoPayload.ID_Entrada,
+          Motivo_Estorno: `Alocação do AVULSO desfeita por falha no meio: ${err.message || 'erro'}`
+        });
+      } catch (rollbackErr) {
+        if (rollbackErr.code !== 'NETWORK_ERROR') falhasRollback.push(destinoPayload.ID_Entrada);
+      }
+      notify(
+        falhasRollback.length
+          ? `Falha ao alocar (${err.message || 'erro'}) e a reversão não completou (${falhasRollback.join(', ')}). Confira o AVULSO e o lote ${targetLot.Nome_Lote} antes de tentar de novo.`
+          : `Falha ao alocar (${err.message || 'erro'}). Alocação desfeita: pool AVULSO restaurado e nada entrou no lote ${targetLot.Nome_Lote}.`,
+        true
+      );
+      refreshEstoqueFromBackend().catch(() => {});
+      return;
+    } finally {
+      state.allocatingItem = null;
     }
+
+    if (queuedOffline) {
+      notify(`Sem internet: alocação de ${qtdAlocar} paletes para ${targetLot.Nome_Lote} salva na fila offline (destino, estornos do AVULSO e sobra, nesta ordem). Sincroniza ao reconectar.`, true);
+      return;
+    }
+    notify(`Alocado: ${qtdAlocar} paletes transferidos para ${targetLot.Nome_Lote}!`);
+    refreshEstoqueFromBackend().catch(() => {});
   }
 
   function renderProgressBar(label, current, meta, barColor, rightHint = '') {

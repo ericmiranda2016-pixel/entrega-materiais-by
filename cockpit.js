@@ -200,6 +200,61 @@ const Cockpit = (() => {
     return s;
   }
 
+  // Offline de verdade é err.code === 'NETWORK_ERROR' (padrão do db.js:
+  // sendOrQueue enfileira e lança apiError(..., 'NETWORK_ERROR'); a
+  // mensagem é "Sem internet. Salvo na fila offline..." e NÃO contém o
+  // código). Procurar o código no texto da mensagem nunca casa.
+  function isNetworkError(err) {
+    return Boolean(err && err.code === 'NETWORK_ERROR');
+  }
+
+  // Falta/saldo SEMPRE por componente (11/12/2026): excesso num
+  // componente/lote não esconde falta em outro. max(0, meta − total)
+  // no agregado fazia a tela divergir do PNG/Cobrança, que somam por
+  // lote/componente. Progresso % continua agregado (decisão do Eric).
+  function shortfallsByComponent(items) {
+    let balance = 0;
+    let missingReceive = 0;
+    let metaByComponent = 0;
+    (items || []).forEach((c) => {
+      const meta = Number(c.meta) || 0;
+      metaByComponent += meta;
+      balance += Math.max(0, meta - (Number(c.sent) || 0));
+      missingReceive += Math.max(0, meta - (Number(c.received) || 0));
+    });
+    return { balance, missingReceive, metaByComponent };
+  }
+
+  // Lote concluído (piso) só quando NENHUM componente deve palete —
+  // enviado total >= meta total com excesso num componente e falta em
+  // outro não é lote pronto.
+  function lotSentComplete(items) {
+    const s = shortfallsByComponent(items);
+    return s.metaByComponent > 0 && s.balance === 0;
+  }
+
+  // Reconciliação de viagens (decisão do Eric 11/12/2026): os três
+  // números seguem existindo sem amarrar registros — apontamentos
+  // (lançadas), ciclos concluídos das Frotas e o max() por motorista
+  // no PNG. Aqui só expõe lançadas × ciclos no filtro atual.
+  // diferença = lançadas − ciclos (com sinal: negativo = ciclo sem
+  // lançamento correspondente no filtro).
+  function viagensReconciliacao(dayRecords) {
+    const { targetDate, targetShift } = getFilters();
+    const lancadas = new Set((dayRecords || []).map((r) => r.ID_Viagem || r.ID_Apontamento)).size;
+    const ciclos = (typeof DB !== 'undefined' && typeof DB.getCachedCiclosViagens === 'function')
+      ? (DB.getCachedCiclosViagens() || []) : [];
+    const concluidos = ciclos.filter((c) =>
+      c.data_ref === targetDate &&
+      (targetShift === 'ALL' || normTurn(c.turno) === targetShift) &&
+      c.status === 'CONCLUIDA').length;
+    return { lancadas, concluidos, diferenca: lancadas - concluidos };
+  }
+
+  function viagensReconciliacaoTexto(rec) {
+    return `Viagens lançadas ${rec.lancadas} · ciclos concluídos ${rec.concluidos} · diferença ${rec.diferenca}`;
+  }
+
   function showToast(msg) {
     const toast = el('toast');
     if (!toast) return;
@@ -718,8 +773,8 @@ const Cockpit = (() => {
       showToast(`Recebimento da passagem #${passagemId} confirmado. Bom turno!`);
     } catch (err) {
       const msg = String((err && err.message) || err || '');
-      showToast(msg.includes('NETWORK_ERROR') || msg.includes('sem conexão')
-        ? 'Sem internet. A confirmação será enviada ao reconectar.'
+      showToast(isNetworkError(err)
+        ? 'Sem internet: a confirmação ficou na fila do aparelho e será enviada ao reconectar.'
         : `Não consegui confirmar: ${msg || 'erro desconhecido'}`);
     } finally {
       closingState.busy = false;
@@ -770,7 +825,12 @@ const Cockpit = (() => {
       reportExisted = Boolean(res && res.existed);
     } catch (err) {
       const msg = String((err && err.message) || err || '');
-      if (msg.includes('NETWORK_ERROR') || msg.includes('sem conexão')) {
+      if (isNetworkError(err)) {
+        // Offline: o relatório já entrou na fila do db.js. NÃO abortar:
+        // a passagem precisa ser tentada também, para enfileirar junto
+        // (generateHandoverForClosing trata NETWORK_ERROR e devolve
+        // queued=true). Abortar aqui era o bug: relatório na fila,
+        // passagem nunca tentada e a tela dizendo "nada foi passado".
         reportQueued = true;
       } else {
         closingState.busy = false;
@@ -792,11 +852,29 @@ const Cockpit = (() => {
       };
       closingState.open = false;
       showToast(handover.queued || reportQueued
-        ? 'Fechamento salvo no aparelho — será enviado ao reconectar.'
+        ? 'Sem internet: relatório e passagem ficaram na fila do aparelho e serão enviados ao reconectar.'
         : `Turno encerrado e passado para o ${handover.destino}.`);
     } catch (err) {
       const msg = String((err && err.message) || err || '');
-      showToast(`Relatório final ${reportQueued ? 'na fila offline' : 'gravado'}, mas a passagem falhou: ${msg || 'erro desconhecido'}. Toque em confirmar de novo — nada duplica.`);
+      if (isNetworkError(err)) {
+        // Defensivo: generateHandoverForClosing já converte offline em
+        // queued=true; se um NETWORK_ERROR escapar, a passagem também
+        // entrou na fila do db.js — a tela diz isso, não "falhou".
+        let destino = 'próximo turno';
+        try { destino = Estoque.getClosingData(shift)?.destino || destino; } catch (_) {}
+        closingState.done = {
+          destino,
+          passagemId: null,
+          updated: false,
+          queued: true,
+          reportExisted,
+          text
+        };
+        closingState.open = false;
+        showToast('Sem internet: relatório e passagem ficaram na fila do aparelho e serão enviados ao reconectar.');
+      } else {
+        showToast(`Relatório final ${reportQueued ? 'na fila offline' : 'gravado'}, mas a passagem falhou: ${msg || 'erro desconhecido'}. Toque em confirmar de novo — nada duplica.`);
+      }
     } finally {
       closingState.busy = false;
       try { await DB.sincronizarLeitura(); } catch (_) {}
@@ -923,11 +1001,12 @@ const Cockpit = (() => {
           if (!hasShiftActivity) return false;
         }
       }
-      const sent = lot.items.reduce((s, c) => s + c.sent, 0);
-      const received = lot.items.reduce((s, c) => s + c.received, 0);
-      const meta = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
       const hasDivergence = lot.items.some((c) => c.stock < 0);
-      const isDone = meta > 0 && sent >= meta && received >= meta && !hasDivergence;
+      // Concluído por componente: excesso num item não quita falta em
+      // outro (antes o agregado escondia o lote da lista).
+      const shortfalls = shortfallsByComponent(lot.items);
+      const isDone = shortfalls.metaByComponent > 0 &&
+        shortfalls.balance === 0 && shortfalls.missingReceive === 0 && !hasDivergence;
       if (!isDone) return true;
       const key = `${lot.model}|${lot.name.toLocaleLowerCase('pt-BR')}`;
       return movedOnTargetDate.has(key);
@@ -1134,12 +1213,12 @@ const Cockpit = (() => {
       const sent = l.items.reduce((s, c) => s + c.sent, 0);
       const received = l.items.reduce((s, c) => s + c.received, 0);
       const meta = l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
-      const balance = Math.max(0, meta - sent);
-      const missingReceive = Math.max(0, meta - received);
+      // Saldo/falta do lote = soma por componente (igual PNG/Cobrança).
+      const { balance, missingReceive } = shortfallsByComponent(l.items);
       const stockPhysical = received - sent;
       const pctNum = meta > 0 ? Math.min(100, (sent / meta) * 100) : 0;
       const recvPctNum = meta > 0 ? Math.min(100, (received / meta) * 100) : 0;
-      const isDone = meta > 0 && sent >= meta;
+      const isDone = lotSentComplete(l.items);
       if (isDone) doneLots += 1;
       totalMeta += meta;
       totalSent += sent;
@@ -1222,7 +1301,11 @@ const Cockpit = (() => {
         qty: Number(s.Entrado_Total) || 0
       }));
 
-    const balance = Math.max(0, totalMeta - totalSent);
+    // Total = soma dos saldos por lote/componente, nunca
+    // max(0, metaTotal − enviadoTotal): excesso num lote não paga a
+    // falta de outro. (totalMissingReceive acima já soma por lote.)
+    const balance = lotRows.reduce((s, r) => s + r.balance, 0);
+    const reconciliacaoViagens = viagensReconciliacao(dayRecords);
     const pendingLots = Math.max(0, lots.length - doneLots);
     const pctNum = totalMeta > 0 ? Math.min(100, (totalSent / totalMeta) * 100) : 0;
     const pctStr = pctNum.toFixed(1).replace('.', ',');
@@ -1259,6 +1342,7 @@ const Cockpit = (() => {
       pctStr,
       palletsPerHour,
       totalTrips,
+      reconciliacaoViagens,
       lotRows,
       openLots,
       openLotsMeta,
@@ -1725,6 +1809,15 @@ const Cockpit = (() => {
       footer.push([
         'Relatório parcial · passagem e relatório final ainda não registrados',
         '阶段报告 · 尚未记录交接和最终报告'
+      ]);
+    }
+    // Reconciliação discreta no rodapé (altura dinâmica do footer no
+    // relatorio-png.js): lançadas (apontamentos) × ciclos concluídos.
+    if (m.reconciliacaoViagens) {
+      const rec = m.reconciliacaoViagens;
+      footer.push([
+        viagensReconciliacaoTexto(rec),
+        `已登记车次 ${rec.lancadas} · 已完成周期 ${rec.concluidos} · 差异 ${rec.diferenca}`
       ]);
     }
     footer.push([
@@ -2357,14 +2450,20 @@ const Cockpit = (() => {
     let totalMeta = 0;
     let totalSent = 0;
     let totalReceived = 0;
+    // KPI igual ao PNG: saldo/falta somados por componente de cada
+    // lote — excesso num lote/componente não esconde falta em outro.
+    let balance = 0;
+    let missingReceive = 0;
     lots.forEach((l) => {
       totalMeta += l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
       totalSent += l.items.reduce((s, c) => s + c.sent, 0);
       totalReceived += l.items.reduce((s, c) => s + c.received, 0);
+      const shortfalls = shortfallsByComponent(l.items);
+      balance += shortfalls.balance;
+      missingReceive += shortfalls.missingReceive;
     });
-    const balance = Math.max(0, totalMeta - totalSent);
-    const missingReceive = Math.max(0, totalMeta - totalReceived);
     const stockPhysical = totalReceived - totalSent;
+    const reconciliacao = viagensReconciliacao(dayRecords);
 
     setContainerHtml(grid, `
       <article class="kpi-card kpi-hero">
@@ -2381,7 +2480,8 @@ const Cockpit = (() => {
         <div class="kpi-label">Estoque Físico</div>
         <div class="kpi-value" style="${stockPhysical < 0 ? 'color:var(--danger-text)' : ''}">${stockPhysical}</div>
         <div class="kpi-sub">Falta receber: <strong>${missingReceive}</strong></div>
-      </article>`);
+      </article>
+      <p class="muted-small" style="grid-column:1/-1;margin:0;">${viagensReconciliacaoTexto(reconciliacao)}</p>`);
   }
 
   function renderLotProgress(lots) {
@@ -2394,11 +2494,7 @@ const Cockpit = (() => {
       return;
     }
 
-    const doneCount = lots.filter((lot) => {
-      const meta = lot.totalMeta || lot.items.reduce((acc, c) => acc + c.meta, 0);
-      const sent = lot.items.reduce((acc, c) => acc + c.sent, 0);
-      return meta > 0 && sent >= meta;
-    }).length;
+    const doneCount = lots.filter((lot) => lotSentComplete(lot.items)).length;
     const divergentCount = lots.filter((lot) => lot.items.some((c) => c.stock < 0)).length;
     if (divergentCount) {
       setFoldSummary('cockpitLotsSummary', `${lots.length} lote(s) · ${divergentCount} com divergência`, 'danger');
@@ -2411,7 +2507,7 @@ const Cockpit = (() => {
       const metaTotal = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
       const pctSent = metaTotal > 0 ? Math.min(100, Math.round((sentTotal / metaTotal) * 100)) : 0;
       const pctRecv = metaTotal > 0 ? Math.min(100, Math.round((recvTotal / metaTotal) * 100)) : 0;
-      const done = metaTotal > 0 && sentTotal >= metaTotal;
+      const done = lotSentComplete(lot.items);
       const divergent = lot.items.some((c) => c.stock < 0);
       const lotKey = lotKeyOf(lot.name, lot.model);
       const flashing = lotFlash.key === lotKey && Date.now() < lotFlash.until;
@@ -2535,8 +2631,7 @@ const Cockpit = (() => {
       const sent = l.items.reduce((s, c) => s + c.sent, 0);
       const recv = l.items.reduce((s, c) => s + c.received, 0);
       const meta = l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
-      const saldo = Math.max(0, meta - sent);
-      const cobrar = Math.max(0, meta - recv);
+      const { balance: saldo, missingReceive: cobrar } = shortfallsByComponent(l.items);
       return `• ${l.name} [${l.model}]: Piso ${sent}/${meta} (Falta/待发: ${saldo}) | Estoque ${recv}/${meta} (Cobrar/缺收: ${cobrar})`;
     });
 
