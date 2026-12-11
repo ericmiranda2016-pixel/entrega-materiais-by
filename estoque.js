@@ -51,6 +51,11 @@ window.Estoque = (() => {
     };
   }
 
+  function formatBrDate(isoDate) {
+    const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : String(isoDate || '');
+  }
+
   function operationalDateStr(shiftValue = '', date = new Date()) {
     const d = new Date(date.getTime());
     const shift = normTurn(shiftValue || getActiveShift());
@@ -548,7 +553,7 @@ window.Estoque = (() => {
     const obs = (Array.isArray(p.Pendencias) ? p.Pendencias : []).find((x) => x.observacao);
     const lines = [
       `🔄 PASSAGEM DE TURNO — ESTOQUE (${p.Turno_Origem} → ${p.Turno_Destino})`,
-      `📅 Data Operacional: ${p.Data_Operacional} | 👷 Responsável: ${p.Gerado_Por}`,
+      `📅 Data Operacional: ${formatBrDate(p.Data_Operacional)} | 👷 Responsável: ${p.Gerado_Por}`,
       `🆔 Passagem #${p.id} registrada no banco${p.Confirmado_Em ? ` · ✅ Confirmada por ${p.Confirmado_Por}` : ' · ⏳ Aguardando confirmação do turno destino'}`,
       '',
       ...(lotLines.length
@@ -587,7 +592,7 @@ window.Estoque = (() => {
 
     const lines = [
       `🔄 PASSAGEM DE TURNO — ESTOQUE (${currentShift})`,
-      `📅 Data Operacional: ${todayStr} | 👷 Responsável: ${state.session?.Nome || 'Estoquista'}`,
+      `📅 Data Operacional: ${formatBrDate(todayStr)} | 👷 Responsável: ${state.session?.Nome || 'Estoquista'}`,
       `📥 Entradas no ${currentShift}: ${totalReceivedShift} paletes (${todayEntries.length} lançamentos)`,
       '',
       ...(lotLines.length
@@ -643,7 +648,7 @@ window.Estoque = (() => {
       lote: d.Nome_Lote,
       modelo: d.Modelo_Base,
       componente: d.Componente,
-      furo: d.Em_Estoque
+      furo: Math.abs(d.Em_Estoque)
     }));
     const cleanNote = String(note || '').trim();
     if (cleanNote) pendencias.push({ observacao: cleanNote });
@@ -982,7 +987,7 @@ window.Estoque = (() => {
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
           <div style="min-width:0;">
             <span class="meta-badge">${iconSvg('lock', 12)} ${esc(currentShift)}${lock.isLocked ? ' (Turno Vinculado)' : ''}</span>
-            <span class="muted-small" style="display:block; margin-top:4px;">Data Operacional: <strong>${esc(todayStr)}</strong></span>
+            <span class="muted-small" style="display:block; margin-top:4px;">Data Operacional: <strong>${esc(formatBrDate(todayStr))}</strong></span>
           </div>
         </div>
       </article>

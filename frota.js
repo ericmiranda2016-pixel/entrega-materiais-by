@@ -93,6 +93,7 @@ const Frota = (() => {
     customOccurrence: '',
     maintenanceReason: 'Problemas técnicos com a frota.',
     manageDate: '',
+    manageDateManual: false,
     manageShift: '',
     soundEnabled: localStorage.getItem('byd_frota_sound') !== 'off',
     alertedTripKeys: new Set(),
@@ -1736,7 +1737,7 @@ const Frota = (() => {
         : normTurn(s.Turno || s.Turno_Vinculado || 'Turno B');
     }
 
-    if (!state.manageDate) {
+    if (!state.manageDateManual) {
       state.manageDate = operationalDateStr(state.manageShift);
     }
 
@@ -1870,7 +1871,7 @@ const Frota = (() => {
             ${iconSvg(state.soundEnabled ? 'bell' : 'bell-off', 16)} ${state.soundEnabled ? 'Som: ON' : 'Som: OFF'}
           </button>
         </div>
-        <div class="field-grid" style="margin-top:12px;">
+        <div class="field-grid frota-filter-grid" style="margin-top:12px;">
           <label class="field">
             <span>Data Operacional</span>
             <input type="date" id="frotaManageDate" value="${esc(state.manageDate)}">
@@ -1882,15 +1883,15 @@ const Frota = (() => {
             </select>
           </label>
           <label class="field">
-            <span>Meta Viagens/Motorista (${esc(metaLabelTurn)})</span>
-            <div style="display:flex;gap:6px;align-items:center;">
+            <span>Meta/Motorista · ${esc(metaLabelTurn)}</span>
+            <div class="meta-edit-row">
               <input type="number" id="frotaMetaInput" class="control" min="1" max="30" value="${getMetaForShift(metaLabelTurn)}">
               <button type="button" id="btnSalvarMetaFrota" class="button button-primary">Salvar</button>
             </div>
           </label>
           <label class="field">
-            <span>Meta Viagens do Dia (${esc(metaLabelTurn)})</span>
-            <div style="display:flex;gap:6px;align-items:center;">
+            <span>Meta do Dia · ${esc(metaLabelTurn)}</span>
+            <div class="meta-edit-row">
               <input type="number" id="frotaMetaDiaInput" class="control" min="1" max="300" value="${getMetaDiaForShift(metaLabelTurn)}">
               <button type="button" id="btnSalvarMetaDiaFrota" class="button button-primary">Salvar</button>
             </div>
@@ -2174,6 +2175,7 @@ const Frota = (() => {
 
     document.getElementById('frotaManageDate')?.addEventListener('change', (e) => {
       state.manageDate = e.target.value;
+      state.manageDateManual = true;
       render();
     });
     document.getElementById('frotaManageShift')?.addEventListener('change', (e) => {
@@ -2184,6 +2186,7 @@ const Frota = (() => {
         return;
       }
       state.manageShift = e.target.value;
+      state.manageDateManual = false;
       state.manageDate = operationalDateStr(state.manageShift);
       render();
     });

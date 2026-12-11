@@ -2019,10 +2019,12 @@ const DB = (() => {
         return { ok: true, mensagem: 'Recebimento confirmado.', passagem_id: passagemId };
       }
 
-      if (action === 'gravar_relatorio_turno') {
+      if (payload.action === 'gravar_relatorio_turno') {
         // A4 — relatório final gravado (relatorios_turno). Um dia operacional
         // + um turno = um relatório final; gerar de novo mostra o gravado.
-        assertPermission(isAdmin || isLeader || isSupport, 'Apenas Liderança, Suporte ou Admin Geral podem finalizar o turno.');
+        // Auditoria 11/12/2026: era `action` (indefinido) e assertPermission
+        // fora da assinatura — o fechamento sempre quebrava aqui.
+        assertPermission(session, () => isAdmin || isLeader || isSupport, 'Apenas Liderança, Suporte ou Admin Geral podem finalizar o turno.');
         const dataOperacional = String(payload.Data_Operacional || payload.data_operacional || '').trim();
         const turnoKey = turnKey(payload.Turno || payload.turno || '');
         const resumo = String(payload.Resumo || payload.resumo || '').trim();
@@ -2036,7 +2038,7 @@ const DB = (() => {
           throw new Error('Resumo do relatório vazio.');
         }
         const turno = normalizeShiftForSql(payload.Turno || payload.turno);
-        const actor = getCurrentActor();
+        const actor = `${session.Nome} (${session.Matricula})`; // auditoria 11/12: getCurrentActor não existia
         const query = `relatorios_turno?select=*&data_operacional=eq.${encodeURIComponent(dataOperacional)}&turno=eq.${encodeURIComponent(turno)}&limit=1`;
         const existing = await restRequest(query);
         if (Array.isArray(existing) && existing.length) {
@@ -2910,6 +2912,8 @@ const DB = (() => {
     getCachedShiftControls,
     isShiftClosedForOperator,
     getCachedEntradas,
+    getCachedEntradasEstoque: getCachedEntradas,
+    getSnapshot: () => lastFullSnapshot,
     getCachedEstoqueSaldo,
     getCachedPassagens,
     getCachedRelatorios,

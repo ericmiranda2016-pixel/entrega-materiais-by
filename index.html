@@ -1001,12 +1001,36 @@
     }
 
     /* COCKPIT GERENCIAL */
+    /* Data + turno sempre lado a lado e simétricos (auditoria 11/12:
+       empilhar no celular deixava os controles "saltados"). */
     .filter-row {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 12px;
       margin-top: 12px;
+      align-items: end;
     }
+    .filter-row .field { min-width: 0; }
+    .filter-row .control,
+    .frota-filter-grid .field > input,
+    .frota-filter-grid .field > select {
+      height: 52px;
+      min-height: 52px;
+      min-width: 0;
+    }
+    input[type="date"].control,
+    .field > input[type="date"] {
+      -webkit-appearance: none;
+      appearance: none;
+      text-align: left;
+    }
+    /* Frotas: data/turno e as duas metas em grade simétrica 2x2 no
+       celular; rótulos com a mesma altura para os controles alinharem. */
+    .frota-filter-grid .field { min-width: 0; }
+    .frota-filter-grid .field > span { min-height: 28px; display: flex; align-items: flex-end; }
+    .frota-filter-grid .meta-edit-row { display: flex; gap: 8px; align-items: stretch; }
+    .frota-filter-grid .meta-edit-row .control { flex: 1 1 auto; min-width: 0; height: 52px; min-height: 52px; }
+    .frota-filter-grid .meta-edit-row .button { flex: none; min-height: 52px; }
 
     .kpi-grid {
       display: grid;
@@ -1377,10 +1401,10 @@
       #metaCompleteButton {
         grid-column: 1 / -1;
       }
-      /* Revisão mobile (11/12): filtros do Cockpit e formulários de 2 colunas
-         empilham no celular — nada fica espremido ou cortado (D7/D16). */
-      .filter-row {
-        grid-template-columns: 1fr;
+      /* Filtros do Cockpit (data + turno) ficam lado a lado, simétricos;
+         formulários de 2 colunas empilham (D7/D16). */
+      .frota-filter-grid {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       }
       .two-col {
         grid-template-columns: 1fr;
@@ -1584,8 +1608,13 @@
           </div>
           <p id="cockpitHeaderMeta" class="muted-small"></p>
           <div class="filter-row">
-            <input id="cockpitDateFilter" class="control" type="date" aria-label="Filtrar data">
-            <select id="cockpitShiftFilter" class="control" aria-label="Filtrar turno">
+            <label class="field">
+              <span>Data Operacional</span>
+              <input id="cockpitDateFilter" class="control" type="date" aria-label="Filtrar data">
+            </label>
+            <label class="field">
+              <span>Turno</span>
+              <select id="cockpitShiftFilter" class="control" aria-label="Filtrar turno">
               <option value="ALL">Todos os Turnos</option>
               <option value="Turno A">Turno A</option>
               <option value="Turno B">Turno B</option>

@@ -34,6 +34,7 @@ const Cockpit = (() => {
   // lastAutoDateShift = turno usado na última aplicação automática;
   // dateManuallySet = usuário trocou a data na mão (nunca sobrescrever).
   let lastAutoDateShift = null;
+  let lastAutoDateValue = '';
   let dateManuallySet = false;
   // Botão único de passagem (11/12/2026): estado do painel de fechamento.
   const closingState = { open: false, busy: false, note: '', done: null };
@@ -93,10 +94,17 @@ const Cockpit = (() => {
     const dateInput = el('cockpitDateFilter');
     if (!dateInput) return;
     const effShift = effectiveDefaultShift();
+    const autoDate = defaultOperationalDate();
+    // Reaplica se o turno mudou OU se o dia virou com o app aberto e o
+    // campo ainda mostra a data automática anterior (nunca sobrescreve
+    // escolha manual).
     if (!dateInput.value ||
-        (!dateManuallySet && lastAutoDateShift !== null && lastAutoDateShift !== effShift)) {
-      dateInput.value = defaultOperationalDate();
+        (!dateManuallySet && lastAutoDateShift !== null &&
+          (lastAutoDateShift !== effShift || dateInput.value === lastAutoDateValue)) &&
+        dateInput.value !== autoDate) {
+      dateInput.value = autoDate;
       lastAutoDateShift = effShift;
+      lastAutoDateValue = autoDate;
     }
   }
 
@@ -598,7 +606,7 @@ const Cockpit = (() => {
             <strong style="font-size:.95rem;">${iconSvg('arrow-right-left', 18)} Passagem recebida — ${escapeHtml(pending.Turno_Origem)} → ${escapeHtml(pending.Turno_Destino)}</strong>
             <span class="meta-badge">Passagem #${pending.id}</span>
           </div>
-          <p class="muted-small" style="margin-top:6px;">${escapeHtml(pending.Data_Operacional)} · por ${escapeHtml(pending.Gerado_Por)} · ${(pending.Lotes || []).length} lote(s) pendente(s) para o seu turno.</p>
+          <p class="muted-small" style="margin-top:6px;">${escapeHtml(formatBrDate(pending.Data_Operacional))} · por ${escapeHtml(pending.Gerado_Por)} · ${(pending.Lotes || []).length} lote(s) pendente(s) para o seu turno.</p>
           ${overlapLine(overlap)}
           <button type="button" class="button button-success" style="width:100%;margin-top:10px;" data-closing-action="confirm-receipt" data-passagem-id="${pending.id}" ${closingState.busy ? 'disabled' : ''}>
             ${iconSvg('circle-check', 18)} Confirmar recebimento e iniciar o turno
@@ -634,7 +642,7 @@ const Cockpit = (() => {
     html += `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <strong style="font-size:.95rem;">${iconSvg('arrow-right-left', 18)} Fechamento do ${escapeHtml(shift)}</strong>
-        <span class="meta-badge">${escapeHtml(closing.dataOperacional)} → ${escapeHtml(closing.destino)}</span>
+        <span class="meta-badge">${escapeHtml(formatBrDate(closing.dataOperacional))} → ${escapeHtml(closing.destino)}</span>
       </div>`;
 
     if (!closingState.open) {
@@ -1442,7 +1450,7 @@ const Cockpit = (() => {
     patio.forEach((f) => {
       const status = String(f.status || '').toUpperCase();
       if (status === 'AGUARDANDO_TURNO' && f.ultimo_motorista && inShift(f.ultimo_turno)) {
-        const etapaDate = String(f.etapa_inicio || '').slice(0, 10);
+        const etapaDate = f.etapa_inicio ? todayStr(new Date(f.etapa_inicio)) : '';
         const d = byDriver.get(String(f.ultimo_motorista).trim().toUpperCase());
         if (d && !d.passagemIso && etapaDate === targetDate) {
           d.passagemIso = f.etapa_inicio;
@@ -1879,6 +1887,29 @@ const Cockpit = (() => {
     };
   }
 
+  // Canvas HD do relatório. Restaurado na auditoria de 11/12/2026: a
+  // função foi removida junto com os desenhos antigos no pacote, mas
+  // drawReportCanvas continuou chamando — toda geração quebrava com
+  // ReferenceError silencioso. Escala dinâmica: teto de área/dimensão
+  // do Safari iOS (~16,7 Mpx); relatório geral alto em 3x estouraria
+  // e o PNG sairia em branco no iPhone.
+  function createHdCanvas(logicalW, logicalH) {
+    const MAX_AREA = 16_700_000;
+    const MAX_DIM = 8192;
+    let scale = HD_SCALE;
+    scale = Math.min(scale, Math.sqrt(MAX_AREA / Math.max(1, logicalW * logicalH)));
+    scale = Math.min(scale, MAX_DIM / Math.max(logicalW, logicalH));
+    scale = Math.max(1, scale);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(logicalW * scale);
+    canvas.height = Math.round(logicalH * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    return { canvas, ctx };
+  }
+
   function drawReportCanvas(mode, theme, m, dayRecords) {
     const pal = window.RelatorioPng.getPalette(theme);
     const data = mode === 'pending'
@@ -2061,6 +2092,10 @@ const Cockpit = (() => {
     reportGenerating = true;
     try {
       await generateReportImageInner(mode, theme, download, preferShare);
+    } catch (err) {
+      // Nunca falhar em silêncio: o operador precisa saber que não gerou.
+      console.error('[Cockpit] Falha ao gerar relatório PNG', err);
+      showToast('Não foi possível gerar a imagem do relatório. Tente de novo; se persistir, avise o suporte.');
     } finally {
       reportGenerating = false;
     }
