@@ -102,6 +102,7 @@ const Frota = (() => {
   };
 
   let tickerId = null;
+  let tickCount = 0;
 
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
@@ -454,6 +455,128 @@ const Frota = (() => {
     return 'ok';
   }
 
+  // B3 (P2): faixa "Atenção agora" — só liderança, suporte e admin geral (Q3).
+  function canSeeAttentionStrip() {
+    const perfil = String((state.session && state.session.Perfil) || '').toUpperCase();
+    return ['LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(perfil);
+  }
+
+  // B3 (P2): o item de atenção das frotas a partir de cards já calculados.
+  // O pior ciclo (maior tempo) vence; null quando não há frota em ciclo.
+  function fleetAttentionFromCards(cards) {
+    const tracked = cards.filter((r) => r.cycle.isTrackedCycle)
+      .sort((a, b) => b.cycle.totalSec - a.cycle.totalSec);
+    if (!tracked.length) return null;
+    const worst = tracked[0];
+    const c = worst.cycle;
+    const base = {
+      frota: worst.frotaObj.frota,
+      motorista: worst.frotaObj.motorista_atual || 'Motorista',
+      totalMin: c.totalMin,
+      transitoMin: c.transitoMin,
+      descargaMin: c.descargaMin,
+      retornoMin: c.retornoMin,
+      bottleneckStage: c.bottleneckStage,
+      trackedCount: tracked.length
+    };
+    if (c.severity === 'CRITICAL') return { ...base, kind: 'critical', overMin: c.totalMin - CYCLE_SLA_LIMIT_MIN };
+    if (c.severity === 'WARN') return { ...base, kind: 'warn', minLeft: CYCLE_SLA_LIMIT_MIN - c.totalMin };
+    return { ...base, kind: 'clear' };
+  }
+
+  // B3 (P2): o item de atenção das frotas para um filtro de turno.
+  // Exposto no window.Frota para o cockpit reutilizar o mesmo cálculo.
+  function computeFleetAttention(shiftFilter = 'ALL') {
+    const cards = getCatalogFrotas(shiftFilter).map((f) => ({ frotaObj: f, cycle: analyzeActiveFleetCycle(f) }));
+    return fleetAttentionFromCards(cards);
+  }
+
+  function fleetAttentionStripHtml(att, scopeLabel) {
+    const label = `Atenção agora · ${scopeLabel}`;
+    if (!att || att.kind === 'clear') {
+      const n = att ? att.trackedCount : 0;
+      return `<article class="card attention-strip attention-clear">
+        <div class="attention-strip-inner">
+          <div>
+            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
+            <strong style="font-size:1rem;">✅ Tudo no trilho — nenhuma frota perto do limite${n ? ` (${n} em ciclo)` : ''}.</strong>
+          </div>
+        </div>
+      </article>`;
+    }
+    const sub = `Saída ${att.transitoMin}m + Descarga ${att.descargaMin}m + Retorno ${att.retornoMin}m · Maior retenção: ${esc(att.bottleneckStage)}`;
+    if (att.kind === 'critical') {
+      return `<article class="card attention-strip attention-critical">
+        <div class="attention-strip-inner">
+          <div>
+            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
+            <strong style="font-size:1rem;">🚨 Frota ${esc(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${esc(att.motorista)}</strong>
+            <div style="font-size:.82rem;opacity:.85;">${sub}</div>
+          </div>
+          <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
+        </div>
+      </article>`;
+    }
+    return `<article class="card attention-strip attention-warn">
+      <div class="attention-strip-inner">
+        <div>
+          <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
+          <strong style="font-size:1rem;">⚠️ Frota ${esc(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${esc(att.motorista)}</strong>
+          <div style="font-size:.82rem;opacity:.85;">${sub}</div>
+        </div>
+        <button type="button" class="button" data-attention-action="frota">Ver frota</button>
+      </div>
+    </article>`;
+  }
+
+  function ensureAttentionStripHost() {
+    let host = document.getElementById('attentionStrip');
+    if (host) return host;
+    const manageHost = document.getElementById('frotasManageContainer');
+    if (!manageHost) return null;
+    host = document.createElement('div');
+    host.id = 'attentionStrip';
+    host.className = 'attention-strip-host';
+    host.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('[data-attention-action]') : null;
+      if (!btn || btn.dataset.attentionAction !== 'frota') return;
+      const grid = document.getElementById('fleetCardsGrid');
+      if (grid) grid.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    });
+    manageHost.insertAdjacentElement('beforebegin', host);
+    return host;
+  }
+
+  // B3 (P2): atualiza a faixa só quando o conteúdo muda (nunca "pisca").
+  function updateAttentionStripHost(host, att, scopeLabel) {
+    if (!host) return;
+    const key = att ? `${att.kind}|${att.frota || ''}|${att.totalMin || 0}|${att.trackedCount || 0}|${scopeLabel}` : `clear|${scopeLabel}`;
+    if (host.dataset.attentionKey === key) return;
+    host.dataset.attentionKey = key;
+    const html = fleetAttentionStripHtml(att, scopeLabel);
+    if (!host.innerHTML.trim()) { host.innerHTML = html; return; }
+    host.classList.add('attention-swapping');
+    if (host._attentionTimer) window.clearTimeout(host._attentionTimer);
+    host._attentionTimer = window.setTimeout(() => {
+      host.innerHTML = html;
+      host.classList.remove('attention-swapping');
+    }, 100);
+  }
+
+  // B3 (P2): recalcula a faixa a cada minuto — o número e a banda
+  // (40/50 min) mudam com o tempo, não só quando chega dado novo.
+  function refreshAttentionStrip() {
+    if (!canSeeAttentionStrip()) return;
+    const host = document.getElementById('attentionStrip');
+    if (!host) return;
+    const lock = getLockedShiftInfo();
+    const shift = (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : state.manageShift;
+    const scopeLabel = (lock.isLocked && lock.lockedTurn)
+      ? `${lock.lockedTurn} (Turno Vinculado)`
+      : (shift === 'ALL' ? 'Todos os Turnos' : shift);
+    updateAttentionStripHost(host, computeFleetAttention(shift), scopeLabel);
+  }
+
   function startTicker() {
     if (tickerId) return;
     tickerId = setInterval(() => {
@@ -475,6 +598,9 @@ const Frota = (() => {
         node.classList.remove('sla-ring-ok', 'sla-ring-warn', 'sla-ring-critical');
         node.classList.add(`sla-ring-${band}`);
       });
+      // B3 (P2): a faixa "Atenção agora" também envelhece com o tempo.
+      tickCount += 1;
+      if (tickCount % 60 === 0) refreshAttentionStrip();
     }, 1000);
   }
 
@@ -1631,6 +1757,15 @@ const Frota = (() => {
       ? `${lock.lockedTurn} (Turno Vinculado)`
       : (effectiveManageShift === 'ALL' ? 'Todos os Turnos' : effectiveManageShift);
 
+    // B3 (P2): faixa "Atenção agora" no topo da tela de Frotas.
+    if (canSeeAttentionStrip()) {
+      const attHost = ensureAttentionStripHost();
+      if (attHost) updateAttentionStripHost(attHost, fleetAttentionFromCards(fleetCards), shiftScopeLabel);
+    } else {
+      const oldStrip = document.getElementById('attentionStrip');
+      if (oldStrip) oldStrip.remove();
+    }
+
     const shiftOptions = [
       { value: 'ALL', label: 'Todos os Turnos' },
       { value: 'Turno A', label: 'Turno A' },
@@ -1762,7 +1897,7 @@ const Frota = (() => {
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;margin-top:12px;">
+        <div id="fleetCardsGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;margin-top:12px;">
           ${fleetCards.length ? fleetCards.map(({ frotaObj: f, cycle }) => {
             const st = STATUS_META[f.status] || STATUS_META.AGUARDANDO_TURNO;
             const isWaiting = f.status === 'AGUARDANDO_TURNO';
@@ -2192,7 +2327,7 @@ const Frota = (() => {
     render();
   }
 
-  return { init, updateFromSnapshot, render };
+  return { init, updateFromSnapshot, render, getFleetAttention: computeFleetAttention };
 })();
 
 window.Frota = Frota;

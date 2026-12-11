@@ -463,6 +463,12 @@ const Cockpit = (() => {
     if (eventsBound) return;
     eventsBound = true;
 
+    // B3 (P2): a faixa "Atenção agora" também envelhece com o tempo.
+    if (!cockpitAttentionTimerStarted) {
+      cockpitAttentionTimerStarted = true;
+      window.setInterval(refreshCockpitAttentionStrip, 60000);
+    }
+
     const dateInput = el('cockpitDateFilter');
     const shiftSelect = el('cockpitShiftFilter');
     const copyBtn = el('copyChineseReportButton');
@@ -728,6 +734,146 @@ const Cockpit = (() => {
       const key = `${lot.model}|${lot.name.toLocaleLowerCase('pt-BR')}`;
       return movedOnTargetDate.has(key);
     });
+  }
+
+  // B3 (P2): faixa "Atenção agora" no topo do cockpit.
+  // Prioridade: frota crítica → frota em atenção → lote com divergência → tudo no trilho.
+  // A divergência do lote é a mesma do cockpit: algum item com stock < 0 (enviado > recebido).
+  let cockpitAttentionTimerStarted = false;
+
+  function cockpitAttentionItem(lots) {
+    const { targetShift } = getFilters();
+    let fleetAtt = null;
+    try {
+      if (window.Frota && typeof window.Frota.getFleetAttention === 'function') {
+        fleetAtt = window.Frota.getFleetAttention(targetShift);
+      }
+    } catch (err) { fleetAtt = null; }
+    if (fleetAtt && fleetAtt.kind !== 'clear') return { kind: fleetAtt.kind, fleet: fleetAtt, lot: null };
+    let worstLot = null;
+    let worstItem = null;
+    let worstGap = 0;
+    lots.forEach((lot) => {
+      lot.items.forEach((it) => {
+        if (it.stock < 0 && Math.abs(it.stock) > worstGap) {
+          worstGap = Math.abs(it.stock);
+          worstLot = lot;
+          worstItem = it;
+        }
+      });
+    });
+    if (worstLot) {
+      return { kind: 'divergence', fleet: null, lot: { name: worstLot.name, model: worstLot.model, item: worstItem.name, sent: worstItem.sent, received: worstItem.received, gap: worstGap } };
+    }
+    return { kind: 'clear', fleet: fleetAtt, lot: null };
+  }
+
+  function cockpitAttentionStripHtml(item, scopeLabel) {
+    const label = `Atenção agora · ${scopeLabel}`;
+    if (item.kind === 'clear') {
+      const n = item.fleet ? item.fleet.trackedCount : 0;
+      return `<article class="card attention-strip attention-clear">
+        <div class="attention-strip-inner">
+          <div>
+            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
+            <strong style="font-size:1rem;">✅ Tudo no trilho — nenhuma frota perto do limite e nenhum lote com divergência${n ? ` (${n} em ciclo)` : ''}.</strong>
+          </div>
+        </div>
+      </article>`;
+    }
+    if (item.kind === 'divergence') {
+      const lot = item.lot;
+      return `<article class="card attention-strip attention-divergence">
+        <div class="attention-strip-inner">
+          <div>
+            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
+            <strong style="font-size:1rem;">⚠️ Lote ${escapeHtml(lot.name)} · ${escapeHtml(lot.model)} com divergência — ${escapeHtml(lot.item)}: enviado ${lot.sent}, recebido ${lot.received}.</strong>
+            <div style="font-size:.82rem;opacity:.85;">Conferir o lançamento antes de fechar o turno.</div>
+          </div>
+          <button type="button" class="button" data-attention-action="lote">Ver lote</button>
+        </div>
+      </article>`;
+    }
+    const att = item.fleet;
+    const sub = `Saída ${att.transitoMin}m + Descarga ${att.descargaMin}m + Retorno ${att.retornoMin}m · Maior retenção: ${escapeHtml(att.bottleneckStage)}`;
+    if (item.kind === 'critical') {
+      return `<article class="card attention-strip attention-critical">
+        <div class="attention-strip-inner">
+          <div>
+            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
+            <strong style="font-size:1rem;">🚨 Frota ${escapeHtml(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${escapeHtml(att.motorista)}</strong>
+            <div style="font-size:.82rem;opacity:.85;">${sub}</div>
+          </div>
+          <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
+        </div>
+      </article>`;
+    }
+    return `<article class="card attention-strip attention-warn">
+      <div class="attention-strip-inner">
+        <div>
+          <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
+          <strong style="font-size:1rem;">⚠️ Frota ${escapeHtml(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${escapeHtml(att.motorista)}</strong>
+          <div style="font-size:.82rem;opacity:.85;">${sub}</div>
+        </div>
+        <button type="button" class="button" data-attention-action="frota">Ver frota</button>
+      </div>
+    </article>`;
+  }
+
+  function ensureCockpitAttentionStripHost() {
+    let host = document.getElementById('cockpitAttentionStrip');
+    if (host) return host;
+    const view = el('cockpitView');
+    if (!view) return null;
+    host = document.createElement('div');
+    host.id = 'cockpitAttentionStrip';
+    host.className = 'attention-strip-host';
+    host.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('[data-attention-action]') : null;
+      if (!btn) return;
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (btn.dataset.attentionAction === 'frota') {
+        const navBtn = document.querySelector('[data-view="frotas"]');
+        if (navBtn) navBtn.click();
+      } else if (btn.dataset.attentionAction === 'lote') {
+        const grid = document.getElementById('cockpitLotsGrid');
+        if (grid) grid.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+      }
+    });
+    view.insertAdjacentElement('afterbegin', host);
+    return host;
+  }
+
+  // B3 (P2): atualiza a faixa só quando o conteúdo muda (nunca "pisca").
+  function updateCockpitAttentionStrip(lots) {
+    const host = ensureCockpitAttentionStripHost();
+    if (!host) return;
+    const { targetShift } = getFilters();
+    const scopeLabel = targetShift === 'ALL' ? 'Todos os Turnos' : targetShift;
+    const item = cockpitAttentionItem(lots);
+    const key = item.kind === 'clear'
+      ? `clear|${item.fleet ? item.fleet.trackedCount : 0}|${scopeLabel}`
+      : item.kind === 'divergence'
+        ? `divergence|${item.lot.name}|${item.lot.model}|${item.lot.gap}|${scopeLabel}`
+        : `${item.kind}|${item.fleet.frota}|${item.fleet.totalMin}|${scopeLabel}`;
+    if (host.dataset.attentionKey === key) return;
+    host.dataset.attentionKey = key;
+    const html = cockpitAttentionStripHtml(item, scopeLabel);
+    if (!host.innerHTML.trim()) { host.innerHTML = html; return; }
+    host.classList.add('attention-swapping');
+    if (host._attentionTimer) window.clearTimeout(host._attentionTimer);
+    host._attentionTimer = window.setTimeout(() => {
+      host.innerHTML = html;
+      host.classList.remove('attention-swapping');
+    }, 100);
+  }
+
+  // B3 (P2): recalcula a faixa a cada minuto — o número e a banda mudam com o tempo.
+  function refreshCockpitAttentionStrip() {
+    const view = el('cockpitView');
+    if (!view || view.hidden) return;
+    const catalog = catalogMap(latestContext);
+    updateCockpitAttentionStrip(buildLotStats(catalog));
   }
 
   function computeMetrics(dayRecords, lots) {
@@ -2217,6 +2363,9 @@ const Cockpit = (() => {
     const dayRecords = filterRecordsList(false);
     const allDayRecords = filterRecordsList(true);
     const lots = buildLotStats(catalog);
+
+    // B3 (P2): faixa "Atenção agora" no topo do cockpit.
+    updateCockpitAttentionStrip(lots);
 
     renderHeaderMeta(dayRecords, lots);
     renderKpis(dayRecords, lots);
