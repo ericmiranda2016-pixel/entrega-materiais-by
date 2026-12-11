@@ -1791,7 +1791,7 @@ const Frota = (() => {
       { value: 'ALL', label: 'Todos os Turnos' },
       { value: 'Turno A', label: 'Turno A' },
       { value: 'Turno B', label: 'Turno B' },
-      { value: 'Turno C', label: 'Turno C (23:15–09:00)' }
+      { value: 'Turno C', label: 'Turno C' }
     ];
 
     const shiftSelectOptionsHtml = shiftOptions.map((opt) => {
