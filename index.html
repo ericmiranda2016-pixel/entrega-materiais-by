@@ -188,7 +188,7 @@
     .field > span,
     .field-label {
       display: block;
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 700;
       color: var(--muted);
       margin-bottom: 5px;
@@ -450,7 +450,7 @@
     .muted-small,
     .card-sub {
       margin: 0;
-      font-size: 12px;
+      font-size: 11px;
       color: var(--muted);
     }
 
@@ -493,7 +493,7 @@
 
     .shift-control-sub {
       margin: 3px 0 0;
-      font-size: 12px;
+      font-size: 11px;
       color: var(--text-secondary);
     }
 
@@ -563,7 +563,7 @@
 
     .card-title {
       margin: 0;
-      font-size: 15.5px;
+      font-size: 17px;
       font-weight: 800;
       letter-spacing: -0.01em;
     }
@@ -911,7 +911,7 @@
     }
 
     .kpi-sub {
-      font-size: 12px;
+      font-size: 11px;
       color: var(--muted);
     }
 
@@ -1052,12 +1052,20 @@
       color: var(--byd-cyan-text);
     }
 
+    /* B7 (P10): ícones SVG da navegação inferior — stroke 2 px, cor atual.
+       O ícone da aba ativa cresce 1,08 em 150 ms (ação secundária do pill). */
+    .nav-button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+    .nav-button svg { width: 20px; height: 20px; flex: none; transition: transform 150ms ease; }
+    .nav-button.active svg { transform: scale(1.08); }
+
     @media (prefers-reduced-motion: reduce) {
       .screen.active { animation: none; }
       .screen.entering .card { animation: none; }
       .screen-leaving { transition: none; }
       .nav-pill { transition: none; }
       .sla-ring-progress { transition: none; }
+      .nav-button svg { transition: none; }
+      .nav-button.active svg { transform: none; }
       .sla-ring-critical .sla-ring-progress { animation: none; }
       .attention-strip-host { transition: none; }
       .attention-strip { animation: none; }
@@ -1066,16 +1074,21 @@
       #pendingLotsList, #historyList, #cockpitLotsGrid, #cockpitKpiGrid { transition: none; }
     }
 
-    /* B2 (P1): anel de SLA no card de frota. */
-    .sla-ring { position: relative; width: 64px; height: 64px; flex: none; }
-    .sla-ring-svg { width: 64px; height: 64px; transform: rotate(-90deg); display: block; }
+    /* B2 (P1): anel de SLA no card de frota. B7 (P10): anel maior (104 px)
+       para o número herói de 28 px caber; texto longo (HH:MM:SS) cai para 16 px. */
+    .sla-ring { position: relative; width: 104px; height: 104px; flex: none; }
+    .sla-ring-svg { width: 104px; height: 104px; transform: rotate(-90deg); display: block; }
     .sla-ring-track { fill: none; stroke: var(--border); stroke-width: 6; }
     .sla-ring-progress { fill: none; stroke-width: 6; stroke-linecap: round; transition: stroke-dashoffset 1s linear, stroke 240ms ease; }
     .sla-ring-ok .sla-ring-progress { stroke: var(--byd-cyan); }
     .sla-ring-warn .sla-ring-progress { stroke: #F59E0B; }
     .sla-ring-critical .sla-ring-progress { stroke: #EF4444; animation: sla-pulse 1.2s ease-in-out infinite; }
-    .sla-ring-time { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-family: monospace; font-size: .78rem; font-weight: 900; white-space: nowrap; }
+    .sla-ring-time { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-family: monospace; font-size: 28px; letter-spacing: -1px; font-weight: 900; white-space: nowrap; }
+    .sla-ring-time-long { font-size: 16px; }
     @keyframes sla-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
+
+    /* B7 (P10): ícones das pills de severidade (frota.js). */
+    .sla-pill svg { width: 12px; height: 12px; vertical-align: -2px; }
 
     /* B3 (P2): faixa "Atenção agora". */
     .attention-strip-host { transition: opacity 200ms ease; }
@@ -1589,11 +1602,11 @@
     <nav id="bottomNav" class="bottom-nav">
       <div id="navInner" class="nav-inner">
         <span id="navPill" class="nav-pill" aria-hidden="true"></span>
-        <button class="nav-button active" type="button" data-view="operation">📦 Operação</button>
-        <button class="nav-button estoque-only" type="button" data-view="estoque" hidden>📥 Estoque</button>
-        <button class="nav-button cockpit-only" type="button" data-view="cockpit" hidden>📊 Cockpit</button>
-        <button class="nav-button cockpit-only" type="button" data-view="frotas" hidden>🚛 Frotas</button>
-        <button class="nav-button admin-only" type="button" data-view="settings" hidden>⚙️ Cadastros</button>
+        <button class="nav-button active" type="button" data-view="operation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3.3 8.3L12 13l8.7-4.7"/><path d="M12 13v8"/></svg> Operação</button>
+        <button class="nav-button estoque-only" type="button" data-view="estoque" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/></svg> Estoque</button>
+        <button class="nav-button cockpit-only" type="button" data-view="cockpit" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg> Cockpit</button>
+        <button class="nav-button cockpit-only" type="button" data-view="frotas" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13" rx="1"/><path d="M16 8h4l3 3v5h-7V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg> Frotas</button>
+        <button class="nav-button admin-only" type="button" data-view="settings" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> Cadastros</button>
       </div>
     </nav>
   </div>

@@ -443,8 +443,9 @@ const Frota = (() => {
     }
   }
 
-  // B2 (P1): geometria do anel de SLA (r=26 → circunferência 163,36).
-  const SLA_RING_CIRCUMFERENCE = 163.36;
+  // B2 (P1): geometria do anel de SLA (r=46 → circunferência 289,03).
+  // B7 (P10): anel maior (104 px) para o número herói de 28 px caber.
+  const SLA_RING_CIRCUMFERENCE = 289.03;
   function slaRingOffset(pctSla) {
     const pct = Math.min(100, Math.max(0, Number(pctSla) || 0));
     return (SLA_RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);
@@ -583,7 +584,13 @@ const Frota = (() => {
       document.querySelectorAll('[data-frota-timer]').forEach((node) => {
         const start = node.getAttribute('data-frota-timer');
         const offset = Number(node.getAttribute('data-frota-offset') || 0);
-        if (start) node.textContent = formatElapsed(start, offset);
+        if (start) {
+          node.textContent = formatElapsed(start, offset);
+          // B7 (P10): número herói do anel — texto longo (HH:MM:SS) usa fonte menor.
+          if (node.classList.contains('sla-ring-time')) {
+            node.classList.toggle('sla-ring-time-long', node.textContent.length > 5);
+          }
+        }
       });
       // B2 (P1): atualiza o anel de SLA a cada tick (1 s, linear).
       document.querySelectorAll('[data-sla-ring]').forEach((node) => {
@@ -1930,10 +1937,10 @@ const Frota = (() => {
 
             const slaPillHtml = cycle.isTrackedCycle
               ? (cycle.severity === 'CRITICAL'
-                ? `<span style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:900;background:rgba(239,68,68,.24);color:#FCA5A5;">🚨 ATRASADO +${cycle.totalMin - CYCLE_SLA_LIMIT_MIN}m</span>`
+                ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:900;background:rgba(239,68,68,.24);color:#FCA5A5;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATRASADO +${cycle.totalMin - CYCLE_SLA_LIMIT_MIN}m</span>`
                 : (cycle.severity === 'WARN'
-                  ? `<span style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:900;background:rgba(245,158,11,.24);color:#FCD34D;">⚠️ ATENÇÃO (${cycle.totalMin}m)</span>`
-                  : `<span style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:800;background:rgba(34,197,94,.20);color:#86EFAC;">🟢 NO PRAZO</span>`))
+                  ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:900;background:rgba(245,158,11,.24);color:#FCD34D;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATENÇÃO (${cycle.totalMin}m)</span>`
+                  : `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:800;background:rgba(34,197,94,.20);color:#86EFAC;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> NO PRAZO</span>`))
               : '';
 
             // Bloco visual dos 3 tempos (quando a frota está em ciclo de entrega/retorno)
@@ -1942,9 +1949,9 @@ const Frota = (() => {
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;">
                   <span style="font-size:.74rem;font-weight:800;text-transform:uppercase;opacity:.85;">Ciclo Total (Meta ≤ ${CYCLE_SLA_LIMIT_MIN}m)</span>
                   <div class="sla-ring sla-ring-${cycle.severity.toLowerCase()}" data-sla-ring="${esc(f.etapa_inicio)}" data-sla-offset="${cycle.priorSec}">
-                    <svg class="sla-ring-svg" viewBox="0 0 64 64" aria-hidden="true">
-                      <circle class="sla-ring-track" cx="32" cy="32" r="26"></circle>
-                      <circle class="sla-ring-progress" cx="32" cy="32" r="26" stroke-dasharray="163.36" stroke-dashoffset="${slaRingOffset(cycle.pctSla)}"></circle>
+                    <svg class="sla-ring-svg" viewBox="0 0 104 104" aria-hidden="true">
+                      <circle class="sla-ring-track" cx="52" cy="52" r="46"></circle>
+                      <circle class="sla-ring-progress" cx="52" cy="52" r="46" stroke-dasharray="289.03" stroke-dashoffset="${slaRingOffset(cycle.pctSla)}"></circle>
                     </svg>
                     <strong class="sla-ring-time" data-frota-timer="${esc(f.etapa_inicio)}" data-frota-offset="${cycle.priorSec}">${formatSecondsMMSS(cycle.totalSec)}</strong>
                   </div>
