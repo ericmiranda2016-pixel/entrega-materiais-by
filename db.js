@@ -1555,6 +1555,10 @@ const DB = (() => {
           });
           return { ok: true };
         }
+
+        // Etapa desconhecida não pode "passar" em silêncio (teste E2E
+        // 11/12/2026): retornava undefined e a UI seguia como sucesso.
+        throw apiError(`Etapa de frota inválida: ${etapa || '(vazia)'}`, 'INVALID_INPUT');
       }
 
       if (payload.action === 'reportar_ocorrencia_frota') {
