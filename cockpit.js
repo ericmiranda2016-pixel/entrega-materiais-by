@@ -2235,9 +2235,9 @@ const Cockpit = (() => {
         <div class="kpi-sub">${totalSent} / ${totalMeta} enviados ao piso</div>
       </article>
       <article class="kpi-card">
-        <div class="kpi-label">Estoque Físico / Cobrar</div>
+        <div class="kpi-label">Estoque Físico</div>
         <div class="kpi-value" style="${stockPhysical < 0 ? 'color:var(--danger-text)' : ''}">${stockPhysical}</div>
-        <div class="kpi-sub">Falta receber: <strong>${missingReceive}</strong> paletes</div>
+        <div class="kpi-sub">Falta receber: <strong>${missingReceive}</strong></div>
       </article>`);
   }
 

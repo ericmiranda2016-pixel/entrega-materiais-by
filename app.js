@@ -1300,12 +1300,12 @@
       const faltaLote = componentMetaSaldo(lot, component);
       const emEstoque = stockAvailableForLotComponent(lot, component.name);
       const stockTag = hasStockTracking
-        ? ` · ESTOQUE ${emEstoque < 0 ? `⚠️ ${emEstoque}` : emEstoque}`
+        ? ` · <span class="meta-unit">ESTOQUE ${emEstoque < 0 ? `⚠️ ${emEstoque}` : emEstoque}</span>`
         : '';
       return `
       <button class="component-button${component.name === selectedComponent ? ' selected' : ''}" type="button" data-component="${escapeHtml(component.name)}" ${faltaLote <= 0 ? 'disabled' : ''}>
         <span class="component-name">${escapeHtml(component.name)}</span>
-        <span class="component-target">META ${component.meta} · ENVIADO ${sentForLotComponent(lot, component.name)} · SALDO ${faltaLote}${stockTag}</span>
+        <span class="component-target"><span class="meta-unit">META ${component.meta}</span> · <span class="meta-unit">ENVIADO ${sentForLotComponent(lot, component.name)}</span> · <span class="meta-unit">SALDO ${faltaLote}</span>${stockTag}</span>
       </button>`;
     }).join('');
     renderQuantityControls();
@@ -1317,8 +1317,10 @@
     const component = definition && definition.components.find((item) => item.name === selectedComponent);
     const saldo = lot && component ? componentSaldo(lot, component) : 0;
     const emEstoque = lot && component ? stockAvailableForLotComponent(lot, component.name) : 0;
-    el('componentMetaLabel').textContent = component
-      ? (hasStockTracking ? `META ${component.meta} · SALDO LOTE ${saldo} · ESTOQUE ${emEstoque}` : `META ${component.meta} · SALDO ${saldo}`)
+    // Revisão mobile (11/12): cada métrica é uma unidade que não quebra no
+    // meio — o "0" não fica sozinho na linha de baixo (D6). Valores numéricos.
+    el('componentMetaLabel').innerHTML = component
+      ? (hasStockTracking ? `<span class="meta-unit">META ${component.meta}</span> · <span class="meta-unit">SALDO ${saldo}</span> · <span class="meta-unit">ESTOQUE ${emEstoque}</span>` : `<span class="meta-unit">META ${component.meta}</span> · <span class="meta-unit">SALDO ${saldo}</span>`)
       : 'SELECIONE O MATERIAL';
     el('metaCompleteButton').textContent = `✓ COMPLETAR SALDO (${saldo})`;
     el('metaCompleteButton').disabled = saldo <= 0;
@@ -2458,9 +2460,11 @@
           <div class="user-name">${escapeHtml(user.Nome)}${self ? ' (você)' : ''}</div>
           <div class="user-detail">Matrícula ${escapeHtml(user.Matricula)}</div>
         </div>
-        <span class="role-tag${isAdminRole ? ' admin' : ''}">${escapeHtml(role)}</span>
-        <span class="user-detail">${escapeHtml(user.Turno_Vinculado)}</span>
-        <span class="user-status${active ? '' : ' inactive'}">${active ? 'ATIVO' : 'BLOQUEADO'}</span>
+        <div class="user-badges">
+          <span class="role-tag${isAdminRole ? ' admin' : ''}">${escapeHtml(role)}</span>
+          <span class="user-detail">${escapeHtml(user.Turno_Vinculado || 'Sem turno')}</span>
+          <span class="user-status${active ? '' : ' inactive'}">${active ? 'ATIVO' : 'BLOQUEADO'}</span>
+        </div>
         <div class="user-actions">
           ${editButton}
           ${deleteButton}
@@ -2787,9 +2791,11 @@
           <div class="user-name">${escapeHtml(res.Nome)}</div>
           <div class="user-detail">${isFleet ? 'Veículo / Rebocador' : 'Condutor autorizado'}</div>
         </div>
-        <span class="role-tag${isFleet ? ' fleet' : ''}">${escapeHtml(res.Tipo)}</span>
-        <span class="user-detail">${escapeHtml(res.Turno_Vinculado)}</span>
-        <span class="user-status${active ? '' : ' inactive'}">${active ? 'ATIVO' : 'BLOQUEADO'}</span>
+        <div class="user-badges">
+          <span class="role-tag${isFleet ? ' fleet' : ''}">${escapeHtml(res.Tipo)}</span>
+          <span class="user-detail">${escapeHtml(res.Turno_Vinculado || 'Sem turno')}</span>
+          <span class="user-status${active ? '' : ' inactive'}">${active ? 'ATIVO' : 'BLOQUEADO'}</span>
+        </div>
         <div class="user-actions">
           <button class="button edit-resource" type="button" data-id="${escapeHtml(res.ID_Recurso)}">✏️ Editar</button>
           ${deleteBtn}

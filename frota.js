@@ -1870,8 +1870,8 @@ const Frota = (() => {
           </label>
           <label class="field">
             <span>Meta Viagens (${esc(metaLabelTurn)})</span>
-            <div style="display:flex;gap:6px;">
-              <input type="number" id="frotaMetaInput" min="1" max="30" value="${getMetaForShift(metaLabelTurn)}">
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="number" id="frotaMetaInput" class="control" min="1" max="30" value="${getMetaForShift(metaLabelTurn)}">
               <button type="button" id="btnSalvarMetaFrota" class="button button-primary">Salvar</button>
             </div>
           </label>
@@ -1880,12 +1880,12 @@ const Frota = (() => {
 
       <div class="kpi-grid">
         <article class="kpi-card" style="border-left-color:${criticalFrotas.length ? '#EF4444' : '#22C55E'};">
-          <div class="kpi-label">Gargalos Ativos (≥ ${CYCLE_SLA_LIMIT_MIN}m)</div>
+          <div class="kpi-label">Gargalos Ativos</div>
           <div class="kpi-value" style="color:${criticalFrotas.length ? '#FCA5A5' : '#86EFAC'};">${criticalFrotas.length}</div>
-          <div class="kpi-sub">🟡 ${warnFrotas.length} atenção (40–49m) · 🟢 ${okActiveFrotas.length} no prazo</div>
+          <div class="kpi-sub">🟡 ${warnFrotas.length} atenção · 🟢 ${okActiveFrotas.length} no prazo</div>
         </article>
         <article class="kpi-card">
-          <div class="kpi-label">Ciclo Médio (3 Etapas)</div>
+          <div class="kpi-label">Ciclo Médio</div>
           <div class="kpi-value">${stats.avgCycleMin} min</div>
           <div class="kpi-sub">Saída: ${stats.avgTransitMin}m · Desc: ${stats.avgUnloadMin}m · Ret: ${stats.avgReturnMin}m</div>
         </article>

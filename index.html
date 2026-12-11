@@ -51,7 +51,7 @@
       --danger-text: #FCA5A5;
       --warning-soft: rgba(245, 158, 11, 0.18);
       --warning-text: #FCD34D;
-      --topbar-bg: rgba(6, 10, 19, 0.97);
+      --topbar-bg: rgb(6, 10, 19);
       --code-bg: #050811;
       --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.35);
       --radius: 14px;
@@ -82,7 +82,7 @@
       --danger-text: #B91C1C;
       --warning-soft: rgba(245, 158, 11, 0.15);
       --warning-text: #B45309;
-      --topbar-bg: rgba(255, 255, 255, 0.97);
+      --topbar-bg: rgb(255, 255, 255);
       --code-bg: #F1F5F9;
       --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.07);
     }
@@ -319,7 +319,7 @@
     /* TOPBAR (COMPATÍVEL COM IOS NOTCH/DYNAMIC ISLAND E ANDROID) */
     .app-shell {
       min-height: 100dvh;
-      padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+      padding-bottom: calc(110px + env(safe-area-inset-bottom, 0px));
     }
 
     .topbar {
@@ -327,8 +327,6 @@
       top: 0;
       z-index: 30;
       background: var(--topbar-bg);
-      -webkit-backdrop-filter: blur(14px);
-      backdrop-filter: blur(14px);
       border-bottom: 1px solid var(--border);
       padding-top: calc(10px + env(safe-area-inset-top, 0px));
       padding-right: max(14px, env(safe-area-inset-right, 0px));
@@ -352,6 +350,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 10px;
+      flex-wrap: wrap;
     }
 
     .topbar-row > div:first-child {
@@ -369,11 +368,8 @@
     .brand-mini {
       font-size: 10px;
       font-weight: 800;
-      letter-spacing: 0.09em;
+      letter-spacing: 0.05em;
       color: var(--byd-cyan-text);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
 
     .operator-summary {
@@ -574,6 +570,10 @@
       gap: 8px;
       margin-top: 10px;
     }
+
+    /* Revisão mobile (11/12): cada métrica é uma unidade que não quebra no
+       meio — o "0" não fica sozinho na linha de baixo (D5/D6). */
+    .meta-unit { white-space: nowrap; }
 
     .meta-badge {
       font-size: 11px;
@@ -846,6 +846,16 @@
       border-radius: 6px;
     }
 
+    /* Revisão mobile (11/12): linha de selos do card de usuário/recurso —
+       os selos ficavam em fluxo inline e o ATIVO caía de lugar (D14/D15). */
+    .user-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-top: 8px;
+    }
+
     .status-tag.ok,
     .user-status {
       background: var(--success-soft);
@@ -932,6 +942,10 @@
       width: 100%;
       overflow-x: auto;
       margin-top: 10px;
+      /* Revisão mobile (11/12): no iOS a barra de rolagem some — o fade na
+         borda direita avisa que a tabela rola para o lado (D9/D10). */
+      -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+      mask-image: linear-gradient(to right, #000 88%, transparent 100%);
     }
 
     .audit-table,
@@ -1029,8 +1043,6 @@
       bottom: 0;
       z-index: 25;
       background: var(--topbar-bg);
-      -webkit-backdrop-filter: blur(14px);
-      backdrop-filter: blur(14px);
       border-top: 1px solid var(--border);
       padding: 8px max(12px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
     }
@@ -1062,12 +1074,13 @@
     .nav-button {
       position: relative;
       z-index: 1;
+      min-width: 0;
       min-height: 44px;
       border-radius: 10px;
       border: 1px solid transparent;
       background: transparent;
       color: var(--muted);
-      font-size: 13px;
+      font-size: 11px;
       font-weight: 800;
       cursor: pointer;
     }
@@ -1081,8 +1094,11 @@
 
     /* B7 (P10): ícones SVG da navegação inferior — stroke 2 px, cor atual.
        O ícone da aba ativa cresce 1,08 em 150 ms (ação secundária do pill). */
-    .nav-button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+    /* Revisão mobile (11/12): ícone acima do rótulo — os 5 botões lado a lado
+       com ícone + texto estouravam a largura e se sobrepunham (D1). */
+    .nav-button { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
     .nav-button svg { width: 20px; height: 20px; flex: none; transition: transform 150ms ease; }
+    .nav-button .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
     .nav-button.active svg { transform: scale(1.08); }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1211,6 +1227,9 @@
       }
     }
 
+    /* Revisão mobile (11/12): o "Som: ON" não pode quebrar em 2 linhas (D13). */
+    #btnToggleFrotaSound { white-space: nowrap; flex: none; }
+
     @media (max-width: 520px) {
       .three-col {
         grid-template-columns: 1fr;
@@ -1220,6 +1239,14 @@
       }
       #metaCompleteButton {
         grid-column: 1 / -1;
+      }
+      /* Revisão mobile (11/12): filtros do Cockpit e formulários de 2 colunas
+         empilham no celular — nada fica espremido ou cortado (D7/D16). */
+      .filter-row {
+        grid-template-columns: 1fr;
+      }
+      .two-col {
+        grid-template-columns: 1fr;
       }
     }
   </style>
@@ -1416,7 +1443,7 @@
         <article class="card">
           <div class="card-header">
             <h2 class="card-title">Cockpit Gerencial · Entrega de Materiais</h2>
-            <button id="copyChineseReportButton" class="button button-cyan" type="button">📋 Relatório Bilíngue (PT/ZH)</button>
+            <button id="copyChineseReportButton" class="button button-cyan" type="button">📋 Relatório Bilíngue</button>
           </div>
           <p id="cockpitHeaderMeta" class="muted-small"></p>
           <div class="filter-row">
@@ -1551,7 +1578,7 @@
 
             <div class="two-col">
               <label>
-                <span class="field-label">Nome ou Código da Frota</span>
+                <span class="field-label">Nome / Código</span>
                 <input id="resourceName" class="control" type="text" maxlength="60" placeholder="Ex: GENILSON ou FROTA-17" required>
               </label>
               <label>
@@ -1647,11 +1674,11 @@
     <nav id="bottomNav" class="bottom-nav">
       <div id="navInner" class="nav-inner">
         <span id="navPill" class="nav-pill" aria-hidden="true"></span>
-        <button class="nav-button active" type="button" data-view="operation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3.3 8.3L12 13l8.7-4.7"/><path d="M12 13v8"/></svg> Operação</button>
-        <button class="nav-button estoque-only" type="button" data-view="estoque" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/></svg> Estoque</button>
-        <button class="nav-button cockpit-only" type="button" data-view="cockpit" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg> Cockpit</button>
-        <button class="nav-button cockpit-only" type="button" data-view="frotas" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13" rx="1"/><path d="M16 8h4l3 3v5h-7V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg> Frotas</button>
-        <button class="nav-button admin-only" type="button" data-view="settings" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> Cadastros</button>
+        <button class="nav-button active" type="button" data-view="operation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3.3 8.3L12 13l8.7-4.7"/><path d="M12 13v8"/></svg><span class="nav-label">Operação</span></button>
+        <button class="nav-button estoque-only" type="button" data-view="estoque" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/></svg><span class="nav-label">Estoque</span></button>
+        <button class="nav-button cockpit-only" type="button" data-view="cockpit" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg><span class="nav-label">Cockpit</span></button>
+        <button class="nav-button cockpit-only" type="button" data-view="frotas" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13" rx="1"/><path d="M16 8h4l3 3v5h-7V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg><span class="nav-label">Frotas</span></button>
+        <button class="nav-button admin-only" type="button" data-view="settings" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span class="nav-label">Cadastros</span></button>
       </div>
     </nav>
   </div>
