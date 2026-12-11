@@ -2148,7 +2148,7 @@
 
   async function syncNow() {
     const button = el('syncButton');
-    button.disabled = true;
+    if (button) button.disabled = true;
     try {
       // B5 (P4): esqueleto só aparece se as listas ainda estiverem vazias.
       beginListSkeletons();
@@ -2180,9 +2180,68 @@
     } catch (error) {
       if (!goToLoginIfUnauthorized(error)) showToast(error.message || 'Falha ao sincronizar.', 5000);
     } finally {
-      button.disabled = false;
+      if (button) button.disabled = false;
       updateSyncStatus();
     }
+  }
+
+  // Puxar para atualizar (11/12/2026, pedido do Eric): gesto estilo
+  // Instagram no topo da tela chama a mesma sincronização do antigo
+  // botão Atualizar — sem recarregar a página nem perder preenchimento.
+  function initPullToRefresh() {
+    const indicator = el('ptrIndicator');
+    const label = el('ptrLabel');
+    if (!indicator || !label) return;
+    const THRESHOLD = 72;
+    let startY = null;
+    let pulling = false;
+    let refreshing = false;
+    const reset = () => {
+      pulling = false;
+      startY = null;
+      indicator.style.transform = 'translate(-50%, -64px)';
+      indicator.style.opacity = '0';
+      indicator.classList.remove('ptr-loading');
+      label.textContent = 'Puxe para atualizar';
+    };
+    document.addEventListener('touchstart', (event) => {
+      if (refreshing || event.touches.length !== 1) return;
+      const shell = el('appShell');
+      if (!shell || shell.hidden) return;
+      if (window.scrollY > 0) return;
+      if (event.target.closest('.sheet, .modal, input, select, textarea')) return;
+      startY = event.touches[0].clientY;
+      pulling = false;
+    }, { passive: true });
+    document.addEventListener('touchmove', (event) => {
+      if (startY === null || refreshing) return;
+      const dy = event.touches[0].clientY - startY;
+      if (dy <= 0) { if (pulling) reset(); return; }
+      pulling = true;
+      const shown = Math.min(dy * 0.55, 96);
+      indicator.style.transform = `translate(-50%, ${shown - 64}px)`;
+      indicator.style.opacity = String(Math.min(1, dy / THRESHOLD));
+      label.textContent = dy >= THRESHOLD ? 'Solte para atualizar' : 'Puxe para atualizar';
+      indicator.querySelector('.ptr-spinner').style.transform = `rotate(${dy * 2.4}deg)`;
+    }, { passive: true });
+    const finish = async () => {
+      if (startY === null) return;
+      const dy = pulling ? (lastDy || 0) : 0;
+      startY = null;
+      if (!pulling || dy < THRESHOLD || refreshing) { reset(); return; }
+      refreshing = true;
+      indicator.classList.add('ptr-loading');
+      indicator.style.transform = 'translate(-50%, 0)';
+      indicator.style.opacity = '1';
+      label.textContent = 'Atualizando…';
+      try { await syncNow(); } finally { refreshing = false; reset(); }
+    };
+    let lastDy = 0;
+    document.addEventListener('touchmove', (event) => {
+      if (startY !== null) lastDy = event.touches[0].clientY - startY;
+    }, { passive: true });
+    document.addEventListener('touchend', finish, { passive: true });
+    document.addEventListener('touchcancel', () => { startY = null; if (!refreshing) reset(); }, { passive: true });
   }
 
   function loadGovernanceConfig() {
@@ -3459,7 +3518,7 @@
     const splash = document.getElementById('splash');
     if (splash) splash.addEventListener('click', () => { if (splashReady) hideSplash(); });
     el('logoutButton').addEventListener('click', logout);
-    el('syncButton').addEventListener('click', syncNow);
+    initPullToRefresh();
     el('generalShiftSelect').addEventListener('change', changeGeneralShift);
     el('newBatchButton').addEventListener('click', openNewLot);
     el('deleteBatchButton').addEventListener('click', deleteSelectedLot);
