@@ -717,6 +717,69 @@ window.Estoque = (() => {
     await refreshFromBackend();
   }
 
+  // ---- Atualização otimista (11/12/2026) ----
+  // A tela reflete a entrada/estorno na hora, sem esperar as idas ao
+  // Supabase + snapshot completo. Dedupe por ID_Entrada: quando o
+  // refresh direcionado/realtime traz a mesma entrada do banco, ela
+  // substitui a otimista (listas são trocadas, nunca somadas).
+  function snapshotSlices() {
+    if (!state.snapshot) state.snapshot = {};
+    if (!Array.isArray(state.snapshot.Entradas_Estoque)) state.snapshot.Entradas_Estoque = [];
+    if (!Array.isArray(state.snapshot.Estoque_Saldo)) state.snapshot.Estoque_Saldo = [];
+    return state.snapshot;
+  }
+
+  function upsertEntradaLocal(entrada) {
+    const snap = snapshotSlices();
+    const rest = snap.Entradas_Estoque.filter((e) => String(e.ID_Entrada) !== String(entrada.ID_Entrada));
+    snap.Entradas_Estoque = [entrada, ...rest].slice(0, 200);
+  }
+
+  function patchSaldoLocal(modelo, lote, componente, deltaEntrado, saldoServidor) {
+    const snap = snapshotSlices();
+    const same = (x) =>
+      String(x.Modelo_Base || '').trim().toUpperCase() === String(modelo || '').trim().toUpperCase() &&
+      String(x.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === String(lote || '').trim().toLocaleLowerCase('pt-BR') &&
+      String(x.Componente || '').trim().toLocaleLowerCase('pt-BR') === String(componente || '').trim().toLocaleLowerCase('pt-BR');
+    const atual = snap.Estoque_Saldo.find(same);
+    const novo = saldoServidor
+      ? { ...saldoServidor }
+      : {
+          ...(atual || { id: '', Nome_Lote: lote, Modelo_Base: modelo, Componente: componente, Meta: 0, Enviado_Total: 0 }),
+          Entrado_Total: (Number(atual?.Entrado_Total) || 0) + deltaEntrado,
+          Em_Estoque: (Number(atual?.Em_Estoque) || 0) + deltaEntrado
+        };
+    snap.Estoque_Saldo = [novo, ...snap.Estoque_Saldo.filter((x) => !same(x))];
+  }
+
+  // Fotografa as fatias p/ reverter se a gravação falhar (sem fila).
+  function backupSlices() {
+    const snap = snapshotSlices();
+    return { entradas: snap.Entradas_Estoque, saldo: snap.Estoque_Saldo };
+  }
+
+  function restoreSlices(backup) {
+    const snap = snapshotSlices();
+    snap.Entradas_Estoque = backup.entradas;
+    snap.Estoque_Saldo = backup.saldo;
+  }
+
+  // Refresh direcionado: 2 consultas (entradas + saldo) via DB; o
+  // snapshot resultante entra pelo applySnapshot do app p/ todas as
+  // telas verem o mesmo dado (renderAll sozinho revertia p/ o antigo).
+  async function refreshEstoqueFromBackend() {
+    if (typeof DB === 'undefined' || typeof DB.sincronizarEstoque !== 'function') {
+      return refreshFromBackend();
+    }
+    const snapshot = await DB.sincronizarEstoque();
+    state.snapshot = snapshot;
+    if (typeof window.applySnapshot === 'function') {
+      window.applySnapshot(snapshot);
+    } else {
+      render();
+    }
+  }
+
   async function refreshFromBackend() {
     if (typeof DB !== 'undefined' && typeof DB.sincronizarLeitura === 'function') {
       state.snapshot = await DB.sincronizarLeitura();
@@ -767,22 +830,55 @@ window.Estoque = (() => {
       Origem: state.origin.trim()
     };
 
+    // Otimista: entrada + saldo na tela antes de qualquer ida ao banco.
+    const backup = backupSlices();
+    const entradaOtimista = {
+      ID_Entrada: payload.ID_Entrada,
+      DataHora: payload.DataHora,
+      Data_Ref: payload.Data_Ref,
+      Hora_Ref: payload.Hora_Ref,
+      Estoquista: payload.Estoquista,
+      Matricula_Estoquista: payload.Matricula_Estoquista,
+      Turno: payload.Turno,
+      Nome_Lote: nomeLote,
+      Modelo_Base: modeloBase,
+      Componente: componente,
+      Qtd_Recebida: qtd,
+      Origem: payload.Origem,
+      Status: 'ATIVO',
+      Motivo_Estorno: '',
+      Observacao_Auditoria: ''
+    };
+    upsertEntradaLocal(entradaOtimista);
+    patchSaldoLocal(modeloBase, nomeLote, componente, qtd);
     state.submitting = true;
     render();
 
     try {
       const res = await DB.sendOrQueue(payload);
+      // Substitui a otimista pela linha do banco + saldo do trigger.
+      if (res?.entrada) upsertEntradaLocal(res.entrada);
+      if (res?.saldo) patchSaldoLocal(modeloBase, nomeLote, componente, 0, res.saldo);
       const saldoAtual = res?.saldo ? Number(res.saldo.Em_Estoque) : null;
       const msgExtra = saldoAtual !== null ? ` Saldo físico agora: ${saldoAtual}.` : '';
       notify(`Entrada registrada: ${nomeLote} · ${componente} +${qtd} paletes.${msgExtra}`);
       state.quantity = 0;
       state.origin = '';
-      await refreshFromBackend();
+      render();
+      // Confirma com 2 consultas em segundo plano; se falhar, a tela
+      // já está certa pelo retorno da gravação — não reverte.
+      refreshEstoqueFromBackend().catch(() => {});
     } catch (err) {
-      notify(err.message || 'Falha ao gravar entrada.', true);
       if (err.code === 'NETWORK_ERROR') {
+        // Fila offline: mantém otimista marcada como pendente; o sync
+        // completo ao reconectar substitui pela linha do banco.
+        upsertEntradaLocal({ ...entradaOtimista, _pendente: true });
+        notify(err.message || 'Sem internet. Entrada na fila offline.', true);
         state.quantity = 0;
         state.origin = '';
+      } else {
+        restoreSlices(backup);
+        notify(err.message || 'Falha ao gravar entrada.', true);
       }
     } finally {
       state.submitting = false;
@@ -798,6 +894,20 @@ window.Estoque = (() => {
       return;
     }
 
+    const original = getEntradas().find((e) => String(e.ID_Entrada) === String(idEntrada)) || null;
+    const backup = backupSlices();
+    if (original && String(original.Status).toUpperCase() !== 'ESTORNADO') {
+      upsertEntradaLocal({
+        ...original,
+        Status: 'ESTORNADO',
+        Motivo_Estorno: String(motivo).trim(),
+        Observacao_Auditoria: `Estorno: ${String(motivo).trim()}`
+      });
+      patchSaldoLocal(original.Modelo_Base, original.Nome_Lote, original.Componente,
+        -(Number(original.Qtd_Recebida) || 0));
+      render();
+    }
+
     try {
       await DB.sendOrQueue({
         action: 'estornar_entrada',
@@ -805,9 +915,23 @@ window.Estoque = (() => {
         Motivo_Estorno: String(motivo).trim()
       });
       notify('Entrada estornada e saldo recalculado.');
-      await refreshFromBackend();
+      refreshEstoqueFromBackend().catch(() => {});
     } catch (err) {
-      notify(err.message || 'Não foi possível estornar a entrada.', true);
+      if (err.code === 'NETWORK_ERROR' && original) {
+        // Fila offline: estorno otimista pendente até reconectar.
+        upsertEntradaLocal({
+          ...original,
+          Status: 'ESTORNADO',
+          Motivo_Estorno: String(motivo).trim(),
+          Observacao_Auditoria: `Estorno: ${String(motivo).trim()}`,
+          _pendente: true
+        });
+        notify(err.message || 'Sem internet. Estorno na fila offline.', true);
+      } else {
+        restoreSlices(backup);
+        notify(err.message || 'Não foi possível estornar a entrada.', true);
+      }
+      render();
     }
   }
 
@@ -906,7 +1030,7 @@ window.Estoque = (() => {
       }
 
       notify(`Alocado: ${qtdAlocar} paletes transferidos para ${targetLot.Nome_Lote}!`);
-      await refreshFromBackend();
+      await refreshEstoqueFromBackend();
     } catch (err) {
       notify(err.message || 'Erro ao alocar entrada avulsa.', true);
     }
@@ -1195,6 +1319,7 @@ window.Estoque = (() => {
         <div class="stack" style="margin-top: 10px;">
           ${todayEntries.length ? todayEntries.map((e) => {
             const isVoid = String(e.Status).toUpperCase() === 'ESTORNADO';
+            const isPending = Boolean(e._pendente);
             return `
               <div class="history-item">
                 <div class="history-top" style="flex-wrap:wrap; gap:8px;">
@@ -1205,10 +1330,10 @@ window.Estoque = (() => {
                   </div>
                   <div style="text-align:right">
                     <div class="history-qty">+${e.Qtd_Recebida}</div>
-                    <span class="status-tag ${isVoid ? 'void' : 'ok'}">${isVoid ? 'ESTORNADO' : 'ATIVO'}</span>
+                    <span class="status-tag ${isVoid ? 'void' : 'ok'}">${isPending ? 'PENDENTE (OFFLINE)' : (isVoid ? 'ESTORNADO' : 'ATIVO')}</span>
                   </div>
                 </div>
-                ${!isVoid ? `
+                ${!isVoid && !isPending ? `
                   <div class="history-actions">
                     <button type="button" class="button button-danger" style="width:100%;" data-est-void="${esc(e.ID_Entrada)}">Estornar Entrada</button>
                   </div>

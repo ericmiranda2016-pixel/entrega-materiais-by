@@ -1864,6 +1864,10 @@
     }
   }
 
+  // Estoque usa após o refresh direcionado: sem isto, renderAll()
+  // reconstruía a tela do snapshot antigo e revertia a atualização.
+  window.applySnapshot = applySnapshot;
+
   window.renderAll = () => {
     renderLots();
     refreshViews();

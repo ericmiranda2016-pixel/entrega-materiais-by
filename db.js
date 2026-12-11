@@ -1107,6 +1107,7 @@ const DB = (() => {
         return {
           ok: true,
           ID_Entrada: idEntrada,
+          entrada: mapEntradaEstoqueRow(row),
           saldo: updatedSaldo,
           mensagem: `Entrada registrada: ${row.nome_lote} · ${compCatalog.Nome} +${qtd} paletes.`
         };
@@ -2578,6 +2579,7 @@ const DB = (() => {
   function teardownRealtimeSocketOnly() {
     realtimeConnected = false;
     clearTimeout(realtimeDebounceTimer);
+    clearTimeout(realtimeEstoqueDebounceTimer);
     pendingRealtimeTables.clear();
     pendingRealtimePayloads.clear();
     pendingFullSync = false;
@@ -2598,6 +2600,11 @@ const DB = (() => {
   // o ganho seria marginal e o risco de quebrar uma tela, alto.
   let lastFullSnapshot = null;
   const REALTIME_SYNC_DEBOUNCE_MS = 1000;
+  // Estoque é a tela que o estoquista olha ao gravar: payload direto
+  // (sem refetch) permite debounce curto sem custo de egress relevante.
+  const REALTIME_ESTOQUE_DEBOUNCE_MS = 250;
+  const REALTIME_ESTOQUE_TABLES = new Set(['entradas_estoque', 'estoque_saldo']);
+  let realtimeEstoqueDebounceTimer = null;
   const pendingRealtimeTables = new Set();
   // Todos os payloads recebidos durante o debounce, por tabela, em
   // ordem de chegada — aplicar só o último perderia insert/delete
@@ -2886,20 +2893,37 @@ const DB = (() => {
     const table = payload && payload.table;
     if (!table) {
       pendingFullSync = true;
-    } else {
-      pendingRealtimeTables.add(table);
-      if (!pendingRealtimePayloads.has(table)) pendingRealtimePayloads.set(table, []);
-      pendingRealtimePayloads.get(table).push(payload);
+      clearTimeout(realtimeDebounceTimer);
+      realtimeDebounceTimer = setTimeout(() => runPendingTableSync(false), REALTIME_SYNC_DEBOUNCE_MS);
+      return;
     }
-    clearTimeout(realtimeDebounceTimer);
-    realtimeDebounceTimer = setTimeout(runPendingTableSync, REALTIME_SYNC_DEBOUNCE_MS);
+    pendingRealtimeTables.add(table);
+    if (!pendingRealtimePayloads.has(table)) pendingRealtimePayloads.set(table, []);
+    pendingRealtimePayloads.get(table).push(payload);
+    if (REALTIME_ESTOQUE_TABLES.has(table)) {
+      clearTimeout(realtimeEstoqueDebounceTimer);
+      realtimeEstoqueDebounceTimer = setTimeout(() => runPendingTableSync(true), REALTIME_ESTOQUE_DEBOUNCE_MS);
+    } else {
+      clearTimeout(realtimeDebounceTimer);
+      realtimeDebounceTimer = setTimeout(() => runPendingTableSync(false), REALTIME_SYNC_DEBOUNCE_MS);
+    }
   }
 
-  async function runPendingTableSync() {
-    const tables = [...pendingRealtimeTables];
-    pendingRealtimeTables.clear();
-    const payloadsByTable = new Map(pendingRealtimePayloads);
-    pendingRealtimePayloads.clear();
+  // onlyEstoque=true: processa só entradas_estoque/estoque_saldo (timer
+  // curto) e deixa as demais tabelas para o timer normal — um evento de
+  // outra tabela não atrasa o estoque, e vice-versa.
+  async function runPendingTableSync(onlyEstoque = false) {
+    const allTables = [...pendingRealtimeTables];
+    const tables = onlyEstoque
+      ? allTables.filter((t) => REALTIME_ESTOQUE_TABLES.has(t))
+      : allTables;
+    if (!tables.length && !pendingFullSync) return;
+    tables.forEach((t) => pendingRealtimeTables.delete(t));
+    const payloadsByTable = new Map();
+    tables.forEach((t) => {
+      payloadsByTable.set(t, pendingRealtimePayloads.get(t) || []);
+      pendingRealtimePayloads.delete(t);
+    });
     const needFull = pendingFullSync;
     pendingFullSync = false;
     // Aba oculta: não sincroniza — o listener de visibilidade faz o
@@ -2923,6 +2947,30 @@ const DB = (() => {
         }
       } catch (_) {}
     }
+  }
+
+  // Refresh direcionado do Estoque (11/12/2026): só entradas_estoque +
+  // estoque_saldo (2 consultas em paralelo) sobre o último snapshot
+  // completo, em vez das ~13 do snapshot inteiro após gravar/estornar.
+  // Sem base/offline/motorista: cai para o comportamento anterior.
+  async function sincronizarEstoque() {
+    const ctx = roleSyncContext();
+    if (!lastFullSnapshot || ctx.isDriver || !navigator.onLine || !hasValidSupabaseConfig()) {
+      return sincronizarLeitura();
+    }
+    const [entradasData, saldoData] = await Promise.all([
+      restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200'),
+      restRequest('estoque_saldo?select=*&order=nome_lote.asc')
+    ]);
+    const entradas = (entradasData || []).map(mapEntradaEstoqueRow);
+    const saldo = (saldoData || []).map(mapEstoqueSaldoRow);
+    localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(entradas));
+    localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(saldo));
+    let next = withReplacedSlice(lastFullSnapshot, 'Entradas_Estoque', entradas);
+    next = withReplacedSlice(next, 'Estoque_Saldo', saldo);
+    next = withRecomputedProgress(next);
+    lastFullSnapshot = next;
+    return next;
   }
 
   async function subscribeRealtime(onSnapshotUpdate, onStatusChange) {
@@ -3024,6 +3072,7 @@ const DB = (() => {
     getCachedPassagens,
     getCachedRelatorios,
     sincronizarLeitura,
+    sincronizarEstoque,
     subscribeRealtime,
     stopRealtime,
     isRealtimeConnected,
