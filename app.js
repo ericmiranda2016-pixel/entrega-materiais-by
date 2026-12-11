@@ -142,6 +142,10 @@
   let evidenceObjectUrl = '';
   let currentToastTimer;
   let pollingTimer = null;
+  // Polling de reserva com freio (otimização de egress, 11/12/2026):
+  // sem realtime, sincroniza a cada 15 s → 30 s → 60 s (teto); quando
+  // o realtime volta, o intervalo reseta para 15 s.
+  let pollingBackoffMs = 15000;
   let silentSyncPending = false;
 
   function cloneCatalog(source) {
@@ -554,7 +558,7 @@
   }
 
   function showLogin(message = '') {
-    if (pollingTimer) clearInterval(pollingTimer);
+    if (pollingTimer) clearTimeout(pollingTimer);
     pollingTimer = null;
     DB.stopRealtime();
     session = null;
@@ -1775,16 +1779,29 @@
         refreshViews();
         setLastRefreshTime();
       },
-      () => {
+      (status, connected) => {
+        if (connected) pollingBackoffMs = 15000;
         updateSyncStatus();
       }
     );
 
-    if (pollingTimer) clearInterval(pollingTimer);
+    if (pollingTimer) clearTimeout(pollingTimer);
+    pollingTimer = null;
+    pollingBackoffMs = 15000;
     if (!session) return;
-    pollingTimer = setInterval(() => {
-      if (!DB.isRealtimeConnected()) silentSync();
-    }, 6000);
+    const schedulePolling = () => {
+      pollingTimer = setTimeout(() => {
+        if (!session) { pollingTimer = null; return; }
+        if (DB.isRealtimeConnected()) {
+          pollingBackoffMs = 15000;
+        } else {
+          silentSync();
+          pollingBackoffMs = Math.min(pollingBackoffMs * 2, 60000);
+        }
+        schedulePolling();
+      }, pollingBackoffMs);
+    };
+    schedulePolling();
   }
 
   function cockpitContext() {
@@ -3495,7 +3512,7 @@
   }
 
   function logout() {
-    if (pollingTimer) clearInterval(pollingTimer);
+    if (pollingTimer) clearTimeout(pollingTimer);
     pollingTimer = null;
     localStorage.removeItem(TRIP_DRAFT_KEY);
     showLogin('');

@@ -17,7 +17,7 @@ const DB = (() => {
   // Economia de Egress (Plano Free 5GB/mês): janela de leitura operacional em dias
   const DATA_WINDOW_DAYS_GESTAO = 3;
   const DATA_WINDOW_DAYS_MOTORISTA = 2;
-  const FALLBACK_POLL_INTERVAL_MS = 15000;
+  const FALLBACK_POLL_INTERVAL_MS = 45000;
   const MAX_REALTIME_FAILURES = 2;
 
   const CONFIG_KEY = 'byd_apps_script_url';
@@ -2579,7 +2579,7 @@ const DB = (() => {
     realtimeConnected = false;
     clearTimeout(realtimeDebounceTimer);
     pendingRealtimeTables.clear();
-    latestApontamentoPayload = null;
+    pendingRealtimePayloads.clear();
     pendingFullSync = false;
     if (realtimeChannel && supabaseClient) {
       try {
@@ -2592,14 +2592,17 @@ const DB = (() => {
 
   // A6 — sync por tabela / pelo payload do evento. O sync completo
   // continua existindo (abrir o app, reconectar, puxar para atualizar,
-  // polling de 15 s quando o realtime cai) e é o fallback de qualquer
+  // polling de 45 s quando o realtime cai) e é o fallback de qualquer
   // falha aqui. Item 5 do plano (select só com as colunas usadas) NÃO
   // foi aplicado: as linhas mapeadas usam quase todas as colunas —
   // o ganho seria marginal e o risco de quebrar uma tela, alto.
   let lastFullSnapshot = null;
   const REALTIME_SYNC_DEBOUNCE_MS = 1000;
   const pendingRealtimeTables = new Set();
-  let latestApontamentoPayload = null;
+  // Todos os payloads recebidos durante o debounce, por tabela, em
+  // ordem de chegada — aplicar só o último perderia insert/delete
+  // intermediários (otimização de egress, 11/12/2026).
+  const pendingRealtimePayloads = new Map();
   let pendingFullSync = false;
 
   function roleSyncContext() {
@@ -2654,10 +2657,56 @@ const DB = (() => {
     return list.slice(0, 500);
   }
 
+  // Payload direto genérico (otimização de egress, 11/12/2026): aplica
+  // a linha do evento realtime na lista já carregada, sem rebaixar a
+  // tabela — mesmo padrão de applyApontamentoPayload. Devolve null
+  // quando o payload não serve (sem tipo válido ou sem chave) — aí
+  // quem chama cai para o refetch da tabela.
+  // opts: { mapRow, keyOf, compare(a,b), limit, keepLast, inWindow(row) }
+  function applyPayloadToList(rows, payload, opts) {
+    if (!Array.isArray(rows) || !payload || typeof payload !== 'object') return null;
+    const type = String(payload.eventType || '').toUpperCase();
+    const trim = (list) => {
+      if (!opts.limit) return list;
+      return opts.keepLast ? list.slice(-opts.limit) : list.slice(0, opts.limit);
+    };
+    if (type === 'DELETE') {
+      const oldRow = payload.old ? opts.mapRow(payload.old) : null;
+      const id = oldRow && opts.keyOf(oldRow);
+      if (!id) return null;
+      return trim(rows.filter((r) => String(opts.keyOf(r)) !== String(id)));
+    }
+    if (type !== 'INSERT' && type !== 'UPDATE') return null;
+    const row = payload.new ? opts.mapRow(payload.new) : null;
+    const id = row && opts.keyOf(row);
+    if (!id) return null;
+    const list = rows.filter((r) => String(opts.keyOf(r)) !== String(id));
+    // Fora da janela do sync: o sync completo também não traria a linha.
+    if (opts.inWindow && !opts.inWindow(row)) return trim(list);
+    const idx = list.findIndex((r) => opts.compare(r, row) > 0);
+    if (idx === -1) list.push(row);
+    else list.splice(idx, 0, row);
+    return trim(list);
+  }
+
+  // Aplica todos os payloads acumulados da tabela, em ordem. Qualquer
+  // payload inválido invalida o lote inteiro (null) → refetch.
+  function applyPayloadsToList(rows, payloads, opts) {
+    if (!Array.isArray(payloads) || !payloads.length) return null;
+    let list = rows;
+    for (const payload of payloads) {
+      list = applyPayloadToList(list, payload, opts);
+      if (!list) return null;
+    }
+    return list;
+  }
+
+  const cmpStr = (a, b) => String(a || '').localeCompare(String(b || ''));
+
   // Rebaixa só uma tabela e devolve o snapshot atualizado. Qualquer
   // problema (sem base, fila offline pendente, offline, erro de rede)
   // lança — quem chama cai para o sync completo.
-  async function refreshTableSlice(table, apontamentoPayload) {
+  async function refreshTableSlice(table, payloads) {
     if (!lastFullSnapshot) throw new Error('A6: sem snapshot base');
     if (getQueue().length) throw new Error('A6: fila offline pendente');
     if (!navigator.onLine || !hasValidSupabaseConfig()) throw new Error('A6: offline');
@@ -2706,11 +2755,11 @@ const DB = (() => {
       }
       case 'apontamentos': {
         if (ctx.skipHeavyRecords) return snap;
-        let rows = null;
-        if (apontamentoPayload) {
-          rows = applyApontamentoPayload(snap.TB_Apontamentos, apontamentoPayload, ctx.minDate);
+        let rows = snap.TB_Apontamentos;
+        for (const payload of payloads || []) {
+          rows = rows && applyApontamentoPayload(rows, payload, ctx.minDate);
         }
-        if (!rows) {
+        if (!rows || !(payloads || []).length) {
           const data = await restRequest(`apontamentos?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=data_hora.desc&limit=500`);
           rows = (data || []).map(mapRecordRow);
         }
@@ -2721,16 +2770,32 @@ const DB = (() => {
       }
       case 'frotas_patio': {
         if (ctx.isEstoquista) return snap;
-        const data = await restRequest('frotas_patio?select=*&order=frota.asc').catch(() => []);
-        const rows = (data || []).map(mapFrotaPatioRow);
+        let rows = applyPayloadsToList(snap.Frotas_Patio, payloads, {
+          mapRow: mapFrotaPatioRow,
+          keyOf: (r) => r.frota,
+          compare: (a, b) => cmpStr(a.frota, b.frota)
+        });
+        if (!rows) {
+          const data = await restRequest('frotas_patio?select=*&order=frota.asc').catch(() => []);
+          rows = (data || []).map(mapFrotaPatioRow);
+        }
         localStorage.setItem(FROTAS_PATIO_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Frotas_Patio', rows);
         break;
       }
       case 'ciclos_viagens': {
         if (ctx.isEstoquista) return snap;
-        const data = await restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=inicio_carregamento.desc&limit=300`).catch(() => []);
-        const rows = (data || []).map(mapCicloViagemRow);
+        let rows = applyPayloadsToList(snap.Ciclos_Viagens, payloads, {
+          mapRow: mapCicloViagemRow,
+          keyOf: (r) => r.id_viagem,
+          compare: (a, b) => cmpStr(b.inicio_carregamento, a.inicio_carregamento),
+          limit: 300,
+          inWindow: (r) => Boolean(r.data_ref) && r.data_ref >= ctx.minDate
+        });
+        if (!rows) {
+          const data = await restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=inicio_carregamento.desc&limit=300`).catch(() => []);
+          rows = (data || []).map(mapCicloViagemRow);
+        }
         localStorage.setItem(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Ciclos_Viagens', rows);
         break;
@@ -2745,16 +2810,31 @@ const DB = (() => {
       }
       case 'entradas_estoque': {
         if (ctx.isDriver) return snap;
-        const data = await restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200').catch(() => []);
-        const rows = (data || []).map(mapEntradaEstoqueRow);
+        let rows = applyPayloadsToList(snap.Entradas_Estoque, payloads, {
+          mapRow: mapEntradaEstoqueRow,
+          keyOf: (r) => r.ID_Entrada,
+          compare: (a, b) => cmpStr(b.DataHora, a.DataHora),
+          limit: 200
+        });
+        if (!rows) {
+          const data = await restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200').catch(() => []);
+          rows = (data || []).map(mapEntradaEstoqueRow);
+        }
         localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Entradas_Estoque', rows);
         break;
       }
       case 'estoque_saldo': {
         if (ctx.isDriver) return snap;
-        const data = await restRequest('estoque_saldo?select=*&order=nome_lote.asc').catch(() => []);
-        const rows = (data || []).map(mapEstoqueSaldoRow);
+        let rows = applyPayloadsToList(snap.Estoque_Saldo, payloads, {
+          mapRow: mapEstoqueSaldoRow,
+          keyOf: (r) => r.id,
+          compare: (a, b) => cmpStr(a.Nome_Lote, b.Nome_Lote)
+        });
+        if (!rows) {
+          const data = await restRequest('estoque_saldo?select=*&order=nome_lote.asc').catch(() => []);
+          rows = (data || []).map(mapEstoqueSaldoRow);
+        }
         localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Estoque_Saldo', rows);
         next = withRecomputedProgress(next);
@@ -2776,6 +2856,24 @@ const DB = (() => {
         next = withReplacedSlice(snap, 'Relatorios_Turno', rows);
         break;
       }
+      case 'motorista_turno_eventos': {
+        if (ctx.isEstoquista) return snap;
+        let rows = applyPayloadsToList(snap.Motorista_Turno_Eventos, payloads, {
+          mapRow: mapMotoristaEventoRow,
+          keyOf: (r) => r.id_evento,
+          compare: (a, b) => cmpStr(a.registrado_em, b.registrado_em),
+          limit: 500,
+          keepLast: true,
+          inWindow: (r) => Boolean(r.data_operacional) && r.data_operacional >= ctx.minDate
+        });
+        if (!rows) {
+          const data = await restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(ctx.minDate)}&order=registrado_em.asc&limit=500`).catch(() => null);
+          rows = mergeMotoristaEventos(data);
+        }
+        localStorage.setItem(MOTORISTA_EVENTOS_CACHE_KEY, JSON.stringify(rows));
+        next = withReplacedSlice(snap, 'Motorista_Turno_Eventos', rows);
+        break;
+      }
       default:
         throw new Error('A6: tabela sem sync por tabela: ' + table);
     }
@@ -2790,11 +2888,8 @@ const DB = (() => {
       pendingFullSync = true;
     } else {
       pendingRealtimeTables.add(table);
-      // entradas_estoque não tem inscrição própria: toda mudança nela
-      // dispara o trigger do saldo (trg_after_entradas_estoque_sync),
-      // então o evento do saldo cobre a lista de entradas.
-      if (table === 'estoque_saldo') pendingRealtimeTables.add('entradas_estoque');
-      if (table === 'apontamentos') latestApontamentoPayload = payload;
+      if (!pendingRealtimePayloads.has(table)) pendingRealtimePayloads.set(table, []);
+      pendingRealtimePayloads.get(table).push(payload);
     }
     clearTimeout(realtimeDebounceTimer);
     realtimeDebounceTimer = setTimeout(runPendingTableSync, REALTIME_SYNC_DEBOUNCE_MS);
@@ -2803,8 +2898,8 @@ const DB = (() => {
   async function runPendingTableSync() {
     const tables = [...pendingRealtimeTables];
     pendingRealtimeTables.clear();
-    const payload = latestApontamentoPayload;
-    latestApontamentoPayload = null;
+    const payloadsByTable = new Map(pendingRealtimePayloads);
+    pendingRealtimePayloads.clear();
     const needFull = pendingFullSync;
     pendingFullSync = false;
     // Aba oculta: não sincroniza — o listener de visibilidade faz o
@@ -2814,7 +2909,7 @@ const DB = (() => {
       if (needFull) throw new Error('A6: evento sem tabela');
       let snapshot = lastFullSnapshot;
       for (const table of tables) {
-        snapshot = await refreshTableSlice(table, table === 'apontamentos' ? payload : null);
+        snapshot = await refreshTableSlice(table, payloadsByTable.get(table) || []);
       }
       if (typeof lastRealtimeHandlers.onSnapshotUpdate === 'function') {
         lastRealtimeHandlers.onSnapshotUpdate(snapshot);
@@ -2854,6 +2949,8 @@ const DB = (() => {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'ciclos_viagens' }, handleRealtimeEvent)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'config_frota' }, handleRealtimeEvent)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'estoque_saldo' }, handleRealtimeEvent)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'entradas_estoque' }, handleRealtimeEvent)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'motorista_turno_eventos' }, handleRealtimeEvent)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'passagens_turno' }, handleRealtimeEvent)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'relatorios_turno' }, handleRealtimeEvent)
         .subscribe((status) => {
