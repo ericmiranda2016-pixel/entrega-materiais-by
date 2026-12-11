@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const iconSvg = window.iconSvg;
 
   const DEFAULT_CATALOG = {
     EQE: { total: 233, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 38 }, { name: 'Caixarias', meta: 135 }] },
@@ -349,13 +350,13 @@
 
     if (shift === 'Geral') {
       const summary = shiftControls
-        .map((c) => `${c.Turno}: ${c.Status === 'ENCERRADO' ? '🔒 ENCERRADO' : '🟢 ABERTO'}`)
+        .map((c) => `${c.Turno}: <span class="status-dot ${c.Status === 'ENCERRADO' ? 'dot-danger' : 'dot-ok'}"></span> ${c.Status === 'ENCERRADO' ? 'ENCERRADO' : 'ABERTO'}`)
         .join(' · ');
       bar.innerHTML = `
         <div class="shift-control-card open">
           <div>
             <p class="shift-control-title">Status dos Turnos (Visão Geral)</p>
-            <p class="shift-control-sub">${escapeHtml(summary)} · Selecione um turno específico no topo para abrir ou encerrar.</p>
+            <p class="shift-control-sub">${summary} · Selecione um turno específico no topo para abrir ou encerrar.</p>
           </div>
         </div>`;
       return;
@@ -366,9 +367,10 @@
     const who = ctrl.Atualizado_Por ? ` por ${ctrl.Atualizado_Por}` : '';
     const when = ctrl.Atualizado_Em ? ` (${formatStatusTimestamp(ctrl.Atualizado_Em)})` : '';
 
+    const titleIcon = isClosed ? iconSvg('lock', 16) : '<span class="status-dot dot-ok"></span>';
     const title = isClosed
-      ? `🔒 ${shift} ENCERRADO${who}${when}`
-      : `🟢 ${shift} ABERTO${who}${when}`;
+      ? `${shift} ENCERRADO${who}${when}`
+      : `${shift} ABERTO${who}${when}`;
 
     const subtitle = isClosed
       ? (canManage
@@ -380,14 +382,14 @@
 
     const actionButton = canManage
       ? (isClosed
-        ? `<button id="toggleShiftLockBtn" class="button button-success" type="button" data-next-status="ABERTO">🔓 Abrir Turno</button>`
-        : `<button id="toggleShiftLockBtn" class="button button-danger" type="button" data-next-status="ENCERRADO">🔒 Encerrar Turno</button>`)
+        ? `<button id="toggleShiftLockBtn" class="button button-success" type="button" data-next-status="ABERTO">${iconSvg('lock-open', 16)} Abrir Turno</button>`
+        : `<button id="toggleShiftLockBtn" class="button button-danger" type="button" data-next-status="ENCERRADO">${iconSvg('lock', 16)} Encerrar Turno</button>`)
       : '';
 
     bar.innerHTML = `
       <div class="shift-control-card ${isClosed ? 'closed' : 'open'}">
         <div style="flex:1;min-width:210px">
-          <p class="shift-control-title">${escapeHtml(title)}</p>
+          <p class="shift-control-title">${titleIcon} ${escapeHtml(title)}</p>
           <p class="shift-control-sub">${escapeHtml(subtitle)}</p>
         </div>
         ${actionButton}
@@ -766,7 +768,7 @@
     renderResources();
     refreshViews();
     if (restoredDraft) {
-      showToast(`♻️ Carga em andamento restaurada (${tripItems.length} ${tripItems.length === 1 ? 'item' : 'itens'}).`, 3800);
+      showToast(`Carga em andamento restaurada (${tripItems.length} ${tripItems.length === 1 ? 'item' : 'itens'}).`, 3800);
     }
     startRealtimeAndPolling();
   }
@@ -1276,7 +1278,7 @@
     const grid = el('componentGrid');
     if (!lot) {
       el('batchMeta').innerHTML = '<span class="meta-badge">Lote não selecionado</span>';
-      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><strong class="empty-state-title">Nenhum lote selecionado</strong><p class="empty-state-text">Crie um lote para carregar os componentes do catálogo.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">＋ Criar lote</button></div>';
+      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><strong class="empty-state-title">Nenhum lote selecionado</strong><p class="empty-state-text">Crie um lote para carregar os componentes do catálogo.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">' + iconSvg('plus', 16) + ' Criar lote</button></div>';
       el('componentMetaLabel').textContent = 'AGUARDANDO LOTE';
       selectedComponent = '';
       updateQuantityDisplay();
@@ -1300,7 +1302,7 @@
       const faltaLote = componentMetaSaldo(lot, component);
       const emEstoque = stockAvailableForLotComponent(lot, component.name);
       const stockTag = hasStockTracking
-        ? ` · <span class="meta-unit">ESTOQUE ${emEstoque < 0 ? `⚠️ ${emEstoque}` : emEstoque}</span>`
+        ? ` · <span class="meta-unit">ESTOQUE ${emEstoque < 0 ? `<span style="color:var(--danger-text)">${emEstoque}</span>` : emEstoque}</span>`
         : '';
       return `
       <button class="component-button${component.name === selectedComponent ? ' selected' : ''}" type="button" data-component="${escapeHtml(component.name)}" ${faltaLote <= 0 ? 'disabled' : ''}>
@@ -1322,7 +1324,7 @@
     el('componentMetaLabel').innerHTML = component
       ? (hasStockTracking ? `<span class="meta-unit">META ${component.meta}</span> · <span class="meta-unit">SALDO ${saldo}</span> · <span class="meta-unit">ESTOQUE ${emEstoque}</span>` : `<span class="meta-unit">META ${component.meta}</span> · <span class="meta-unit">SALDO ${saldo}</span>`)
       : 'SELECIONE O MATERIAL';
-    el('metaCompleteButton').textContent = `✓ COMPLETAR SALDO (${saldo})`;
+    el('metaCompleteButton').innerHTML = iconSvg('check', 16) + ` COMPLETAR SALDO (${saldo})`;
     el('metaCompleteButton').disabled = saldo <= 0;
     updateQuantityDisplay();
   }
@@ -1343,7 +1345,7 @@
       warning.textContent = `Quantidade excede o saldo pendente do lote (${saldo} paletes).`;
     } else if (willDivergeStock) {
       const diff = emEstoque - quantity;
-      warning.textContent = `⚠️ Divergência de estoque (${diff} paletes): lançamento liberado; o Estoquista será alertado para conferir a entrada.`;
+      warning.textContent = `Divergência de estoque (${diff} paletes): lançamento liberado; o Estoquista será alertado para conferir a entrada.`;
     } else {
       warning.textContent = '';
     }
@@ -1408,7 +1410,7 @@
     const container = el('pendingLotsList');
     const pending = lotProgress.filter((progress) => !progressIsComplete(progress));
     if (!pending.length) {
-      setContainerHtml(container, '<div class="empty-state"><strong class="empty-state-title">Pátio zerado ✓</strong><p class="empty-state-text">Todos os lotes foram concluídos e baixados automaticamente.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">＋ Criar lote</button></div>');
+      setContainerHtml(container, '<div class="empty-state"><strong class="empty-state-title">Pátio zerado ✓</strong><p class="empty-state-text">Todos os lotes foram concluídos e baixados automaticamente.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">' + iconSvg('plus', 16) + ' Criar lote</button></div>');
       return;
     }
     setContainerHtml(container, pending.map((progress, progressIndex) => {
@@ -1422,7 +1424,8 @@
         shift: progress.Turno_Vinculado
       };
       const components = Array.isArray(progress.Itens) ? progress.Itens.filter((item) => Number(item.Saldo) > 0) : [];
-      return `<article class="pending-lot">
+      const hasDivergence = hasStockTracking && components.some((item) => stockAvailableForLotComponent(lot, item.Componente) < 0);
+      return `<article class="pending-lot${hasDivergence ? ' row-exception' : ''}">
         <h3 class="pending-lot-title">${escapeHtml(progress.Nome_Lote)} · ${escapeHtml(progress.Modelo_Base)}${progress.Turno_Vinculado ? ` · ${escapeHtml(progress.Turno_Vinculado)}` : ''}</h3>
         ${components.map((item) => {
           const meta = Number(item.Meta) || 0;
@@ -1432,7 +1435,7 @@
           const emEstoque = hasStockTracking ? stockAvailableForLotComponent(lot, item.Componente) : null;
           const disp = Math.max(0, balance - stagedQuantity(lot, item.Componente));
           const stockLabel = hasStockTracking
-            ? ` (Estoque: ${emEstoque < 0 ? `⚠️ ${emEstoque}` : emEstoque})`
+            ? ` (Estoque: ${emEstoque < 0 ? `<span style="color:var(--danger-text)">${emEstoque}</span>` : emEstoque})`
             : '';
           return `<button class="pending-component" type="button" data-progress-index="${progressIndex}" data-component="${escapeHtml(item.Componente)}">
             <span class="pending-component-meta"><span>${escapeHtml(item.Componente)}: ${sent}/${meta} • Faltam ${balance}${stockLabel}</span><span>Enviar ${disp}</span></span>
@@ -1636,7 +1639,7 @@
           files: [file],
           text
         });
-        showToast('📤 Imagem e relatório enviados! Texto também copiado na área de transferência.', 4200);
+        showToast('Imagem e relatório enviados! Texto também copiado na área de transferência.', 4200);
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
@@ -1650,8 +1653,8 @@
     openWhatsAppWithText(text);
     showToast(
       file
-        ? '📲 Abrindo WhatsApp com o relatório (imagem baixada para anexar).'
-        : '📲 Abrindo WhatsApp com o relatório formatado!',
+        ? 'Abrindo WhatsApp com o relatório (imagem baixada para anexar).'
+        : 'Abrindo WhatsApp com o relatório formatado!',
       4200
     );
   }
@@ -1693,7 +1696,7 @@
     setContainerHtml(container, history.map((record) => {
       const voided = record.Status === 'ESTORNADO';
       const tripLabel = record.ID_Viagem
-        ? `<p class="history-sub"><span class="status-tag" style="background:rgba(56,189,248,.12);color:#7DD3FC">VIAGEM ${escapeHtml(String(record.ID_Viagem).slice(-8))} · ${tripCounts.get(record.ID_Viagem)} item(ns)</span></p>`
+        ? `<p class="history-sub"><span class="status-tag" style="background:var(--surface-2);border:1px solid var(--border);color:var(--text-secondary);font-family:var(--font-mono)">VIAGEM ${escapeHtml(String(record.ID_Viagem).slice(-8))} · ${tripCounts.get(record.ID_Viagem)} item(ns)</span></p>`
         : '';
       return `<article class="history-item">
         <div class="history-top">
@@ -1709,9 +1712,9 @@
         </div>
         ${voided && record.Motivo_Estorno ? `<p class="history-sub">Motivo do estorno: ${escapeHtml(record.Motivo_Estorno)}</p>` : ''}
         <div class="history-actions">
-          <button class="button button-cyan resend-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">📲 Compartilhar WhatsApp</button>
+          <button class="button button-cyan resend-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">${iconSvg('message-circle', 16)} Compartilhar WhatsApp</button>
           <button class="button button-danger reverse-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}" ${voided ? 'disabled' : ''}>Estornar</button>
-          <button class="button edit-record-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">✏️ Editar</button>
+          <button class="button edit-record-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">${iconSvg('pencil', 16)} Editar</button>
         </div>
       </article>`;
     }).join(''));
@@ -1728,9 +1731,9 @@
     } else if (pending.length) {
       status.textContent = `● Enviando ${pending.length} pendência(s)...`;
     } else if (DB.isRealtimeConnected()) {
-      status.textContent = '⚡ Tempo Real (<0,3s)';
+      status.innerHTML = '<span class="status-dot dot-live"></span> Tempo Real (&lt;0,3s)';
     } else {
-      status.textContent = '● Sincronizado';
+      status.innerHTML = '<span class="status-dot dot-ok"></span> Sincronizado';
     }
   }
 
@@ -2079,13 +2082,16 @@
       return;
     }
     const button = el('saveRecordButton');
+    if (button._savedOriginalHtml === undefined) button._savedOriginalHtml = button.innerHTML;
     button.disabled = true;
+    button.classList.add('button-loading');
+    button.innerHTML = '<span class="button-spinner" aria-hidden="true"></span> Gravando…';
     let savedOk = false;
     try {
       const payload = createTripPayload();
       try {
         await DB.sendOrQueue(payload);
-        showToast('⚡ Viagem gravada e sincronizada em tempo real!');
+        showToast('Viagem gravada e sincronizada em tempo real!');
       } catch (error) {
         if (error.code === 'SHIFT_CLOSED') {
           await silentSync();
@@ -2112,9 +2118,10 @@
     } catch (error) {
       showToast(error.message || 'Não foi possível gravar a viagem.', 5000);
     } finally {
-      // B4 (P5): estado de sucesso (check + verde, 450 ms) só quando gravou.
+      // B4 (P5): estado de sucesso (check + verde) só quando gravou.
+      button.classList.remove('button-loading');
       if (savedOk) flashTripSavedState(button);
-      else button.disabled = isCurrentShiftClosedForOperator();
+      else { button.innerHTML = button._savedOriginalHtml; button.disabled = isCurrentShiftClosedForOperator(); }
     }
   }
 
@@ -2396,7 +2403,7 @@
     try {
       try {
         await DB.sendOrQueue(payload);
-        showToast('⚡ Modelo e metas atualizados em tempo real!');
+        showToast('Modelo e metas atualizados em tempo real!');
       } catch (error) {
         if (!queued(payload)) {
           if (goToLoginIfUnauthorized(error)) return;
@@ -2449,10 +2456,10 @@
       const canDeleteRow = canDeleteAny && !isGeneralAdminUser && !self;
 
       const editButton = canEditRow
-        ? `<button class="button edit-user" type="button" data-id="${escapeHtml(user.Matricula)}">✏️ Editar</button>`
+        ? `<button class="button edit-user" type="button" data-id="${escapeHtml(user.Matricula)}">${iconSvg('pencil', 16)} Editar</button>`
         : '';
       const deleteButton = canDeleteRow
-        ? `<button class="button button-danger delete-user" type="button" data-id="${escapeHtml(user.Matricula)}">🗑️ Excluir</button>`
+        ? `<button class="button button-danger delete-user" type="button" data-id="${escapeHtml(user.Matricula)}">${iconSvg('trash-2', 16)} Excluir</button>`
         : (isGeneralAdminUser ? `<span class="user-detail" title="Admin Geral só pode ser removido diretamente no banco de dados">Protegido (BD)</span>` : '');
 
       return `<article class="user-row">
@@ -2784,7 +2791,7 @@
       const isFleet = String(res.Tipo).toUpperCase() === 'FROTA';
       const isSeed = String(res.ID_Recurso || '').startsWith('seed-');
       const deleteBtn = (canDeleteResource && !isSeed)
-        ? `<button class="button button-danger delete-resource" type="button" data-id="${escapeHtml(res.ID_Recurso)}">🗑️ Excluir</button>`
+        ? `<button class="button button-danger delete-resource" type="button" data-id="${escapeHtml(res.ID_Recurso)}">${iconSvg('trash-2', 16)} Excluir</button>`
         : '';
       return `<article class="user-row">
         <div>
@@ -2797,7 +2804,7 @@
           <span class="user-status${active ? '' : ' inactive'}">${active ? 'ATIVO' : 'BLOQUEADO'}</span>
         </div>
         <div class="user-actions">
-          <button class="button edit-resource" type="button" data-id="${escapeHtml(res.ID_Recurso)}">✏️ Editar</button>
+          <button class="button edit-resource" type="button" data-id="${escapeHtml(res.ID_Recurso)}">${iconSvg('pencil', 16)} Editar</button>
           ${deleteBtn}
         </div>
       </article>`;
@@ -2992,7 +2999,7 @@
     try {
       try {
         await DB.sendOrQueue(payload);
-        showToast('⚡ Lançamento atualizado em tempo real.');
+        showToast('Lançamento atualizado em tempo real.');
       } catch (error) {
         if (!queued(payload)) {
           if (goToLoginIfUnauthorized(error)) return;
@@ -3069,7 +3076,7 @@
     try {
       try {
         await DB.sendOrQueue(payload);
-        showToast('⚡ Lançamento estornado em tempo real.');
+        showToast('Lançamento estornado em tempo real.');
       } catch (error) {
         if (!queued(payload)) {
           if (goToLoginIfUnauthorized(error)) return;
@@ -3199,13 +3206,13 @@
     };
     const current = document.querySelector('.screen.active');
     if (current && current !== target && !prefersReducedMotion()) {
-      // B1 (P3): saída em fade de 120 ms antes de entrar a próxima tela.
+      // B1 (P3): saída em fade de 150 ms antes de entrar a próxima tela.
       current.classList.add('screen-leaving');
       pendingScreenSwitch = setTimeout(() => {
         current.classList.remove('screen-leaving');
         pendingScreenSwitch = null;
         activate();
-      }, 120);
+      }, 150);
     } else {
       activate();
     }
@@ -3320,7 +3327,7 @@
     refreshViews();
     showToast(DB.getQueue().some((item) => item.ID_Lote === lot.id)
       ? `Lote ${name} salvo na fila offline.`
-      : `⚡ Lote ${name} criado e visível para todos os operadores!`);
+      : `Lote ${name} criado e visível para todos os operadores!`);
   }
 
   async function deleteSelectedLot() {

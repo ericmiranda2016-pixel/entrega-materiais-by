@@ -1,15 +1,19 @@
-const CACHE_NAME = 'byd-entrega-v22';
+const CACHE_NAME = 'byd-entrega-v24';
 const ASSETS = [
   './',
   './index.html',
+  './icons.js',
   './db.js',
   './app.js',
+  './relatorio-png.js',
   './cockpit.js',
   './frota.js',
+  './estoque.js',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
-  './apple-touch-icon.png'
+  './apple-touch-icon.png',
+  './fonts.css'
 ];
 
 self.addEventListener('install', (event) => {

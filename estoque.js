@@ -1,5 +1,6 @@
 window.Estoque = (() => {
   'use strict';
+  const iconSvg = window.iconSvg;
 
   const SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
   const HANDOVER_STORAGE_KEY = 'byd_estoque_handover_v1';
@@ -14,9 +15,7 @@ window.Estoque = (() => {
     quantity: 0,
     origin: '',
     submitting: false,
-    allocatingItem: null,
-    showHandoverModal: false,
-    handoverNote: ''
+    allocatingItem: null
   };
 
   function esc(value) {
@@ -109,8 +108,6 @@ window.Estoque = (() => {
 
   function returnToInitialScreen(message = 'Passagem de turno do estoque concluída! Informe o PIN para iniciar.') {
     state.session = null;
-    state.showHandoverModal = false;
-    state.handoverNote = '';
     state.quantity = 0;
     state.origin = '';
 
@@ -476,11 +473,61 @@ window.Estoque = (() => {
 
   // Passagem pendente endereçada ao turno logado (qualquer data
   // operacional — a do B de sábado fica ~31h no banco até o A de segunda).
-  function getPendingHandoverForCurrentShift() {
-    const currentShift = getActiveShift();
+  function getPendingHandoverForShift(shift) {
+    const target = normTurn(shift || getActiveShift());
     return getPassagens()
-      .filter((p) => !p.Confirmado_Em && normTurn(p.Turno_Destino) === currentShift)
+      .filter((p) => !p.Confirmado_Em && (target === 'ALL' || normTurn(p.Turno_Destino) === target))
       .sort((a, b) => String(b.Gerado_Em || '').localeCompare(String(a.Gerado_Em || '')))[0] || null;
+  }
+
+  // Data operacional do FECHAMENTO: o Turno C que sai de manhã fecha o dia
+  // em que começou (sexta, no sábado até 08:35). A margem vai até 12:00 para
+  // a liderança atrasada não cair na data errada; a regra dos lançamentos
+  // (09:00) não muda.
+  function closingOperationalDate(shift, now = new Date()) {
+    const d = new Date(now.getTime());
+    if (normTurn(shift) === 'Turno C' && d.getHours() < 12) {
+      d.setDate(d.getDate() - 1);
+    }
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  // Sábado 06:00–08:35: C e A trabalham juntos. Cada palete conta uma vez,
+  // para o turno que movimentou; a janela é só exibição de reconhecimento.
+  function saturdayOverlap(now = new Date()) {
+    if (now.getDay() !== 6) return null;
+    const start = new Date(now); start.setHours(6, 0, 0, 0);
+    const end = new Date(now); end.setHours(8, 35, 0, 0);
+    let c = 0;
+    let a = 0;
+    getRecords().forEach((r) => {
+      if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
+      const when = new Date(r.DataHora || '');
+      if (Number.isNaN(when.getTime()) || when < start || when > end) return;
+      const qtd = Number(r.Qtd_Enviada) || 0;
+      if (normTurn(r.Turno) === 'Turno C') c += qtd;
+      if (normTurn(r.Turno) === 'Turno A') a += qtd;
+    });
+    return { turnoC: c, turnoA: a };
+  }
+
+  function getPatioTotals() {
+    const lots = getActiveLots();
+    const models = getModels();
+    let totalEmEstoquePatio = 0;
+    let totalFaltaReceber = 0;
+    lots.forEach((lot) => {
+      const model = models.find(
+        (m) => String(m.Modelo_Base || '').toUpperCase() === String(lot.Modelo_Base || '').toUpperCase()
+      );
+      if (!model) return;
+      (model.Componentes || []).forEach((comp) => {
+        const m = getComponentMetrics(lot.Modelo_Base, lot.Nome_Lote, comp);
+        totalEmEstoquePatio += m.emEstoque;
+        totalFaltaReceber += m.faltaReceber;
+      });
+    });
+    return { totalEmEstoquePatio, totalFaltaReceber };
   }
 
   function canConfirmHandover() {
@@ -513,12 +560,12 @@ window.Estoque = (() => {
     return lines.join('\n');
   }
 
-  function buildShiftHandoverReportText() {
-    const currentShift = getActiveShift();
-    const todayStr = operationalDateStr(currentShift);
-    // Se a passagem de hoje já foi registrada no banco, o texto sai do
+  function buildShiftHandoverReportText(note = '', shift = '', dataOperacional = '', forceSummary = false) {
+    const currentShift = normTurn(shift || getActiveShift());
+    const todayStr = dataOperacional || closingOperationalDate(currentShift);
+    // Se a passagem já foi registrada no banco, o texto sai do
     // registro — nunca de uma cópia local divergente.
-    const recorded = getPassagens().find(
+    const recorded = forceSummary ? null : getPassagens().find(
       (p) => normTurn(p.Turno_Origem) === currentShift && String(p.Data_Operacional || '') === todayStr
     );
     if (recorded) return buildHandoverTextFromRecord(recorded);
@@ -548,19 +595,17 @@ window.Estoque = (() => {
         : ['✅ Saldo do piso zerado em todos os lotes — nada pendente para o próximo turno.']),
       ...(divergences.length ? ['', `🚨 Divergências (saída > entrada): ${divergences.length} item(ns)`] : []),
       ...(avulsoPool.length ? ['', `📦 Pool Avulso pendente de alocação: ${avulsoPool.reduce((s, a) => s + (Number(a.Entrado_Total) || 0), 0)} paletes`] : []),
-      ...(state.handoverNote.trim() ? ['', `📝 Observação: ${state.handoverNote.trim()}`] : [])
+      ...(String(note || '').trim() ? ['', `📝 Observação: ${String(note).trim()}`] : [])
     ];
 
     return lines.join('\n');
   }
 
-  async function handleConfirmShiftHandover() {
-    if (state.submitting) return;
-    const currentShift = getActiveShift();
-    const todayStr = operationalDateStr(currentShift);
-    const now = new Date();
-    const note = state.handoverNote.trim();
-    const destino = nextTurno(currentShift, todayStr);
+  // Dados do fechamento para o painel do Cockpit (botão único da liderança).
+  function getClosingData(shift) {
+    const currentShift = normTurn(shift || getActiveShift());
+    const dataOperacional = closingOperationalDate(currentShift);
+    const destino = nextTurno(currentShift, dataOperacional);
     const lotes = getHandoverSummary().map((h) => ({
       lote: h.lote,
       modelo: h.modelo,
@@ -570,80 +615,96 @@ window.Estoque = (() => {
       falta_receber: h.faltaReceber,
       veredito: h.veredito
     }));
-    const pendencias = getDivergences().map((d) => ({
+    const divergences = getDivergences();
+    const existingPending = getPassagens().find(
+      (p) => !p.Confirmado_Em && normTurn(p.Turno_Origem) === currentShift &&
+        String(p.Data_Operacional || '') === dataOperacional
+    ) || null;
+    return {
+      shift: currentShift,
+      destino,
+      dataOperacional,
+      lotes,
+      divergences,
+      totals: getPatioTotals(),
+      existingPending,
+      overlap: saturdayOverlap()
+    };
+  }
+
+  // Gera (ou atualiza) a passagem do fechamento. Offline: a fila do DB
+  // guarda o envio e devolvemos queued=true com o texto do resumo.
+  async function generateHandoverForClosing({ shift, note = '' } = {}) {
+    const currentShift = normTurn(shift || getActiveShift());
+    const dataOperacional = closingOperationalDate(currentShift);
+    const destino = nextTurno(currentShift, dataOperacional);
+    const closing = getClosingData(currentShift);
+    const pendencias = closing.divergences.map((d) => ({
       lote: d.Nome_Lote,
       modelo: d.Modelo_Base,
       componente: d.Componente,
       furo: d.Em_Estoque
     }));
-    if (note) pendencias.push({ observacao: note });
+    const cleanNote = String(note || '').trim();
+    if (cleanNote) pendencias.push({ observacao: cleanNote });
 
-    state.submitting = true;
-    render();
     try {
       const res = await DB.sendOrQueue({
         action: 'gerar_passagem_turno',
-        Data_Operacional: todayStr,
+        Data_Operacional: dataOperacional,
         Turno_Origem: currentShift,
         Turno_Destino: destino,
-        Lotes: lotes,
+        Lotes: closing.lotes,
         Pendencias: pendencias
       });
-      const passagemId = res?.passagem?.id || null;
+      const passagem = res?.passagem || null;
       saveLocalHandover({
         turno: currentShift,
-        data_ref: todayStr,
-        data_hora: now.toISOString(),
+        data_ref: dataOperacional,
+        data_hora: new Date().toISOString(),
         responsavel: state.session?.Nome || '',
         matricula: state.session?.Matricula || '',
-        observacao: note,
-        passagem_id: passagemId,
+        observacao: cleanNote,
+        passagem_id: passagem?.id || null,
         turno_destino: destino
       });
-      const msg = passagemId
-        ? `🔄 Passagem #${passagemId} registrada no banco (${currentShift} → ${destino})! Informe o PIN para o próximo turno.`
-        : '🔄 Passagem de turno do estoque concluída! Informe o PIN para o próximo turno.';
-      notify(msg);
-      returnToInitialScreen(msg);
+      return {
+        queued: false,
+        updated: Boolean(res?.updated),
+        passagem,
+        destino,
+        dataOperacional,
+        text: passagem
+          ? buildHandoverTextFromRecord(passagem)
+          : buildShiftHandoverReportText(cleanNote, currentShift, dataOperacional, true)
+      };
     } catch (err) {
-      state.submitting = false;
       if (err && err.code === 'NETWORK_ERROR') {
-        // Sem internet: a fila offline do DB guarda a passagem para enviar
-        // ao reconectar; o registro local fica como prova no aparelho.
         saveLocalHandover({
           turno: currentShift,
-          data_ref: todayStr,
-          data_hora: now.toISOString(),
+          data_ref: dataOperacional,
+          data_hora: new Date().toISOString(),
           responsavel: state.session?.Nome || '',
           matricula: state.session?.Matricula || '',
-          observacao: note,
+          observacao: cleanNote,
           turno_destino: destino
         });
-        const msg = '🔄 Passagem salva no aparelho (sem internet) — será enviada ao banco ao reconectar. Informe o PIN para o próximo turno.';
-        notify(msg);
-        returnToInitialScreen(msg);
-        return;
+        return {
+          queued: true,
+          updated: false,
+          passagem: null,
+          destino,
+          dataOperacional,
+          text: buildShiftHandoverReportText(cleanNote, currentShift, dataOperacional, true)
+        };
       }
-      notify(err?.message || 'Falha ao registrar a passagem no banco.', true);
-      render();
+      throw err;
     }
   }
 
-  async function handleConfirmReceipt() {
-    const pending = getPendingHandoverForCurrentShift();
-    if (!pending || state.submitting) return;
-    state.submitting = true;
-    render();
-    try {
-      await DB.sendOrQueue({ action: 'confirmar_passagem_turno', ID_Passagem: pending.id });
-      notify(`✅ Recebimento da passagem #${pending.id} confirmado!`);
-      await refreshFromBackend();
-    } catch (err) {
-      notify(err?.message || 'Falha ao confirmar o recebimento.', true);
-    } finally {
-      state.submitting = false;
-      render();
-    }
+  async function confirmReceiptById(passagemId) {
+    await DB.sendOrQueue({ action: 'confirmar_passagem_turno', ID_Passagem: passagemId });
+    await refreshFromBackend();
   }
 
   async function refreshFromBackend() {
@@ -897,7 +958,6 @@ window.Estoque = (() => {
     const divergences = getDivergences();
     const avulsoPool = getAvulsoPool();
     const handoverLots = getHandoverSummary();
-    const pendingHandover = getPendingHandoverForCurrentShift();
     const currentShift = getActiveShift();
     const lock = getLockedShiftInfo();
     const todayStr = operationalDateStr(currentShift);
@@ -905,19 +965,7 @@ window.Estoque = (() => {
       (e) => e.Data_Ref === todayStr && normTurn(e.Turno) === currentShift
     );
 
-    let totalEmEstoquePatio = 0;
-    let totalFaltaReceber = 0;
-    lots.forEach((lot) => {
-      const model = models.find(
-        (m) => String(m.Modelo_Base || '').toUpperCase() === String(lot.Modelo_Base || '').toUpperCase()
-      );
-      if (!model) return;
-      (model.Componentes || []).forEach((comp) => {
-        const m = getComponentMetrics(lot.Modelo_Base, lot.Nome_Lote, comp);
-        totalEmEstoquePatio += m.emEstoque;
-        totalFaltaReceber += m.faltaReceber;
-      });
-    });
+    const { totalEmEstoquePatio, totalFaltaReceber } = getPatioTotals();
 
     const lotTotals = !isAvulso && compList.length
       ? compList.reduce((acc, c) => ({
@@ -933,63 +981,11 @@ window.Estoque = (() => {
       <article class="card" style="padding:12px 14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
           <div style="min-width:0;">
-            <span class="meta-badge">🔒 ${esc(currentShift)}${lock.isLocked ? ' (Turno Vinculado)' : ''}</span>
+            <span class="meta-badge">${iconSvg('lock', 12)} ${esc(currentShift)}${lock.isLocked ? ' (Turno Vinculado)' : ''}</span>
             <span class="muted-small" style="display:block; margin-top:4px;">Data Operacional: <strong>${esc(todayStr)}</strong></span>
           </div>
-          <button type="button" id="estOpenHandoverBtn" class="button button-primary" style="min-height:40px; padding:8px 12px;">
-            🔄 Passar Turno
-          </button>
         </div>
-
-        ${state.showHandoverModal ? `
-          <div style="margin-top:12px; padding:12px; border-radius:12px; border:1px solid var(--byd-cyan); background:rgba(56,189,248,0.08);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
-              <strong style="font-size:0.95rem;">🔄 Passagem de Turno · ${esc(currentShift)} → Próximo Turno</strong>
-              <button type="button" id="estCloseHandoverBtn" class="button button-ghost" style="padding:4px 10px; min-height:32px;">Fechar</button>
-            </div>
-            <p class="muted-small" style="margin-bottom:8px;">
-              Todos os lotes com saldo pendente para o piso (inclusive recém-cadastrados) ficam visíveis para o próximo turno. Se o saldo do piso foi zerado, nada aparece para o turno seguinte.
-            </p>
-            <div style="display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-bottom:10px; font-size:0.82rem;">
-              <div style="padding:8px; border-radius:8px; background:var(--surface);">
-                Lotes p/ próximo turno: <strong>${handoverLots.length}</strong>
-              </div>
-              <div style="padding:8px; border-radius:8px; background:var(--surface);">
-                Saldo Físico Pátio: <strong>${totalEmEstoquePatio}</strong> paletes
-              </div>
-            </div>
-            <label style="display:block; margin-bottom:10px;">
-              <span class="field-label">Observação para o próximo turno (Opcional)</span>
-              <input id="estHandoverNoteInput" class="control" style="width:100%;" type="text" maxlength="160" placeholder="Ex.: Lotes novos abertos / Doca 02 aguardando descarga" value="${esc(state.handoverNote)}">
-            </label>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-              <button type="button" id="estCopyHandoverBtn" class="button button-cyan">📋 Copiar Resumo</button>
-              <button type="button" id="estConfirmHandoverBtn" class="button button-success" ${state.submitting ? 'disabled' : ''}>
-                ✅ Concluir & Sair
-              </button>
-            </div>
-          </div>
-        ` : ''}
       </article>
-
-      ${pendingHandover ? `
-        <article class="card" style="border-color: var(--byd-cyan);">
-          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
-            <h3 class="card-title">🔄 Passagem recebida — ${esc(pendingHandover.Turno_Origem)} → ${esc(pendingHandover.Turno_Destino)}</h3>
-            <span class="meta-badge">Passagem #${pendingHandover.id}</span>
-          </div>
-          <p class="muted-small" style="margin-top:6px;">
-            ${esc(pendingHandover.Data_Operacional)} · por ${esc(pendingHandover.Gerado_Por)} · ${(pendingHandover.Lotes || []).length} lote(s) pendente(s) · ⏳ Aguardando confirmação
-          </p>
-          ${canConfirmHandover() ? `
-            <button type="button" id="estConfirmReceiptBtn" class="button button-success" style="width:100%; margin-top:8px;" ${state.submitting ? 'disabled' : ''}>
-              ✅ Confirmar recebimento
-            </button>
-          ` : `
-            <p class="muted-small" style="margin-top:8px;">Aguardando confirmação da liderança do ${esc(pendingHandover.Turno_Destino)}.</p>
-          `}
-        </article>
-      ` : ''}
 
       <!-- RESUMO RÁPIDO DO PÁTIO -->
       <div class="kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
@@ -1008,7 +1004,7 @@ window.Estoque = (() => {
       ${divergences.length ? `
         <article class="card" style="border-color: var(--danger); background: var(--danger-soft);">
           <div class="card-header" style="flex-wrap:wrap; gap:8px;">
-            <h3 class="card-title" style="color: var(--danger-text);">🚨 Divergências: Piso sem Entrada (${divergences.length})</h3>
+            <h3 class="card-title" style="color: var(--danger-text);">${iconSvg('siren', 18)} Divergências: Piso sem Entrada (${divergences.length})</h3>
           </div>
           <p class="muted-small" style="color: var(--text-secondary); margin-bottom: 8px;">
             O operador já enviou material ao piso acima do registrado no estoque. Registre a entrada faltante:
@@ -1030,12 +1026,12 @@ window.Estoque = (() => {
       ${handoverLots.length ? `
         <article class="card">
           <div class="card-header" style="flex-wrap:wrap; gap:8px;">
-            <h3 class="card-title">🔄 Passagem de Turno (3 Turnos · Saldo Pendente Piso)</h3>
+            <h3 class="card-title">${iconSvg('arrow-right-left', 18)} Passagem de Turno (3 Turnos · Saldo Pendente Piso)</h3>
             <span class="meta-badge">${handoverLots.length} lote(s)</span>
           </div>
           ${handoverLots[0].observacaoOrigem ? `
             <p class="muted-small" style="margin-top:6px; color:var(--byd-cyan);">
-              📝 Obs. anterior${handoverLots[0].responsavelOrigem ? ` (${esc(handoverLots[0].responsavelOrigem)} · ${esc(handoverLots[0].turnoOrigem)})` : ''}: ${esc(handoverLots[0].observacaoOrigem)}
+              ${iconSvg('file-text', 14)} Obs. anterior${handoverLots[0].responsavelOrigem ? ` (${esc(handoverLots[0].responsavelOrigem)} · ${esc(handoverLots[0].turnoOrigem)})` : ''}: ${esc(handoverLots[0].observacaoOrigem)}
             </p>
           ` : ''}
           <div class="stack" style="margin-top: 10px;">
@@ -1078,8 +1074,8 @@ window.Estoque = (() => {
                 <span class="meta-badge">Saldo Físico: <strong style="color:${lotTotals.emEstoque < 0 ? 'var(--danger-text)' : 'var(--success-text)'}">${lotTotals.emEstoque}</strong></span>
               </div>
               <div style="margin-top:8px; padding:10px; border-radius:10px; background:rgba(255,255,255,0.03); border:1px solid var(--border);">
-                ${renderProgressBar('📥 Entrada no Estoque', lotTotals.entrado, lotTotals.meta, 'var(--byd-cyan)')}
-                ${renderProgressBar('📤 Saída ao Piso', lotTotals.enviado, lotTotals.meta, lotTotals.emEstoque < 0 ? 'var(--danger)' : 'var(--success)')}
+                ${renderProgressBar(iconSvg('inbox', 14) + ' Entrada no Estoque', lotTotals.entrado, lotTotals.meta, 'var(--byd-cyan)')}
+                ${renderProgressBar(iconSvg('send', 14) + ' Saída ao Piso', lotTotals.enviado, lotTotals.meta, lotTotals.emEstoque < 0 ? 'var(--danger)' : 'var(--success)')}
               </div>
             ` : ''}
           </div>
@@ -1105,8 +1101,8 @@ window.Estoque = (() => {
             const disabled = !isAvulso && c.faltaReceber <= 0;
             const selected = c.nome === state.selectedComponent && !disabled;
             const stockStatus = c.emEstoque < 0
-              ? `<span style="color:var(--danger-text); font-weight:700;">⚠️ Estoque: ${c.emEstoque}</span>`
-              : `<span style="color:var(--success-text); font-weight:700;">Estoque: ${c.emEstoque}</span>`;
+              ? `<span style="color:var(--danger-text); font-weight:600;">${iconSvg('triangle-alert', 14)} Estoque: ${c.emEstoque}</span>`
+              : `<span style="color:var(--success-text); font-weight:600;">Estoque: ${c.emEstoque}</span>`;
             return `
               <button type="button"
                 class="component-button ${selected ? 'selected' : ''}"
@@ -1118,8 +1114,8 @@ window.Estoque = (() => {
                   ${!isAvulso ? stockStatus : ''}
                 </div>
                 ${!isAvulso ? `
-                  ${renderProgressBar('📥 Estoque', c.entrado, c.meta, 'var(--byd-cyan)', `Falta: <strong>${c.faltaReceber}</strong>`)}
-                  ${renderProgressBar('📤 Saída Piso', c.enviado, c.meta, c.emEstoque < 0 ? 'var(--danger)' : 'var(--success)', `Falta sair: <strong>${c.faltaEnviar}</strong>`)}
+                  ${renderProgressBar(iconSvg('inbox', 14) + ' Estoque', c.entrado, c.meta, 'var(--byd-cyan)', `Falta: <strong>${c.faltaReceber}</strong>`)}
+                  ${renderProgressBar(iconSvg('send', 14) + ' Saída Piso', c.enviado, c.meta, c.emEstoque < 0 ? 'var(--danger)' : 'var(--success)', `Falta sair: <strong>${c.faltaEnviar}</strong>`)}
                 ` : `
                   <span class="component-target">Lançamento Avulso (Sem teto de lote)</span>
                 `}
@@ -1148,7 +1144,7 @@ window.Estoque = (() => {
         </div>
 
         <button id="estCompleteBtn" class="button button-cyan" type="button" style="width:100%; margin-top: 8px;" ${isAvulso || !currentCompMetrics || currentCompMetrics.faltaReceber <= 0 ? 'disabled' : ''}>
-          ✓ COMPLETAR FALTA (${isAvulso ? '—' : (currentCompMetrics?.faltaReceber || 0)} paletes)
+          ${iconSvg('check', 16)} COMPLETAR FALTA (${isAvulso ? '—' : (currentCompMetrics?.faltaReceber || 0)} paletes)
         </button>
 
         <label style="margin-top: 12px; display: block;">
@@ -1157,14 +1153,14 @@ window.Estoque = (() => {
         </label>
 
         <button id="estSubmitBtn" class="button button-success" type="button" style="width: 100%; margin-top: 14px;" ${state.submitting || !state.selectedComponent || state.quantity <= 0 ? 'disabled' : ''}>
-          ${state.submitting ? 'Gravando...' : '✓ Gravar Entrada no Estoque'}
+          ${state.submitting ? 'Gravando...' : iconSvg('check', 18) + ' Gravar Entrada no Estoque'}
         </button>
       </article>
 
       ${avulsoPool.length ? `
         <article class="card">
           <div class="card-header">
-            <h3 class="card-title">📦 Pool Avulso — A Alocar (${avulsoPool.length})</h3>
+            <h3 class="card-title">${iconSvg('package', 18)} Pool Avulso — A Alocar (${avulsoPool.length})</h3>
           </div>
           <div class="stack" style="margin-top: 10px;">
             ${avulsoPool.map((a, idx) => `
@@ -1213,31 +1209,6 @@ window.Estoque = (() => {
         </div>
       </article>
     `;
-
-    // Bind de eventos da Passagem de Turno
-    document.getElementById('estOpenHandoverBtn')?.addEventListener('click', () => {
-      state.showHandoverModal = !state.showHandoverModal;
-      render();
-    });
-
-    document.getElementById('estCloseHandoverBtn')?.addEventListener('click', () => {
-      state.showHandoverModal = false;
-      render();
-    });
-
-    document.getElementById('estHandoverNoteInput')?.addEventListener('input', (e) => {
-      state.handoverNote = e.target.value;
-    });
-
-    document.getElementById('estCopyHandoverBtn')?.addEventListener('click', () => {
-      copyText(buildShiftHandoverReportText()).then(() => {
-        notify('📋 Resumo de passagem de turno copiado!');
-      });
-    });
-
-    document.getElementById('estConfirmHandoverBtn')?.addEventListener('click', handleConfirmShiftHandover);
-
-    document.getElementById('estConfirmReceiptBtn')?.addEventListener('click', handleConfirmReceipt);
 
     // Bind de eventos locais
     container.querySelectorAll('[data-est-mode]').forEach((btn) => {
@@ -1358,5 +1329,18 @@ window.Estoque = (() => {
     render();
   }
 
-  return { init, render };
+  return {
+    init,
+    render,
+    // Botão único de passagem (Cockpit, só liderança)
+    getClosingData,
+    generateHandoverForClosing,
+    getPendingHandoverForShift,
+    confirmReceiptById,
+    canConfirmHandover,
+    closingOperationalDate,
+    saturdayOverlap,
+    buildHandoverTextFromRecord,
+    logoutToPin: returnToInitialScreen
+  };
 })();

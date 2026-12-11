@@ -1,5 +1,6 @@
 const Cockpit = (() => {
   'use strict';
+  const iconSvg = window.iconSvg;
 
   const SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
 
@@ -34,8 +35,8 @@ const Cockpit = (() => {
   // dateManuallySet = usuário trocou a data na mão (nunca sobrescrever).
   let lastAutoDateShift = null;
   let dateManuallySet = false;
-  // A4: trava reentrância do "Finalizar turno" enquanto grava.
-  let finalizingReport = false;
+  // Botão único de passagem (11/12/2026): estado do painel de fechamento.
+  const closingState = { open: false, busy: false, note: '', done: null };
   let lastGeneratedPng = {
     dataUrl: '',
     filename: 'cockpit-byd.png',
@@ -216,7 +217,7 @@ const Cockpit = (() => {
           files: [file],
           title: `Cockpit Logístico BYD${shiftLabel ? ` - ${shiftLabel}` : ''}`
         });
-        showToast(`✅ Imagem HD pronta (${shiftLabel || 'PNG'})!`);
+        showToast(`Imagem HD pronta (${shiftLabel || 'PNG'})!`);
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
@@ -232,7 +233,7 @@ const Cockpit = (() => {
     document.body.appendChild(link);
     link.click();
 
-    showToast(`⬇️ Baixando ${filename} em Alta Definição`);
+    showToast(`Baixando ${filename} em Alta Definição`);
 
     setTimeout(() => {
       if (link.parentNode) link.parentNode.removeChild(link);
@@ -337,21 +338,21 @@ const Cockpit = (() => {
       darkBtn.id = 'generateCockpitDarkBtn';
       darkBtn.type = 'button';
       darkBtn.className = 'button button-primary';
-      darkBtn.textContent = '🌙 Cockpit Dark';
+      darkBtn.innerHTML = iconSvg('moon', 16) + ' Cockpit Dark';
       darkBtn.addEventListener('click', () => generateReportImage('general', 'dark', true, true));
 
       const whiteBtn = document.createElement('button');
       whiteBtn.id = 'generateCockpitWhiteBtn';
       whiteBtn.type = 'button';
       whiteBtn.className = 'button button-ghost';
-      whiteBtn.textContent = '☀️ Cockpit White';
+      whiteBtn.innerHTML = iconSvg('sun', 16) + ' Cockpit White';
       whiteBtn.addEventListener('click', () => generateReportImage('general', 'white', true, true));
 
       const pendingBtn = document.createElement('button');
       pendingBtn.id = 'generatePendingBilingualBtn';
       pendingBtn.type = 'button';
       pendingBtn.className = 'button button-danger';
-      pendingBtn.textContent = '⚠️ Pendências Piso';
+      pendingBtn.innerHTML = iconSvg('triangle-alert', 16) + ' Pendências Piso';
       pendingBtn.addEventListener('click', () => {
         const currentTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'white' : 'dark';
         generateReportImage('pending', currentTheme, true, true);
@@ -361,7 +362,7 @@ const Cockpit = (() => {
       stockChargeBtn.id = 'generateStockChargeBtn';
       stockChargeBtn.type = 'button';
       stockChargeBtn.className = 'button button-cyan';
-      stockChargeBtn.textContent = '📥 Cobrança PT/ZH';
+      stockChargeBtn.innerHTML = iconSvg('inbox', 16) + ' Cobrança PT/ZH';
       stockChargeBtn.addEventListener('click', () => {
         const currentTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'white' : 'dark';
         generateReportImage('recebimento', currentTheme, true, true);
@@ -387,13 +388,13 @@ const Cockpit = (() => {
             <p class="card-sub" style="margin-top:2px;">Alterne entre Dark/White ou Geral/Pendências/Cobrança e baixe ou compartilhe.</p>
           </div>
           <div class="action-row cockpit-actions-wrap">
-            <button id="previewModeGeneralBtn" class="button button-ghost" type="button">📊 Geral</button>
-            <button id="previewModePendingBtn" class="button button-ghost" type="button">⚠️ Piso PT/ZH</button>
-            <button id="previewModeStockBtn" class="button button-ghost" type="button">📥 Cobrança PT/ZH</button>
-            <button id="previewThemeDarkBtn" class="button button-ghost" type="button">🌙 Dark</button>
-            <button id="previewThemeWhiteBtn" class="button button-ghost" type="button">☀️ White</button>
-            <button id="shareCockpitImageBtn" class="button button-primary" type="button">📤 Compartilhar</button>
-            <button id="downloadCockpitImageAgain" class="button button-cyan" type="button">⬇️ Baixar PNG</button>
+            <button id="previewModeGeneralBtn" class="button button-ghost" type="button">${iconSvg('chart-column', 16)} Geral</button>
+            <button id="previewModePendingBtn" class="button button-ghost" type="button">${iconSvg('triangle-alert', 16)} Piso PT/ZH</button>
+            <button id="previewModeStockBtn" class="button button-ghost" type="button">${iconSvg('inbox', 16)} Cobrança PT/ZH</button>
+            <button id="previewThemeDarkBtn" class="button button-ghost" type="button">${iconSvg('moon', 16)} Dark</button>
+            <button id="previewThemeWhiteBtn" class="button button-ghost" type="button">${iconSvg('sun', 16)} White</button>
+            <button id="shareCockpitImageBtn" class="button button-primary" type="button">${iconSvg('share-2', 16)} Compartilhar</button>
+            <button id="downloadCockpitImageAgain" class="button button-cyan" type="button">${iconSvg('download', 16)} Baixar PNG</button>
           </div>
         </div>
         <img id="cockpitGeneratedImg" alt="Relatório Logístico BYD" style="width:100%;max-width:100%;border-radius:12px;margin-top:12px;border:1px solid var(--border);display:block;">
@@ -486,18 +487,8 @@ const Cockpit = (() => {
     if (copyBtn) {
       copyBtn.addEventListener('click', copyBilingualReport);
     }
-    // A4: botão "Finalizar turno" ao lado do copiar — criado aqui para não
-    // tocar o index.html (nenhum ID existente muda).
-    if (copyBtn && !el('finalizeTurnoBtn')) {
-      const finalizeBtn = document.createElement('button');
-      finalizeBtn.id = 'finalizeTurnoBtn';
-      finalizeBtn.type = 'button';
-      finalizeBtn.className = 'button button-success';
-      finalizeBtn.textContent = '✅ Finalizar turno';
-      finalizeBtn.addEventListener('click', handleFinalizeTurno);
-      copyBtn.insertAdjacentElement('afterend', finalizeBtn);
-    }
-    updateFinalizeButtonState();
+    ensureClosingCard();
+    renderClosingCard();
   }
 
   function copyText(text) {
@@ -520,19 +511,39 @@ const Cockpit = (() => {
     ta.remove();
   }
 
-  // A4 — relatório final gravado (relatorios_turno). Um dia operacional +
-  // um turno = um relatório final; gerar de novo mostra o gravado.
+  // ---------------------------------------------------------------------
+  // Botão único de passagem de turno (11/12/2026, decisão do Eric):
+  // só a liderança (suporte, líderes, admin geral), um botão no Cockpit —
+  // "Encerrar e passar o turno" grava o relatório final + a passagem para
+  // o próximo turno + texto do WhatsApp. A trava Abrir/Encerrar continua
+  // separada; a passagem do motorista nas Frotas não muda.
+  // ---------------------------------------------------------------------
+  function closingRole() {
+    const session = (typeof DB !== 'undefined' && typeof DB.getSession === 'function') ? DB.getSession() : null;
+    return String(session?.Perfil || '').toUpperCase();
+  }
+
+  function canCloseShift() {
+    return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO'].includes(closingRole());
+  }
+
+  function closingShift() {
+    const { isLocked, lockedTurn } = getLockedShiftInfo();
+    if (isLocked && lockedTurn) return lockedTurn;
+    const shiftSelect = el('cockpitShiftFilter');
+    return shiftSelect ? normTurn(shiftSelect.value) : 'ALL';
+  }
+
+  function findSavedReport(date, shift) {
+    if (typeof DB === 'undefined' || typeof DB.getCachedRelatorios !== 'function') return null;
+    if (!date || !shift || shift === 'ALL') return null;
+    return (DB.getCachedRelatorios() || []).find((r) =>
+      r.Data_Operacional === date && normTurn(r.Turno) === shift) || null;
+  }
+
   function readBilingualText() {
     const box = el('cockpitBilingualCard');
     return box ? (box.value !== undefined ? box.value : box.textContent) : '';
-  }
-
-  function findSavedReportForFilter() {
-    if (typeof DB === 'undefined' || typeof DB.getCachedRelatorios !== 'function') return null;
-    const { targetDate, targetShift } = getFilters();
-    if (targetShift === 'ALL') return null;
-    return (DB.getCachedRelatorios() || []).find((r) =>
-      r.Data_Operacional === targetDate && normTurn(r.Turno) === targetShift) || null;
   }
 
   function formatSavedTime(iso) {
@@ -543,66 +554,240 @@ const Cockpit = (() => {
     return `${hh}:${mm}`;
   }
 
-  function updateFinalizeButtonState() {
-    const btn = el('finalizeTurnoBtn');
-    if (!btn) return;
-    btn.disabled = finalizingReport;
-    if (finalizingReport) {
-      btn.textContent = '⏳ Gravando...';
-      return;
-    }
-    const saved = findSavedReportForFilter();
-    btn.textContent = saved ? '✅ Final gravado' : '✅ Finalizar turno';
+  function ensureClosingCard() {
+    if (el('cockpitClosingCard')) return;
+    const anchor = el('cockpitKpiGrid');
+    if (!anchor) return;
+    const card = document.createElement('article');
+    card.id = 'cockpitClosingCard';
+    card.className = 'card';
+    anchor.insertAdjacentElement('beforebegin', card);
+    card.addEventListener('click', onClosingCardClick);
+    card.addEventListener('input', (e) => {
+      if (e.target && e.target.id === 'closingNoteInput') closingState.note = e.target.value;
+    });
   }
 
-  async function handleFinalizeTurno() {
-    if (finalizingReport) return;
-    if (typeof DB === 'undefined' || typeof DB.sendOrQueue !== 'function') {
-      showToast('⚠️ Banco indisponível no momento. Tente de novo.');
+  function overlapLine(overlap) {
+    if (!overlap) return '';
+    return `<p class="muted-small" style="margin-top:8px;">Sobreposição de sábado 06:00–08:35: Turno C movimentou <strong>${overlap.turnoC}</strong> paletes · Turno A movimentou <strong>${overlap.turnoA}</strong> paletes. Cada palete conta para o turno que movimentou.</p>`;
+  }
+
+  function renderClosingCard() {
+    const card = el('cockpitClosingCard');
+    if (!card) return;
+    if (!canCloseShift() || typeof Estoque === 'undefined') {
+      card.hidden = true;
       return;
     }
-    const { targetDate, targetShift } = getFilters();
-    if (targetShift === 'ALL') {
-      showToast('Selecione um turno no filtro antes de finalizar.');
+    // Não reconstruir enquanto a liderança digita a observação.
+    if (document.activeElement && document.activeElement.id === 'closingNoteInput') return;
+    card.hidden = false;
+
+    const shift = closingShift();
+    const pending = Estoque.getPendingHandoverForShift(shift === 'ALL' ? 'ALL' : shift);
+    const done = closingState.done;
+
+    let html = '';
+
+    if (pending && !done) {
+      const overlap = normTurn(pending.Turno_Origem) === 'Turno C' ? Estoque.saturdayOverlap() : null;
+      html += `
+        <div style="border:1px solid var(--border-strong);border-radius:10px;padding:12px;background:var(--surface-2);margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:.95rem;">${iconSvg('arrow-right-left', 18)} Passagem recebida — ${escapeHtml(pending.Turno_Origem)} → ${escapeHtml(pending.Turno_Destino)}</strong>
+            <span class="meta-badge">Passagem #${pending.id}</span>
+          </div>
+          <p class="muted-small" style="margin-top:6px;">${escapeHtml(pending.Data_Operacional)} · por ${escapeHtml(pending.Gerado_Por)} · ${(pending.Lotes || []).length} lote(s) pendente(s) para o seu turno.</p>
+          ${overlapLine(overlap)}
+          <button type="button" class="button button-success" style="width:100%;margin-top:10px;" data-closing-action="confirm-receipt" data-passagem-id="${pending.id}" ${closingState.busy ? 'disabled' : ''}>
+            ${iconSvg('circle-check', 18)} Confirmar recebimento e iniciar o turno
+          </button>
+        </div>`;
+    }
+
+    if (done) {
+      html += `
+        <strong style="font-size:.95rem;">${iconSvg('circle-check', 18)} Turno encerrado e passado para o ${escapeHtml(done.destino)}</strong>
+        <p class="muted-small" style="margin-top:6px;">${done.queued
+          ? 'Sem internet: relatório e passagem ficaram na fila do aparelho e serão enviados ao reconectar.'
+          : `Relatório final ${done.reportExisted ? 'já estava gravado' : 'gravado'} · Passagem ${done.passagemId ? `#${done.passagemId}` : ''} ${done.updated ? 'atualizada' : 'registrada'} no banco. O próximo turno confirma o recebimento aqui no Cockpit.`}</p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+          <button type="button" class="button button-cyan" data-closing-action="copy-whatsapp">${iconSvg('copy', 16)} Copiar WhatsApp</button>
+          <button type="button" class="button button-primary" data-closing-action="logout">${iconSvg('log-out', 16)} Sair para o PIN</button>
+        </div>`;
+      card.innerHTML = html;
       return;
     }
+
+    if (shift === 'ALL') {
+      html += `
+        <strong style="font-size:.95rem;">${iconSvg('arrow-right-left', 18)} Encerrar e passar o turno</strong>
+        <p class="muted-small" style="margin-top:6px;">Selecione um turno no filtro acima para encerrar e passar para o próximo.</p>`;
+      card.innerHTML = html;
+      return;
+    }
+
+    const closing = Estoque.getClosingData(shift);
+    const savedReport = findSavedReport(closing.dataOperacional, shift);
+
+    html += `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:.95rem;">${iconSvg('arrow-right-left', 18)} Fechamento do ${escapeHtml(shift)}</strong>
+        <span class="meta-badge">${escapeHtml(closing.dataOperacional)} → ${escapeHtml(closing.destino)}</span>
+      </div>`;
+
+    if (!closingState.open) {
+      html += `
+        <p class="muted-small" style="margin-top:6px;">Um botão só: grava o relatório final, passa os lotes pendentes para o ${escapeHtml(closing.destino)} e gera o resumo do WhatsApp.</p>
+        <button type="button" class="button button-primary" style="width:100%;margin-top:10px;" data-closing-action="open">
+          ${iconSvg('arrow-right-left', 18)} Encerrar e passar o turno
+        </button>`;
+      card.innerHTML = html;
+      return;
+    }
+
+    html += `
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px;font-size:.82rem;">
+        <div style="padding:8px;border-radius:8px;background:var(--surface-2);">Lotes p/ próximo turno: <strong>${closing.lotes.length}</strong></div>
+        <div style="padding:8px;border-radius:8px;background:var(--surface-2);">Saldo físico pátio: <strong>${closing.totals.totalEmEstoquePatio}</strong> paletes</div>
+        <div style="padding:8px;border-radius:8px;background:var(--surface-2);">Divergências: <strong>${closing.divergences.length}</strong></div>
+      </div>
+      ${overlapLine(closing.overlap)}
+      ${closing.existingPending ? `<p class="muted-small" style="margin-top:8px;">Já existe a passagem #${closing.existingPending.id} aguardando confirmação — confirmar de novo atualiza a foto dela, sem duplicar.</p>` : ''}
+      ${savedReport ? `<p class="muted-small" style="margin-top:8px;">Relatório final já gravado por ${escapeHtml(savedReport.Gerado_Por || 'liderança')}${formatSavedTime(savedReport.Gerado_Em) ? ` às ${formatSavedTime(savedReport.Gerado_Em)}` : ''} — ele não será duplicado.</p>` : ''}
+      <label style="display:block;margin-top:10px;">
+        <span class="field-label">Observação para o próximo turno (opcional)</span>
+        <input id="closingNoteInput" class="control" style="width:100%;" type="text" maxlength="160" placeholder="Ex.: Lotes novos abertos / Doca 02 aguardando descarga" value="${escapeHtml(closingState.note)}">
+      </label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+        <button type="button" class="button button-ghost" data-closing-action="cancel" ${closingState.busy ? 'disabled' : ''}>Cancelar</button>
+        <button type="button" class="button button-success" data-closing-action="confirm" ${closingState.busy ? 'disabled' : ''}>
+          ${closingState.busy ? 'Gravando...' : `${iconSvg('check', 18)} Confirmar encerramento`}
+        </button>
+      </div>`;
+    card.innerHTML = html;
+  }
+
+  async function onClosingCardClick(e) {
+    const btn = e.target.closest('[data-closing-action]');
+    if (!btn || closingState.busy) return;
+    const action = btn.getAttribute('data-closing-action');
+    if (action === 'open') {
+      closingState.open = true;
+      renderClosingCard();
+    } else if (action === 'cancel') {
+      closingState.open = false;
+      renderClosingCard();
+    } else if (action === 'confirm') {
+      await handleCloseShift();
+    } else if (action === 'confirm-receipt') {
+      await handleConfirmReceipt(Number(btn.getAttribute('data-passagem-id')));
+    } else if (action === 'copy-whatsapp') {
+      if (closingState.done?.text) {
+        copyText(closingState.done.text).then(() => showToast('Resumo da passagem copiado para o WhatsApp!'));
+      }
+    } else if (action === 'logout') {
+      const destino = closingState.done?.destino || 'próximo turno';
+      closingState.done = null;
+      closingState.open = false;
+      closingState.note = '';
+      Estoque.logoutToPin(`Turno encerrado e passado para o ${destino}. Informe o PIN para iniciar.`);
+    }
+  }
+
+  async function handleConfirmReceipt(passagemId) {
+    if (!passagemId || closingState.busy) return;
+    closingState.busy = true;
+    renderClosingCard();
+    try {
+      await Estoque.confirmReceiptById(passagemId);
+      showToast(`Recebimento da passagem #${passagemId} confirmado. Bom turno!`);
+    } catch (err) {
+      const msg = String((err && err.message) || err || '');
+      showToast(msg.includes('NETWORK_ERROR') || msg.includes('sem conexão')
+        ? 'Sem internet. A confirmação será enviada ao reconectar.'
+        : `Não consegui confirmar: ${msg || 'erro desconhecido'}`);
+    } finally {
+      closingState.busy = false;
+      try { await DB.sincronizarLeitura(); } catch (_) {}
+      render();
+    }
+  }
+
+  async function handleCloseShift() {
+    if (closingState.busy) return;
+    if (typeof DB === 'undefined' || typeof DB.sendOrQueue !== 'function' || typeof Estoque === 'undefined') {
+      showToast('Banco indisponível no momento. Tente de novo.');
+      return;
+    }
+    const shift = closingShift();
+    if (shift === 'ALL') {
+      showToast('Selecione um turno no filtro antes de encerrar.');
+      return;
+    }
+    const dataOperacional = Estoque.closingOperationalDate(shift);
+
+    // O relatório final precisa ser do turno/data do fechamento: alinha o
+    // filtro e regenera o resumo bilíngue antes de gravar.
+    const dateInput = el('cockpitDateFilter');
+    const shiftSelect = el('cockpitShiftFilter');
+    if (dateInput) dateInput.value = dataOperacional;
+    if (shiftSelect && !getLockedShiftInfo().isLocked) shiftSelect.value = shift;
+    lastAutoDateShift = shift;
+    render();
+
     const text = readBilingualText();
     if (!text.trim()) {
-      showToast('Nada para finalizar: o resumo bilíngue está vazio.');
+      showToast('Nada para encerrar: o resumo bilíngue está vazio.');
       return;
     }
-    finalizingReport = true;
-    updateFinalizeButtonState();
+
+    closingState.busy = true;
+    renderClosingCard();
+    let reportExisted = false;
+    let reportQueued = false;
     try {
       const res = await DB.sendOrQueue({
         action: 'gravar_relatorio_turno',
-        Data_Operacional: targetDate,
-        Turno: targetShift,
+        Data_Operacional: dataOperacional,
+        Turno: shift,
         Resumo: text
       });
-      if (res && res.existed && res.relatorio) {
-        const saved = res.relatorio;
-        const box = el('cockpitBilingualCard');
-        if (box) {
-          if ('value' in box) box.value = saved.Resumo;
-          else box.textContent = saved.Resumo;
-        }
-        const when = formatSavedTime(saved.Gerado_Em);
-        showToast(`✅ Relatório final já gravado por ${saved.Gerado_Por || 'alguém da liderança'}${when ? ` às ${when}` : ''} — mostrando o gravado.`);
-      } else {
-        showToast('✅ Relatório final gravado no banco.');
-      }
-      try { await DB.sincronizarLeitura(); } catch (_) {}
+      reportExisted = Boolean(res && res.existed);
     } catch (err) {
       const msg = String((err && err.message) || err || '');
       if (msg.includes('NETWORK_ERROR') || msg.includes('sem conexão')) {
-        showToast('Sem internet. O relatório final será gravado ao reconectar.');
+        reportQueued = true;
       } else {
-        showToast(`⚠️ Não consegui gravar o relatório final: ${msg || 'erro desconhecido'}`);
+        closingState.busy = false;
+        renderClosingCard();
+        showToast(`Não consegui gravar o relatório final: ${msg || 'erro desconhecido'}. Nada foi passado ainda.`);
+        return;
       }
+    }
+
+    try {
+      const handover = await Estoque.generateHandoverForClosing({ shift, note: closingState.note });
+      closingState.done = {
+        destino: handover.destino,
+        passagemId: handover.passagem?.id || null,
+        updated: handover.updated,
+        queued: reportQueued || handover.queued,
+        reportExisted,
+        text: handover.text
+      };
+      closingState.open = false;
+      showToast(handover.queued || reportQueued
+        ? 'Fechamento salvo no aparelho — será enviado ao reconectar.'
+        : `Turno encerrado e passado para o ${handover.destino}.`);
+    } catch (err) {
+      const msg = String((err && err.message) || err || '');
+      showToast(`Relatório final ${reportQueued ? 'na fila offline' : 'gravado'}, mas a passagem falhou: ${msg || 'erro desconhecido'}. Toque em confirmar de novo — nada duplica.`);
     } finally {
-      finalizingReport = false;
-      updateFinalizeButtonState();
+      closingState.busy = false;
+      try { await DB.sincronizarLeitura(); } catch (_) {}
+      render();
     }
   }
 
@@ -610,7 +795,7 @@ const Cockpit = (() => {
     const box = el('cockpitBilingualCard');
     const text = box ? (box.value !== undefined ? box.value : box.textContent) : '';
     if (!text.trim()) return;
-    copyText(text).then(() => showToast('📋 Resumo Bilíngue (PT/ZH) copiado!'));
+    copyText(text).then(() => showToast('Resumo Bilíngue (PT/ZH) copiado!'));
   }
 
   function getFilters() {
@@ -775,8 +960,8 @@ const Cockpit = (() => {
       return `<article class="card card-hero attention-strip attention-clear">
         <div class="attention-strip-inner">
           <div>
-            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
-            <strong style="font-size:1rem;">✅ Tudo no trilho — nenhuma frota perto do limite e nenhum lote com divergência${n ? ` (${n} em ciclo)` : ''}.</strong>
+            <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
+            <strong style="font-size:1rem;">${iconSvg('circle-check', 18)} Tudo no trilho — nenhuma frota perto do limite e nenhum lote com divergência${n ? ` (${n} em ciclo)` : ''}.</strong>
           </div>
         </div>
       </article>`;
@@ -786,8 +971,8 @@ const Cockpit = (() => {
       return `<article class="card card-hero attention-strip attention-divergence">
         <div class="attention-strip-inner">
           <div>
-            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
-            <strong style="font-size:1rem;">⚠️ Lote ${escapeHtml(lot.name)} · ${escapeHtml(lot.model)} com divergência — ${escapeHtml(lot.item)}: enviado ${lot.sent}, recebido ${lot.received}.</strong>
+            <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
+            <strong style="font-size:1rem;">${iconSvg('triangle-alert', 18)} Lote ${escapeHtml(lot.name)} · ${escapeHtml(lot.model)} com divergência — ${escapeHtml(lot.item)}: enviado ${lot.sent}, recebido ${lot.received}.</strong>
             <div style="font-size:.82rem;opacity:.85;">Conferir o lançamento antes de fechar o turno.</div>
           </div>
           <button type="button" class="button" data-attention-action="lote">Ver lote</button>
@@ -800,8 +985,8 @@ const Cockpit = (() => {
       return `<article class="card card-hero attention-strip attention-critical">
         <div class="attention-strip-inner">
           <div>
-            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
-            <strong style="font-size:1rem;">🚨 Frota ${escapeHtml(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${escapeHtml(att.motorista)}</strong>
+            <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
+            <strong style="font-size:1rem;">${iconSvg('siren', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${escapeHtml(att.motorista)}</strong>
             <div style="font-size:.82rem;opacity:.85;">${sub}</div>
           </div>
           <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
@@ -811,8 +996,8 @@ const Cockpit = (() => {
     return `<article class="card card-hero attention-strip attention-warn">
       <div class="attention-strip-inner">
         <div>
-          <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
-          <strong style="font-size:1rem;">⚠️ Frota ${escapeHtml(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${escapeHtml(att.motorista)}</strong>
+          <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
+          <strong style="font-size:1rem;">${iconSvg('triangle-alert', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${escapeHtml(att.motorista)}</strong>
           <div style="font-size:.82rem;opacity:.85;">${sub}</div>
         </div>
         <button type="button" class="button" data-attention-action="frota">Ver frota</button>
@@ -1026,1076 +1211,893 @@ const Cockpit = (() => {
     };
   }
 
-  function getPalette(theme = 'dark') {
-    if (theme === 'white') {
-      return {
-        isWhite: true,
-        bg: '#F1F5F9',
-        title: '#0F172A',
-        subtitle: '#475569',
-        bannerBg: '#FEF3C7',
-        bannerBorder: '#F59E0B',
-        bannerText: '#92400E',
-        pendingBannerBg: '#FEE2E2',
-        pendingBannerBorder: '#EF4444',
-        pendingBannerText: '#991B1B',
-        stockBannerBg: '#E0F2FE',
-        stockBannerBorder: '#0284C7',
-        stockBannerText: '#075985',
-        metaBg: '#FFFFFF',
-        metaBorder: '#CBD5E1',
-        metaLabel: '#64748B',
-        metaValue: '#0F172A',
-        tableBg: '#FFFFFF',
-        tableRowAlt: '#F8FAFC',
-        tableHeaderBg: '#E2E8F0',
-        tableBorder: '#CBD5E1',
-        tableHeaderText: '#334155',
-        tableText: '#0F172A',
-        mutedText: '#475569',
-        trackBg: '#E2E8F0',
-        obsBg: '#FFFFFF',
-        obsBorder: '#CBD5E1',
-        obsTitle: '#0F172A',
-        obsText: '#1E293B',
-        obsLine: '#E2E8F0',
-        watermark: '#FEE2E2',
-        footerText: '#475569',
-        kpis: {
-          slate: { bg: '#E2E8F0', border: '#94A3B8', title: '#1E293B', zh: '#475569', val: '#0F172A', sub: '#334155' },
-          green: { bg: '#DCFCE7', border: '#22C55E', title: '#14532D', zh: '#166534', val: '#15803D', sub: '#166534' },
-          red: { bg: '#FEE2E2', border: '#EF4444', title: '#7F1D1D', zh: '#991B1B', val: '#B91C1C', sub: '#991B1B' },
-          purple: { bg: '#F3E8FF', border: '#A855F7', title: '#4C1D95', zh: '#5B21B6', val: '#6D28D9', sub: '#5B21B6' },
-          teal: { bg: '#CCFBF1', border: '#14B8A6', title: '#134E4A', zh: '#115E59', val: '#0F766E', sub: '#115E59' },
-          blue: { bg: '#DBEAFE', border: '#3B82F6', title: '#1E3A8A', zh: '#1D4ED8', val: '#1D4ED8', sub: '#1E40AF' },
-          amber: { bg: '#FEF3C7', border: '#F59E0B', title: '#78350F', zh: '#92400E', val: '#B45309', sub: '#92400E' }
-        }
-      };
-    }
+  // =====================================================================
+  // Relatórios PNG (11/12/2026): Relatório do Turno (geral), Pendências
+  // do Piso e Cobrança de Estoque na mesma linguagem bilíngue PT/ZH.
+  // O desenho mora em relatorio-png.js (templates aprovados pelo Eric);
+  // aqui ficam os dados reais do dashboard, o complemento editável da
+  // liderança/suporte e a prova (passagem/relatório final gravados).
+  // =====================================================================
+  const COMPLEMENTO_STORAGE_KEY = 'byd_relatorio_complemento_v1';
+  const complementoState = { key: '', texto: '', autor: '', atualizadoEm: '' };
+  let reportGenerating = false;
 
+  function pctTxt(frac) {
+    const v = Math.max(0, Math.min(1, frac || 0)) * 100;
+    return `${v.toFixed(1).replace('.', ',')}%`;
+  }
+
+  function timeHM(iso) {
+    const d = iso ? new Date(iso) : null;
+    if (!d || Number.isNaN(d.getTime())) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function durationTxt(minutes) {
+    if (!minutes || minutes <= 0) return '—';
+    const h = Math.floor(minutes / 60);
+    const m = Math.round(minutes % 60);
+    return h > 0 ? `${h}h${String(m).padStart(2, '0')}` : `${m} min`;
+  }
+
+  function shiftLetter(shiftDisplay) {
+    const m = String(shiftDisplay || '').match(/([ABC])\s*$/i);
+    return m ? m[1].toUpperCase() : '—';
+  }
+
+  function shiftHoursLabel(shiftDisplay) {
+    const letter = shiftLetter(shiftDisplay);
+    if (letter === 'A') return '06:00–14:40';
+    if (letter === 'B') return '14:35–23:15';
+    if (letter === 'C') return '23:15–06:00';
+    return 'todos os turnos';
+  }
+
+  function reportConfig() {
+    if (typeof DB !== 'undefined' && typeof DB.getCachedConfigFrota === 'function') {
+      return DB.getCachedConfigFrota() || {};
+    }
+    return {};
+  }
+
+  function metaIndividualForShift(shiftDisplay) {
+    if (window.Frota && typeof window.Frota.getMetaForShift === 'function') {
+      return window.Frota.getMetaForShift(shiftDisplay) || 6;
+    }
+    const cfg = reportConfig();
+    return Number(cfg[shiftDisplay]) || Number(cfg.meta_viagens_turno) || 6;
+  }
+
+  function metaDiaForShift(shiftDisplay) {
+    const cfg = reportConfig();
+    if (shiftDisplay === 'Geral' || shiftDisplay === 'ALL') {
+      const soma = ['Dia Turno A', 'Dia Turno B', 'Dia Turno C']
+        .reduce((s, k) => s + (Number(cfg[k]) || 56), 0);
+      return soma || 168;
+    }
+    if (window.Frota && typeof window.Frota.getMetaDiaForShift === 'function') {
+      return window.Frota.getMetaDiaForShift(shiftDisplay) || 56;
+    }
+    return Number(cfg[`Dia ${shiftDisplay}`]) || Number(cfg.meta_viagens_dia) || 56;
+  }
+
+  function findPassagemOrigem(date, shiftDisplay) {
+    if (typeof DB === 'undefined' || typeof DB.getCachedPassagens !== 'function') return null;
+    return (DB.getCachedPassagens() || [])
+      .filter((p) => p.Data_Operacional === date &&
+        (shiftDisplay === 'Geral' || normTurn(p.Turno_Origem) === shiftDisplay))
+      .sort((a, b) => String(b.Gerado_Em || '').localeCompare(String(a.Gerado_Em || '')))[0] || null;
+  }
+
+  function reportProof(m) {
+    const shift = m.shiftDisplay;
+    const passagem = findPassagemOrigem(m.targetDate, shift);
+    const relatorio = shift === 'Geral' ? null : findSavedReport(m.targetDate, shift);
+    return { passagem, relatorio, fechado: Boolean(passagem || relatorio) };
+  }
+
+  function reportHeaderData(m, titulo, tituloZh, carimbo, carimboZh, carimboCor, seloCurto) {
     return {
-      isWhite: false,
-      bg: '#070C17',
-      title: '#FFFFFF',
-      subtitle: '#94A3B8',
-      bannerBg: '#6C370C',
-      bannerBorder: '#C26D1F',
-      bannerText: '#FEF3C7',
-      pendingBannerBg: '#7F1D1D',
-      pendingBannerBorder: '#EF4444',
-      pendingBannerText: '#FEE2E2',
-      stockBannerBg: '#0C4A6E',
-      stockBannerBorder: '#0284C7',
-      stockBannerText: '#E0F2FE',
-      metaBg: '#FFFFFF',
-      metaBorder: '#E2E8F0',
-      metaLabel: '#64748B',
-      metaValue: '#0F172A',
-      tableBg: '#0D1526',
-      tableRowAlt: '#111C33',
-      tableHeaderBg: '#16223B',
-      tableBorder: '#1E293B',
-      tableHeaderText: '#CBD5E1',
-      tableText: '#F1F5F9',
-      mutedText: '#94A3B8',
-      trackBg: '#1E293B',
-      obsBg: '#FFFFFF',
-      obsBorder: '#E2E8F0',
-      obsTitle: '#0F172A',
-      obsText: '#1E293B',
-      obsLine: '#E2E8F0',
-      watermark: '#F1D4D6',
-      footerText: '#94A3B8',
-      kpis: {
-        slate: { bg: '#3B4859', border: '#64748B', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
-        green: { bg: '#165B33', border: '#22C55E', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
-        red: { bg: '#7F1D1D', border: '#EF4444', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
-        purple: { bg: '#4C1D95', border: '#A855F7', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
-        teal: { bg: '#0F5E4E', border: '#14B8A6', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
-        blue: { bg: '#1E3A8A', border: '#3B82F6', title: '#E2E8F0', zh: '#CBD5E1', val: '#FFFFFF', sub: '#CBD5E1' },
-        amber: { bg: '#78350F', border: '#F59E0B', title: '#FEF3C7', zh: '#FDE68A', val: '#FFFFFF', sub: '#FDE68A' }
-      }
+      turnoLetra: shiftLetter(m.shiftDisplay),
+      titulo,
+      tituloZh,
+      lideranca: `Coord. 协调员 ${m.coordinator} · Líder 班长 ${m.leadership} · Resp. 负责人 ${m.responsible}`,
+      carimbo: [carimbo, carimboZh],
+      carimboCor,
+      dataLinha: `${formatBrDate(m.targetDate)} · ${m.shiftDisplay} ${shiftHoursLabel(m.shiftDisplay)}`,
+      ...(seloCurto ? {
+        selo: 'PREENCHIMENTO AUTOMÁTICO · FONTE: DASHBOARD',
+        seloZh: '自动填写 · 数据来源：看板'
+      } : {})
     };
   }
 
-  function createHdCanvas(logicalW, logicalH) {
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(logicalW * HD_SCALE);
-    canvas.height = Math.round(logicalH * HD_SCALE);
-    const ctx = canvas.getContext('2d');
-    ctx.scale(HD_SCALE, HD_SCALE);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    return { canvas, ctx };
+  function worstOpenLot(m) {
+    const open = (m.openLots || []).filter((l) => l.balance > 0);
+    if (!open.length) return null;
+    return open.slice().sort((a, b) => (a.pctNum - b.pctNum) || (b.balance - a.balance))[0];
   }
 
-  function roundRect(ctx, x, y, w, h, r) {
-    const radius = Math.min(r, w / 2, h / 2);
-    ctx.beginPath();
-    ctx.moveTo(x + radius, y);
-    ctx.arcTo(x + w, y, x + w, y + h, radius);
-    ctx.arcTo(x + w, y + h, x, y + h, radius);
-    ctx.arcTo(x, y + h, x, y, radius);
-    ctx.arcTo(x, y, x + w, y, radius);
-    ctx.closePath();
-  }
-
-  function drawReportHeader(ctx, W, H, pal, font, m, headerMode = 'general') {
-    ctx.fillStyle = pal.bg;
-    ctx.fillRect(0, 0, W, H);
-
-    ctx.save();
-    ctx.fillStyle = pal.isWhite ? '#CBD5E1' : '#FFFFFF';
-    ctx.beginPath();
-    ctx.ellipse(90, 62, 60, 33, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#D91A21';
-    ctx.beginPath();
-    ctx.ellipse(90, 62, 56, 29, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `900 25px ${font}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('BYD', 90, 63);
-    ctx.restore();
-
-    let mainTitle = 'COCKPIT LOGÍSTICO - ENTREGA DE MATERIAIS';
-    let subTitle = '物流驾驶舱 - 物料配送';
-    let bannerText = 'RELATÓRIO DIÁRIO DE EXPEDIÇÃO / 每日发运报告';
-    let bannerBg = pal.bannerBg;
-    let bannerBorder = pal.bannerBorder;
-    let bannerColor = pal.bannerText;
-
-    if (headerMode === 'pending') {
-      mainTitle = 'RELATÓRIO DE PENDÊNCIAS DE LOTES - ENTREGA DE MATERIAIS';
-      subTitle = '物流驾驶舱 · 批次待发物料报告 (中葡双语版)';
-      bannerText = 'PENDÊNCIAS EM ABERTO PARA PASSAGEM / COBRANÇA · 待处理未完成批次明细';
-      bannerBg = pal.pendingBannerBg;
-      bannerBorder = pal.pendingBannerBorder;
-      bannerColor = pal.pendingBannerText;
-    } else if (headerMode === 'recebimento') {
-      mainTitle = 'COBRANÇA DE MATERIAIS & SALDO DE ESTOQUE - BYD';
-      subTitle = '仓库收货与待催料中葡双语报告 · 物料配送与库存核对';
-      bannerText = 'CONTROLE DE RECEBIMENTO NO PÁTIO E DIVERGÊNCIAS · 仓库收货缺口及账实核对';
-      bannerBg = pal.stockBannerBg;
-      bannerBorder = pal.stockBannerBorder;
-      bannerColor = pal.stockBannerText;
-    }
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = pal.title;
-    ctx.font = `900 28px ${font}`;
-    ctx.fillText(mainTitle, W / 2 + 25, 56);
-
-    ctx.fillStyle = pal.subtitle;
-    ctx.font = `700 19px ${font}`;
-    ctx.fillText(subTitle, W / 2 + 25, 86);
-
-    roundRect(ctx, 28, 114, W - 56, 50, 12);
-    ctx.fillStyle = bannerBg;
-    ctx.fill();
-    ctx.strokeStyle = bannerBorder;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    ctx.fillStyle = bannerColor;
-    ctx.font = `800 18.5px ${font}`;
-    ctx.fillText(bannerText, W / 2, 146);
-
-    const metaCards = [
-      { label: 'DATA / 日期', value: formatShortDate(m.targetDate) },
-      { label: 'COORDENADOR / 协调员', value: m.coordinator },
-      { label: 'LIDERANÇA / 班长', value: m.leadership },
-      { label: 'RESPONSÁVEL / 负责人', value: m.responsible },
-      { label: 'TURNO / 班次', value: m.shiftDisplay }
-    ];
-    const gap = 14;
-    const metaW = (W - 56 - gap * 4) / 5;
-    metaCards.forEach((c, i) => {
-      const x = 28 + i * (metaW + gap);
-      const y = 180;
-      roundRect(ctx, x, y, metaW, 88, 14);
-      ctx.fillStyle = pal.metaBg;
-      ctx.fill();
-      if (pal.isWhite) {
-        ctx.strokeStyle = pal.metaBorder;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
+  function fleetAttentionForReport(m) {
+    try {
+      if (window.Frota && typeof window.Frota.getFleetAttention === 'function') {
+        const shift = m.shiftDisplay === 'Geral' ? 'ALL' : m.shiftDisplay;
+        const att = window.Frota.getFleetAttention(shift);
+        if (att && att.kind !== 'clear') return att;
       }
-
-      ctx.textAlign = 'left';
-      ctx.fillStyle = pal.metaLabel;
-      ctx.font = `800 13px ${font}`;
-      ctx.fillText(c.label, x + 16, y + 30);
-
-      ctx.fillStyle = pal.metaValue;
-      ctx.font = `800 22px ${font}`;
-      ctx.fillText(String(c.value).slice(0, 18), x + 16, y + 66);
-    });
+    } catch (_) {}
+    return null;
   }
 
-  function drawGeneralCockpitCanvas(m, pal, font) {
-    const W = 1240;
-    const rowH = 60;
-    const headerH = 54;
-    const rowsCount = Math.max(1, m.lotRows.length);
-    const tableBodyH = rowsCount * rowH + 16;
-    const tableH = headerH + tableBodyH;
-    const H = 665 + tableH + 295;
-
-    const { canvas, ctx } = createHdCanvas(W, H);
-
-    drawReportHeader(ctx, W, H, pal, font, m, 'general');
-
-    const gap = 14;
-    const kpis = [
-      {
-        title: 'TOTAL PALETES PROGRAMADOS',
-        zh: '计划总托盘数',
-        val: String(m.totalMeta),
-        sub: 'Paletes / 托盘',
-        style: pal.kpis.slate
-      },
-      {
-        title: 'ENVIADO PARA O PISO',
-        zh: '已发运至产线',
-        val: String(m.totalSent),
-        sub: `Paletes / 托盘 (Hoje: ${m.todayPallets})`,
-        style: pal.kpis.green
-      },
-      {
-        title: 'SALDO PENDENTE GERAL',
-        zh: '总待发余额',
-        val: String(m.balance),
-        sub: 'Paletes / 托盘',
-        style: pal.kpis.red
-      },
-      {
-        title: 'LOTES CONCLUÍDOS',
-        zh: '已完成批次',
-        val: `${m.doneLots} de ${m.totalLots}`,
-        sub: 'Lotes / 批次',
-        style: pal.kpis.purple
-      },
-      {
-        title: 'PROGRESSO GERAL',
-        zh: '总体进度',
-        val: `${m.pctStr}%`,
-        sub: 'Meta consolidada / 综合达成率',
-        style: pal.kpis.teal
-      },
-      {
-        title: 'PALETES / HORA',
-        zh: '每小时发运',
-        val: String(m.palletsPerHour),
-        sub: `Paletes / 小时 (${m.totalTrips} viagens / 车次)`,
-        style: pal.kpis.blue
-      }
-    ];
-
-    const kpiW = (W - 56 - gap * 2) / 3;
-    const kpiH = 136;
-    kpis.forEach((k, i) => {
-      const col = i % 3;
-      const row = Math.floor(i / 3);
-      const x = 28 + col * (kpiW + gap);
-      const y = 288 + row * (kpiH + gap);
-
-      roundRect(ctx, x, y, kpiW, kpiH, 16);
-      ctx.fillStyle = k.style.bg;
-      ctx.fill();
-      ctx.strokeStyle = k.style.border;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      ctx.textAlign = 'left';
-      ctx.fillStyle = k.style.title;
-      ctx.font = `800 14.5px ${font}`;
-      ctx.fillText(k.title, x + 20, y + 30);
-
-      ctx.fillStyle = k.style.zh;
-      ctx.font = `600 14.5px ${font}`;
-      ctx.fillText(k.zh, x + 20, y + 52);
-
-      ctx.fillStyle = k.style.val;
-      ctx.font = `900 44px ${font}`;
-      ctx.fillText(k.val, x + 20, y + 98);
-
-      ctx.fillStyle = k.style.sub;
-      ctx.font = `600 14.5px ${font}`;
-      ctx.fillText(k.sub, x + 20, y + 122);
-    });
-
-    const tableTitleY = 606;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = pal.title;
-    ctx.font = `900 20px ${font}`;
-    ctx.fillText('ACOMPANHAMENTO DOS LOTES / 批次跟踪表', 28, tableTitleY);
-
-    const tableY = tableTitleY + 14;
-    roundRect(ctx, 28, tableY, W - 56, tableH, 14);
-    ctx.fillStyle = pal.tableBg;
-    ctx.fill();
-    ctx.strokeStyle = pal.tableBorder;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    roundRect(ctx, 28, tableY, W - 56, headerH, 14);
-    ctx.fillStyle = pal.tableHeaderBg;
-    ctx.fill();
-
-    const cols = [
-      { label: 'N° / 序号', x: 68, align: 'center' },
-      { label: 'LOTE / 批次号', x: 125, align: 'left' },
-      { label: 'META / 目标', x: 515, align: 'center' },
-      { label: 'ENVIADO / 已发', x: 645, align: 'center' },
-      { label: 'SALDO / 待发', x: 775, align: 'center' },
-      { label: '% CONCL.', x: 895, align: 'center' },
-      { label: 'STATUS / 运行状态', x: 1085, align: 'center' }
-    ];
-
-    ctx.fillStyle = pal.tableHeaderText;
-    ctx.font = `800 15px ${font}`;
-    cols.forEach((c) => {
-      ctx.textAlign = c.align;
-      ctx.fillText(c.label, c.x, tableY + 34);
-    });
-
-    if (!m.lotRows.length) {
-      ctx.textAlign = 'center';
-      ctx.fillStyle = pal.mutedText;
-      ctx.font = `700 18px ${font}`;
-      ctx.fillText('Nenhum lote ativo cadastrado para este turno/filtro.', W / 2, tableY + headerH + tableBodyH / 2 + 6);
-    } else {
-      m.lotRows.forEach((r, idx) => {
-        const ry = tableY + headerH + idx * rowH;
-
-        if (idx % 2 === 1) {
-          ctx.fillStyle = pal.tableRowAlt;
-          ctx.fillRect(30, ry, W - 60, rowH);
-        }
-
-        if (idx > 0) {
-          ctx.strokeStyle = pal.tableBorder;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(40, ry);
-          ctx.lineTo(W - 40, ry);
-          ctx.stroke();
-        }
-
-        ctx.fillStyle = pal.tableText;
-        ctx.font = `800 19px ${font}`;
-        ctx.textAlign = 'center';
-        ctx.fillText(r.index, 68, ry + 37);
-
-        ctx.textAlign = 'left';
-        ctx.font = `900 20px ${font}`;
-        ctx.fillText(r.label.slice(0, 26), 125, ry + 37);
-
-        ctx.textAlign = 'center';
-        ctx.font = `800 21px ${font}`;
-        ctx.fillText(String(r.meta), 515, ry + 37);
-        ctx.fillText(String(r.sent), 645, ry + 37);
-
-        ctx.fillStyle = r.balance > 0 ? (pal.isWhite ? '#B91C1C' : '#FCA5A5') : pal.tableText;
-        ctx.fillText(String(r.balance), 775, ry + 37);
-
-        ctx.fillStyle = pal.tableText;
-        ctx.fillText(r.pctText, 895, ry + 37);
-
-        const badgeW = 228;
-        const badgeH = 36;
-        const bx = 1085 - badgeW / 2;
-        const by = ry + 12;
-        roundRect(ctx, bx, by, badgeW, badgeH, 8);
-        ctx.fillStyle = r.isDone ? '#15803D' : (r.sent > 0 ? '#1D4ED8' : '#B45309');
-        ctx.fill();
-
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = `800 15px ${font}`;
-        ctx.fillText(r.status, 1085, by + 24);
-      });
+  function generalException(m, pal) {
+    const att = fleetAttentionForReport(m);
+    if (att && att.kind === 'critical') {
+      return {
+        texto: `Atenção: frota ${att.frota} a ${att.totalMin} min de ciclo — ${att.overMin} min acima do SLA de 50 (${att.motorista}).`,
+        textoZh: `注意：${att.frota}号车周期${att.totalMin}分钟 — 超过50分钟标准${att.overMin}分钟（${att.motorista}）。`,
+        cor: pal.red
+      };
     }
-
-    const obsY = tableY + tableH + 22;
-    const obsH = 235;
-    roundRect(ctx, 28, obsY, W - 56, obsH, 16);
-    ctx.fillStyle = pal.obsBg;
-    ctx.fill();
-    if (pal.isWhite) {
-      ctx.strokeStyle = pal.obsBorder;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+    if (m.divergences && m.divergences.length) {
+      const d = m.divergences[0];
+      return {
+        texto: `Atenção: divergência no lote ${d.lotLabel} · ${d.component} — enviado ${d.sent}, recebido ${d.received} (furo de ${Math.abs(d.diff)}).`,
+        textoZh: `注意：${d.lotLabel}批次·${d.zh}账实不符 — 已发${d.sent}，已收${d.received}（缺口${Math.abs(d.diff)}）。`,
+        cor: pal.red
+      };
     }
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = pal.obsTitle;
-    ctx.font = `900 19px ${font}`;
-    ctx.fillText('OBSERVAÇÕES OPERACIONAIS / 运行备注', 54, obsY + 36);
-
-    ctx.fillStyle = pal.obsText;
-    ctx.font = `700 17.5px ${font}`;
-    ctx.fillText(`Atingido: ${m.pctStr}% do programado (${m.totalSent} de ${m.totalMeta} paletes).`, 54, obsY + 70);
-    ctx.fillText(`Lotes concluídos: ${m.doneLots} de ${m.totalLots}.`, 54, obsY + 98);
-    ctx.fillText(`Lotes com saldo pendente: ${m.pendingLots} (${m.balance} paletes).`, 54, obsY + 126);
-
-    ctx.strokeStyle = pal.obsLine;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(54, obsY + 142);
-    ctx.lineTo(W - 160, obsY + 142);
-    ctx.stroke();
-
-    ctx.fillText(`达成率：${m.pctStr}%（已发运 ${m.totalSent} / 计划 ${m.totalMeta} 托盘）。`, 54, obsY + 170);
-    ctx.fillText(`已完成批次：${m.doneLots} / ${m.totalLots}。`, 54, obsY + 196);
-    ctx.fillText(`待发批次：${m.pendingLots}，总待发余额：${m.balance} 托盘。`, 54, obsY + 222);
-
-    ctx.textAlign = 'right';
-    ctx.fillStyle = pal.watermark;
-    ctx.font = `900 38px ${font}`;
-    ctx.fillText('BYD', W - 54, obsY + 216);
-
-    const footY = obsY + obsH + 26;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = pal.footerText;
-    ctx.font = `800 15px ${font}`;
-    ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL', 28, footY);
-
-    ctx.textAlign = 'right';
-    ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 28, footY);
-
-    return canvas;
+    const worst = worstOpenLot(m);
+    if (worst) {
+      return {
+        texto: `Atenção: lote ${worst.name} · ${worst.model} a ${pctTxt(worst.pctNum / 100)} — ${worst.balance} paletes de saldo, maior atraso do turno.`,
+        textoZh: `注意：${worst.name}批次·${worst.model}仅完成${pctTxt(worst.pctNum / 100)} — 待发${worst.balance}托盘，为本班最大延误。`,
+        cor: pal.amber
+      };
+    }
+    return {
+      texto: 'Tudo no trilho — sem divergência, sem gargalo de frota.',
+      textoZh: '一切正常 — 无库存差异，无车辆瓶颈。',
+      cor: pal.green
+    };
   }
 
-  function drawPendingLotsBilingualCanvas(m, pal, font) {
-    const W = 1240;
-    const gap = 14;
-    const openLots = m.openLots;
+  // Motoristas do relatório: SÓ quem assumiu frota (decisão do Eric).
+  // Marcos: eventos INICIO/PASSAGEM (tabela tolerante a falha + cache
+  // local); sem evento, usa frotas_patio atual e ciclos_viagens.
+  // Marco que não existe vira "sem registro" — horário nunca é inventado.
+  function buildReportDrivers(m, dayRecords, fechado) {
+    const { targetDate, targetShift } = getFilters();
+    const eventos = (typeof DB !== 'undefined' && typeof DB.getCachedMotoristaEventos === 'function')
+      ? (DB.getCachedMotoristaEventos() || []) : [];
+    const patio = (typeof DB !== 'undefined' && typeof DB.getCachedFrotasPatio === 'function')
+      ? (DB.getCachedFrotasPatio() || []) : [];
+    const ciclos = (typeof DB !== 'undefined' && typeof DB.getCachedCiclosViagens === 'function')
+      ? (DB.getCachedCiclosViagens() || []) : [];
 
-    const lotCardsHeights = openLots.map((lot) => {
-      const compCount = Math.max(1, lot.items.length);
-      return 74 + compCount * 54 + 16;
-    });
-    const totalCardsAreaH = openLots.length
-      ? lotCardsHeights.reduce((sum, h) => sum + h + 18, 0)
-      : 120;
-
-    const sectionTitleY = 466;
-    const listStartY = sectionTitleY + 18;
-    const obsY = listStartY + totalCardsAreaH + 10;
-    const obsH = 210;
-    const H = obsY + obsH + 48;
-
-    const { canvas, ctx } = createHdCanvas(W, H);
-
-    drawReportHeader(ctx, W, H, pal, font, m, 'pending');
-
-    const pendingKpis = [
-      {
-        title: 'LOTES EM ABERTO',
-        zh: '待完成批次数量',
-        val: `${openLots.length} lote(s)`,
-        sub: `De ${m.totalLots} lotes ativos / 共 ${m.totalLots} 批次`,
-        style: pal.kpis.amber
-      },
-      {
-        title: 'SALDO TOTAL PENDENTE',
-        zh: '总待发托盘余额',
-        val: `${m.openLotsBalance} paletes`,
-        sub: 'Faltam entregar ao piso / 剩余待配送托盘',
-        style: pal.kpis.red
-      },
-      {
-        title: 'JÁ ENVIADO (NOS ABERTOS)',
-        zh: '未完成批次已发数量',
-        val: `${m.openLotsSent} / ${m.openLotsMeta}`,
-        sub: 'Paletes atendidos / 已配送比例',
-        style: pal.kpis.blue
-      }
-    ];
-
-    const kpiW = (W - 56 - gap * 2) / 3;
-    const kpiH = 132;
-    pendingKpis.forEach((k, i) => {
-      const x = 28 + i * (kpiW + gap);
-      const y = 288;
-      roundRect(ctx, x, y, kpiW, kpiH, 16);
-      ctx.fillStyle = k.style.bg;
-      ctx.fill();
-      ctx.strokeStyle = k.style.border;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      ctx.textAlign = 'left';
-      ctx.fillStyle = k.style.title;
-      ctx.font = `800 14.5px ${font}`;
-      ctx.fillText(k.title, x + 20, y + 30);
-
-      ctx.fillStyle = k.style.zh;
-      ctx.font = `600 14.5px ${font}`;
-      ctx.fillText(k.zh, x + 20, y + 52);
-
-      ctx.fillStyle = k.style.val;
-      ctx.font = `900 38px ${font}`;
-      ctx.fillText(k.val, x + 20, y + 96);
-
-      ctx.fillStyle = k.style.sub;
-      ctx.font = `600 14px ${font}`;
-      ctx.fillText(k.sub, x + 20, y + 120);
-    });
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = pal.title;
-    ctx.font = `900 20px ${font}`;
-    ctx.fillText('DETALHAMENTO DOS LOTES EM ABERTO POR COMPONENTE / 待发批次及物料明细', 28, sectionTitleY);
-
-    if (!openLots.length) {
-      roundRect(ctx, 28, listStartY, W - 56, 100, 14);
-      ctx.fillStyle = pal.kpis.green.bg;
-      ctx.fill();
-      ctx.strokeStyle = pal.kpis.green.border;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      ctx.textAlign = 'center';
-      ctx.fillStyle = pal.kpis.green.val;
-      ctx.font = `900 21px ${font}`;
-      ctx.fillText(
-        '✅ NENHUM LOTE PENDENTE NO PÁTIO · 现场无待发批次 (100% Concluído)',
-        W / 2,
-        listStartY + 58
-      );
-    } else {
-      let curY = listStartY;
-      openLots.forEach((lot, idx) => {
-        const cardH = lotCardsHeights[idx];
-        roundRect(ctx, 28, curY, W - 56, cardH, 14);
-        ctx.fillStyle = pal.tableBg;
-        ctx.fill();
-        ctx.strokeStyle = pal.tableBorder;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-
-        roundRect(ctx, 28, curY, W - 56, 64, 14);
-        ctx.fillStyle = pal.tableHeaderBg;
-        ctx.fill();
-
-        ctx.textAlign = 'left';
-        ctx.fillStyle = pal.title;
-        ctx.font = `900 21px ${font}`;
-        const shiftTag = lot.shift ? ` [${lot.shift}]` : '';
-        ctx.fillText(`#${String(idx + 1).padStart(2, '0')} ${lot.label}${shiftTag}`.slice(0, 34), 48, curY + 40);
-
-        const barW = 160;
-        const barH = 14;
-        const barX = 620;
-        const barY = curY + 25;
-        roundRect(ctx, barX, barY, barW, barH, 7);
-        ctx.fillStyle = pal.trackBg;
-        ctx.fill();
-        if (lot.pctNum > 0) {
-          roundRect(ctx, barX, barY, Math.max(12, (barW * lot.pctNum) / 100), barH, 7);
-          ctx.fillStyle = '#0EA5E9';
-          ctx.fill();
-        }
-
-        ctx.textAlign = 'left';
-        ctx.fillStyle = pal.tableText;
-        ctx.font = `800 17px ${font}`;
-        ctx.fillText(`${lot.pctText} (${lot.sent}/${lot.meta})`, barX + barW + 12, curY + 38);
-
-        const badgeW = 228;
-        const badgeH = 36;
-        const bx = W - 48 - badgeW;
-        const by = curY + 14;
-        roundRect(ctx, bx, by, badgeW, badgeH, 8);
-        ctx.fillStyle = '#DC2626';
-        ctx.fill();
-
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = `800 15px ${font}`;
-        ctx.fillText(`FALTA: ${lot.balance} PAL. / 缺 ${lot.balance}`, bx + badgeW / 2, by + 24);
-
-        lot.items.forEach((comp, cIdx) => {
-          const cy = curY + 74 + cIdx * 54;
-          if (cIdx > 0) {
-            ctx.strokeStyle = pal.tableBorder;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(48, cy);
-            ctx.lineTo(W - 48, cy);
-            ctx.stroke();
-          }
-
-          const hasPending = comp.balance > 0;
-          ctx.textAlign = 'left';
-          ctx.fillStyle = hasPending ? pal.tableText : pal.mutedText;
-          ctx.font = `800 19px ${font}`;
-          ctx.fillText(`• ${comp.name} (${comp.zh})`, 52, cy + 34);
-
-          ctx.textAlign = 'center';
-          ctx.fillStyle = pal.mutedText;
-          ctx.font = `700 17.5px ${font}`;
-          ctx.fillText(`Meta / 目标: ${comp.meta}`, 625, cy + 34);
-          ctx.fillText(`Enviado / 已发: ${comp.sent}`, 825, cy + 34);
-
-          const statusW = 250;
-          const statusH = 34;
-          const sx = W - 48 - statusW;
-          const sy = cy + 10;
-          roundRect(ctx, sx, sy, statusW, statusH, 7);
-          ctx.fillStyle = hasPending ? (pal.isWhite ? '#FEE2E2' : '#7F1D1D') : (pal.isWhite ? '#DCFCE7' : '#14532D');
-          ctx.fill();
-
-          ctx.fillStyle = hasPending ? (pal.isWhite ? '#B91C1C' : '#FCA5A5') : (pal.isWhite ? '#15803D' : '#86EFAC');
-          ctx.font = `800 15px ${font}`;
-          ctx.fillText(
-            hasPending ? `PENDENTE: ${comp.balance} / 待发 ${comp.balance}` : 'OK · CONCLUÍDO / 已完成',
-            sx + statusW / 2,
-            sy + 23
-          );
+    const inShift = (turno) => targetShift === 'ALL' || normTurn(turno) === targetShift;
+    const byDriver = new Map();
+    const ensure = (nome) => {
+      const key = String(nome || '').trim().toUpperCase();
+      if (!key) return null;
+      if (!byDriver.has(key)) {
+        byDriver.set(key, {
+          nome: key, frota: '', inicioIso: '', passagemIso: '',
+          viagensSet: new Set(), paletes: 0,
+          ciclosConcluidos: 0, cicloMinTotal: 0, ocorrencias: 0, atrasos: 0,
+          primeiraAtividadeIso: ''
         });
-
-        curY += cardH + 18;
-      });
-    }
-
-    roundRect(ctx, 28, obsY, W - 56, obsH, 16);
-    ctx.fillStyle = pal.obsBg;
-    ctx.fill();
-    if (pal.isWhite) {
-      ctx.strokeStyle = pal.obsBorder;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    }
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = pal.obsTitle;
-    ctx.font = `900 19px ${font}`;
-    ctx.fillText('RESUMO DE PENDÊNCIAS PARA GESTÃO / 管理层待发物料汇总', 54, obsY + 36);
-
-    ctx.fillStyle = pal.obsText;
-    ctx.font = `700 17.5px ${font}`;
-    ctx.fillText(
-      `Total de lotes em aberto: ${openLots.length} lote(s) | Saldo total a entregar: ${m.openLotsBalance} paletes.`,
-      54,
-      obsY + 70
-    );
-    ctx.fillText(
-      `Progresso nos lotes abertos: ${m.openLotsSent} de ${m.openLotsMeta} paletes já enviados ao piso.`,
-      54,
-      obsY + 98
-    );
-
-    ctx.strokeStyle = pal.obsLine;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(54, obsY + 114);
-    ctx.lineTo(W - 160, obsY + 114);
-    ctx.stroke();
-
-    ctx.fillText(
-      `当前未完成批次共 ${openLots.length} 个，总待发物料余额为 ${m.openLotsBalance} 托盘。`,
-      54,
-      obsY + 144
-    );
-    ctx.fillText(
-      `未完成批次已配送 ${m.openLotsSent} / ${m.openLotsMeta} 托盘，请下一班次优先安排发运。`,
-      54,
-      obsY + 174
-    );
-
-    ctx.textAlign = 'right';
-    ctx.fillStyle = pal.watermark;
-    ctx.font = `900 38px ${font}`;
-    ctx.fillText('BYD', W - 54, obsY + 190);
-
-    const footY = obsY + obsH + 26;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = pal.footerText;
-    ctx.font = `800 15px ${font}`;
-    ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL · RELATÓRIO DE PENDÊNCIAS', 28, footY);
-
-    ctx.textAlign = 'right';
-    ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 28, footY);
-
-    return canvas;
-  }
-
-  function drawStockChargeBilingualCanvas(m, pal, font) {
-    const W = 1240;
-    const gap = 14;
-    const chargeLots = m.chargeLots;
-    const divergences = m.divergences;
-    const avulsoPool = m.avulsoPool;
-
-    const divBoxH = divergences.length ? (66 + divergences.length * 42 + 14) : 0;
-    const avulsoBoxH = avulsoPool.length ? (66 + avulsoPool.length * 40 + 14) : 0;
-
-    const lotCardsHeights = chargeLots.map((lot) => {
-      const compCount = Math.max(1, lot.items.length);
-      return 74 + compCount * 56 + 16;
-    });
-    const totalCardsAreaH = chargeLots.length
-      ? lotCardsHeights.reduce((sum, h) => sum + h + 18, 0)
-      : 110;
-
-    let cursorY = 446;
-    if (divBoxH > 0) cursorY += divBoxH + 18;
-    const sectionTitleY = cursorY + 20;
-    const listStartY = sectionTitleY + 18;
-    let afterLotsY = listStartY + totalCardsAreaH + 10;
-    if (avulsoBoxH > 0) afterLotsY += avulsoBoxH + 18;
-
-    const obsY = afterLotsY;
-    const obsH = 215;
-    const H = obsY + obsH + 48;
-
-    const { canvas, ctx } = createHdCanvas(W, H);
-
-    drawReportHeader(ctx, W, H, pal, font, m, 'recebimento');
-
-    const stockKpis = [
-      {
-        title: 'FALTA RECEBER NO ESTOQUE',
-        zh: '仓库待收货缺口 (催料)',
-        val: `${m.totalMissingReceive} paletes`,
-        sub: `Recebido: ${m.totalReceived} / Meta: ${m.totalMeta}`,
-        style: pal.kpis.amber
-      },
-      {
-        title: 'SALDO FÍSICO NO PÁTIO',
-        zh: '当前仓库账面库存',
-        val: `${m.totalStockPhysical} paletes`,
-        sub: 'Entrado − Enviado ao piso / 入库减发运',
-        style: m.totalStockPhysical < 0 ? pal.kpis.red : pal.kpis.teal
-      },
-      {
-        title: 'DIVERGÊNCIAS (PISO > ESTOQUE)',
-        zh: '账实不符 / 未入库先发运',
-        val: `${divergences.length} item(ns)`,
-        sub: `Pool Avulso: ${avulsoPool.reduce((s, a) => s + a.qty, 0)} paletes`,
-        style: divergences.length > 0 ? pal.kpis.red : pal.kpis.green
       }
-    ];
+      return byDriver.get(key);
+    };
 
-    const kpiW = (W - 56 - gap * 2) / 3;
-    const kpiH = 132;
-    stockKpis.forEach((k, i) => {
-      const x = 28 + i * (kpiW + gap);
-      const y = 288;
-      roundRect(ctx, x, y, kpiW, kpiH, 16);
-      ctx.fillStyle = k.style.bg;
-      ctx.fill();
-      ctx.strokeStyle = k.style.border;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+    eventos
+      .filter((e) => e.data_operacional === targetDate && inShift(e.turno))
+      .forEach((e) => {
+        const d = ensure(e.motorista);
+        if (!d) return;
+        if (e.frota) d.frota = e.frota;
+        if (e.tipo === 'INICIO' && (!d.inicioIso || e.registrado_em < d.inicioIso)) {
+          d.inicioIso = e.registrado_em;
+        }
+        if (e.tipo === 'PASSAGEM' && (!d.passagemIso || e.registrado_em > d.passagemIso)) {
+          d.passagemIso = e.registrado_em;
+        }
+      });
 
-      ctx.textAlign = 'left';
-      ctx.fillStyle = k.style.title;
-      ctx.font = `800 14.5px ${font}`;
-      ctx.fillText(k.title, x + 20, y + 30);
+    ciclos
+      .filter((c) => c.data_ref === targetDate && inShift(c.turno) && c.status !== 'ESTORNADA')
+      .forEach((c) => {
+        const d = ensure(c.motorista);
+        if (!d) return;
+        if (c.frota) d.frota = c.frota;
+        if (c.inicio_carregamento && (!d.primeiraAtividadeIso || c.inicio_carregamento < d.primeiraAtividadeIso)) {
+          d.primeiraAtividadeIso = c.inicio_carregamento;
+        }
+        const t3 = (Number(c.min_transito) || 0) + (Number(c.min_descarga) || 0) + (Number(c.min_retorno) || 0);
+        const cicloRef = t3 > 0 ? t3 : (Number(c.min_total) || 0);
+        if (c.status === 'CONCLUIDA') {
+          d.ciclosConcluidos += 1;
+          d.cicloMinTotal += cicloRef;
+          if (cicloRef >= 50) d.atrasos += 1;
+        }
+        const entries = String(c.ocorrencia || '').split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
+        d.ocorrencias += entries.length || (c.houve_ocorrencia === 'Sim' ? 1 : 0);
+      });
 
-      ctx.fillStyle = k.style.zh;
-      ctx.font = `600 14.5px ${font}`;
-      ctx.fillText(k.zh, x + 20, y + 52);
-
-      ctx.fillStyle = k.style.val;
-      ctx.font = `900 38px ${font}`;
-      ctx.fillText(k.val, x + 20, y + 96);
-
-      ctx.fillStyle = k.style.sub;
-      ctx.font = `600 14px ${font}`;
-      ctx.fillText(k.sub, x + 20, y + 120);
+    dayRecords.forEach((r) => {
+      const d = ensure(r.Motorista);
+      if (!d) return;
+      if (r.Frota) d.frota = String(r.Frota).trim().toUpperCase();
+      d.viagensSet.add(r.ID_Viagem || r.ID_Apontamento);
+      d.paletes += Number(r.Qtd_Enviada) || 0;
+      if (r.DataHora && (!d.primeiraAtividadeIso || r.DataHora < d.primeiraAtividadeIso)) {
+        d.primeiraAtividadeIso = r.DataHora;
+      }
     });
 
-    // Bloco de divergências críticas se houver
-    if (divergences.length) {
-      const dy = 446;
-      roundRect(ctx, 28, dy, W - 56, divBoxH, 14);
-      ctx.fillStyle = pal.isWhite ? '#FEF2F2' : '#450A0A';
-      ctx.fill();
-      ctx.strokeStyle = '#EF4444';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      ctx.textAlign = 'left';
-      ctx.fillStyle = pal.isWhite ? '#991B1B' : '#FCA5A5';
-      ctx.font = `900 18px ${font}`;
-      ctx.fillText('🚨 ALERTA DE DIVERGÊNCIA: SAÍDA AO PISO SEM ENTRADA NO ESTOQUE / 账实不符警报', 48, dy + 38);
-
-      divergences.forEach((d, idx) => {
-        const ry = dy + 64 + idx * 42;
-        ctx.fillStyle = pal.tableText;
-        ctx.font = `800 17px ${font}`;
-        ctx.fillText(`• ${d.lotLabel} — ${d.component} (${d.zh})`, 52, ry + 18);
-
-        ctx.textAlign = 'right';
-        ctx.fillStyle = pal.isWhite ? '#B91C1C' : '#FCA5A5';
-        ctx.fillText(
-          `Piso / 已发: ${d.sent} | Estoque / 已收: ${d.received} | Furo / 缺口: ${d.diff}`,
-          W - 52,
-          ry + 18
-        );
-        ctx.textAlign = 'left';
-      });
-    }
-
-    // Título da seção de cobrança por lote
-    ctx.textAlign = 'left';
-    ctx.fillStyle = pal.title;
-    ctx.font = `900 20px ${font}`;
-    ctx.fillText('COBRANÇA DE RECEBIMENTO POR LOTE E COMPONENTE / 各批次待收货明细表', 28, sectionTitleY);
-
-    if (!chargeLots.length) {
-      roundRect(ctx, 28, listStartY, W - 56, 95, 14);
-      ctx.fillStyle = pal.kpis.green.bg;
-      ctx.fill();
-      ctx.strokeStyle = pal.kpis.green.border;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      ctx.textAlign = 'center';
-      ctx.fillStyle = pal.kpis.green.val;
-      ctx.font = `900 20px ${font}`;
-      ctx.fillText(
-        '✅ TODOS OS LOTES ATIVOS JÁ FORAM 100% RECEBIDOS NO ESTOQUE · 全部批次物料已收齐',
-        W / 2,
-        listStartY + 55
-      );
-    } else {
-      let curY = listStartY;
-      chargeLots.forEach((lot, idx) => {
-        const cardH = lotCardsHeights[idx];
-        roundRect(ctx, 28, curY, W - 56, cardH, 14);
-        ctx.fillStyle = pal.tableBg;
-        ctx.fill();
-        ctx.strokeStyle = pal.tableBorder;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-
-        roundRect(ctx, 28, curY, W - 56, 64, 14);
-        ctx.fillStyle = pal.tableHeaderBg;
-        ctx.fill();
-
-        ctx.textAlign = 'left';
-        ctx.fillStyle = pal.title;
-        ctx.font = `900 21px ${font}`;
-        ctx.fillText(`#${String(idx + 1).padStart(2, '0')} ${lot.label}`.slice(0, 32), 48, curY + 40);
-
-        // Barra de recebimento no estoque
-        const barW = 155;
-        const barH = 14;
-        const barX = 560;
-        const barY = curY + 25;
-        roundRect(ctx, barX, barY, barW, barH, 7);
-        ctx.fillStyle = pal.trackBg;
-        ctx.fill();
-        if (lot.recvPctNum > 0) {
-          roundRect(ctx, barX, barY, Math.max(12, (barW * lot.recvPctNum) / 100), barH, 7);
-          ctx.fillStyle = '#06B6D4';
-          ctx.fill();
+    // Fallback frotas_patio: passagem preservada em ultimo_motorista +
+    // etapa_inicio; início só se DISPONÍVEL e etapa_inicio não for
+    // posterior à primeira atividade (senão é retorno, não início).
+    patio.forEach((f) => {
+      const status = String(f.status || '').toUpperCase();
+      if (status === 'AGUARDANDO_TURNO' && f.ultimo_motorista && inShift(f.ultimo_turno)) {
+        const etapaDate = String(f.etapa_inicio || '').slice(0, 10);
+        const d = byDriver.get(String(f.ultimo_motorista).trim().toUpperCase());
+        if (d && !d.passagemIso && etapaDate === targetDate) {
+          d.passagemIso = f.etapa_inicio;
+          if (!d.frota) d.frota = f.frota;
         }
+      }
+      if (status === 'DISPONIVEL' && f.motorista_atual && inShift(f.turno_atual)) {
+        const d = ensure(f.motorista_atual);
+        if (d && !d.inicioIso && f.etapa_inicio &&
+            (!d.primeiraAtividadeIso || f.etapa_inicio <= d.primeiraAtividadeIso)) {
+          d.inicioIso = f.etapa_inicio;
+          if (!d.frota) d.frota = f.frota;
+        }
+      }
+    });
 
-        ctx.fillStyle = pal.tableText;
-        ctx.font = `800 16.5px ${font}`;
-        ctx.fillText(`Rec: ${lot.recvPctText} (${lot.received}/${lot.meta})`, barX + barW + 12, curY + 38);
+    const now = new Date();
+    const metaIndividual = metaIndividualForShift(m.shiftDisplay);
+    return [...byDriver.values()]
+      .map((d) => {
+        const viagens = Math.max(d.viagensSet.size, d.ciclosConcluidos);
+        const inicio = d.inicioIso ? new Date(d.inicioIso) : null;
+        const passagem = d.passagemIso ? new Date(d.passagemIso) : null;
+        let horasMin = null;
+        if (inicio && passagem && passagem > inicio) {
+          horasMin = Math.round((passagem - inicio) / 60000);
+        } else if (inicio && !passagem && !fechado && now > inicio) {
+          horasMin = Math.round((now - inicio) / 60000);
+        }
+        const cicloMedio = d.ciclosConcluidos > 0
+          ? Math.round(d.cicloMinTotal / d.ciclosConcluidos) : null;
+        const obsParts = [];
+        const obsZhParts = [];
+        if (d.ocorrencias > 0) {
+          obsParts.push(`${d.ocorrencias} ocorrência(s) registrada(s)`);
+          obsZhParts.push(`${d.ocorrencias}条异常记录`);
+        }
+        if (d.atrasos > 0) {
+          obsParts.push(`${d.atrasos} viagem(ns) acima do SLA de 50 min`);
+          obsZhParts.push(`${d.atrasos}车次超过50分钟标准`);
+        }
+        if (!d.ciclosConcluidos) {
+          obsParts.push('ciclo médio sem registro');
+          obsZhParts.push('平均周期无记录');
+        }
+        return {
+          nome: d.nome,
+          frota: d.frota ? `${d.frota} · TENDA 10` : 'FROTA SEM REGISTRO · 车辆无记录',
+          inicio: inicio ? timeHM(d.inicioIso) : 'sem registro',
+          passagem: passagem ? timeHM(d.passagemIso) : (fechado ? 'sem registro' : '—'),
+          horas: horasMin ? durationTxt(horasMin) : '—',
+          viagens: `${viagens}/${metaIndividual}`,
+          viagensNum: viagens,
+          paletes: d.paletes,
+          mediaViagem: horasMin && viagens > 0 ? `${Math.round(horasMin / viagens)} min` : '—',
+          ciclo: cicloMedio ? `${cicloMedio} min` : '—',
+          cicloAlerta: Boolean(cicloMedio && cicloMedio >= 50),
+          obs: obsParts.join(' · '),
+          obsZh: obsZhParts.join(' · ')
+        };
+      })
+      .sort((a, b) => (b.viagensNum - a.viagensNum) || (b.paletes - a.paletes) ||
+        a.nome.localeCompare(b.nome, 'pt-BR'));
+  }
 
-        const badgeW = 248;
-        const badgeH = 36;
-        const bx = W - 48 - badgeW;
-        const by = curY + 14;
-        roundRect(ctx, bx, by, badgeW, badgeH, 8);
-        ctx.fillStyle = lot.missingReceive > 0 ? '#D97706' : '#DC2626';
-        ctx.fill();
+  function buildAutoObservations(m, dayRecords) {
+    const { targetDate, targetShift } = getFilters();
+    const ciclos = (typeof DB !== 'undefined' && typeof DB.getCachedCiclosViagens === 'function')
+      ? (DB.getCachedCiclosViagens() || []) : [];
+    const inShift = (turno) => targetShift === 'ALL' || normTurn(turno) === targetShift;
+    const items = [];
 
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = `800 15px ${font}`;
-        ctx.fillText(
-          lot.missingReceive > 0
-            ? `COBRAR: ${lot.missingReceive} PAL. / 缺收 ${lot.missingReceive}`
-            : `DIVERGÊNCIA: ${lot.stockPhysical}`,
-          bx + badgeW / 2,
-          by + 24
-        );
+    const att = fleetAttentionForReport(m);
+    if (att) {
+      items.push({
+        hora: 'auto', tag: 'FROTA', tagZh: '车辆',
+        texto: `Frota ${att.frota} a ${att.totalMin} min de ciclo (${att.motorista}) — maior retenção: ${att.bottleneckStage}.`,
+        textoZh: `${att.frota}号车周期${att.totalMin}分钟（${att.motorista}）— 最大停滞阶段：${att.bottleneckStage}。`
+      });
+    }
 
-        lot.items.forEach((comp, cIdx) => {
-          const cy = curY + 74 + cIdx * 56;
-          if (cIdx > 0) {
-            ctx.strokeStyle = pal.tableBorder;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(48, cy);
-            ctx.lineTo(W - 48, cy);
-            ctx.stroke();
-          }
+    (m.divergences || []).slice(0, 3).forEach((d) => {
+      items.push({
+        hora: 'auto', tag: 'ESTOQUE', tagZh: '库存',
+        texto: `Divergência no lote ${d.lotLabel} · ${d.component}: enviado ${d.sent}, recebido ${d.received} (furo de ${Math.abs(d.diff)}).`,
+        textoZh: `${d.lotLabel}批次·${d.zh}账实不符：已发${d.sent}，已收${d.received}（缺口${Math.abs(d.diff)}）。`
+      });
+    });
 
-          const needReceive = comp.missingReceive > 0;
-          const hasError = comp.stock < 0;
+    const ciclosTurno = ciclos.filter((c) =>
+      c.data_ref === targetDate && inShift(c.turno) && c.status !== 'ESTORNADA');
 
-          ctx.textAlign = 'left';
-          ctx.fillStyle = (needReceive || hasError) ? pal.tableText : pal.mutedText;
-          ctx.font = `800 18.5px ${font}`;
-          ctx.fillText(`• ${comp.name} (${comp.zh})`, 52, cy + 34);
-
-          ctx.textAlign = 'center';
-          ctx.fillStyle = pal.mutedText;
-          ctx.font = `700 16.5px ${font}`;
-          ctx.fillText(`Meta: ${comp.meta}`, 520, cy + 34);
-          ctx.fillText(`Receb / 已收: ${comp.received}`, 675, cy + 34);
-          ctx.fillText(`Piso / 已发: ${comp.sent}`, 835, cy + 34);
-
-          const statusW = 268;
-          const statusH = 34;
-          const sx = W - 48 - statusW;
-          const sy = cy + 10;
-          roundRect(ctx, sx, sy, statusW, statusH, 7);
-
-          let pillBg = pal.isWhite ? '#DCFCE7' : '#14532D';
-          let pillFg = pal.isWhite ? '#15803D' : '#86EFAC';
-          let pillText = `OK · ESTOQUE: ${comp.stock}`;
-
-          if (hasError) {
-            pillBg = pal.isWhite ? '#FEE2E2' : '#7F1D1D';
-            pillFg = pal.isWhite ? '#B91C1C' : '#FCA5A5';
-            pillText = `FURO: ${comp.stock} · COBRAR ${comp.missingReceive}`;
-          } else if (needReceive) {
-            pillBg = pal.isWhite ? '#FEF3C7' : '#78350F';
-            pillFg = pal.isWhite ? '#B45309' : '#FDE68A';
-            pillText = `FALTA RECEBER: ${comp.missingReceive} / 缺 ${comp.missingReceive}`;
-          }
-
-          ctx.fillStyle = pillBg;
-          ctx.fill();
-          ctx.fillStyle = pillFg;
-          ctx.font = `800 14.5px ${font}`;
-          ctx.fillText(pillText, sx + statusW / 2, sy + 23);
+    ciclosTurno
+      .filter((c) => c.status === 'CONCLUIDA')
+      .map((c) => {
+        const t3 = (Number(c.min_transito) || 0) + (Number(c.min_descarga) || 0) + (Number(c.min_retorno) || 0);
+        return { c, cicloRef: t3 > 0 ? t3 : (Number(c.min_total) || 0) };
+      })
+      .filter(({ cicloRef }) => cicloRef >= 50)
+      .sort((a, b) => b.cicloRef - a.cicloRef)
+      .slice(0, 3)
+      .forEach(({ c, cicloRef }) => {
+        const justificativa = String(c.ocorrencia || '').split(/\s*\|\s*/).filter(Boolean).pop() || '';
+        items.push({
+          hora: timeHM(c.fim_retorno || c.fim_entrega) || 'auto',
+          tag: 'ATRASO', tagZh: '延误',
+          texto: `Viagem da frota ${c.frota} fechou em ${cicloRef} min (SLA 50) — ${c.motorista}${justificativa ? `: ${justificativa}` : ' (sem justificativa registrada)'}.`,
+          textoZh: `${c.frota}号车单次周期${cicloRef}分钟（标准50分钟）— ${c.motorista}。`
         });
+      });
 
-        curY += cardH + 18;
+    ciclosTurno.forEach((c) => {
+      String(c.ocorrencia || '').split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean)
+        .forEach((entry) => {
+          const horaMatch = entry.match(/\[(\d{2}:\d{2})/);
+          items.push({
+            hora: horaMatch ? horaMatch[1] : (timeHM(c.inicio_carregamento) || 'auto'),
+            tag: 'OCORRÊNCIA', tagZh: '异常',
+            texto: `Frota ${c.frota} (${c.motorista}): ${entry.replace(/^\[[^\]]+\]\s*/, '')}`,
+            textoZh: `${c.frota}号车（${c.motorista}）异常记录，详见葡语原文。`
+          });
+        });
+    });
+
+    const worst = worstOpenLot(m);
+    if (worst) {
+      items.push({
+        hora: 'auto', tag: 'LOTE', tagZh: '批次',
+        texto: `Lote ${worst.name} · ${worst.model} a ${pctTxt(worst.pctNum / 100)} — ${worst.balance} paletes de saldo e ${worst.missingReceive} falta receber.`,
+        textoZh: `${worst.name}批次·${worst.model}完成${pctTxt(worst.pctNum / 100)} — 待发${worst.balance}托盘，待收货${worst.missingReceive}托盘。`
       });
     }
 
-    // Pool Avulso se houver
-    if (avulsoPool.length) {
-      const ay = listStartY + totalCardsAreaH + 10;
-      roundRect(ctx, 28, ay, W - 56, avulsoBoxH, 14);
-      ctx.fillStyle = pal.tableBg;
-      ctx.fill();
-      ctx.strokeStyle = '#0284C7';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      ctx.textAlign = 'left';
-      ctx.fillStyle = pal.isWhite ? '#0369A1' : '#38BDF8';
-      ctx.font = `900 18px ${font}`;
-      ctx.fillText('📦 MATERIAL AVULSO AGUARDANDO ALOCAÇÃO EM LOTE / 待分配零散物料', 48, ay + 38);
-
-      avulsoPool.forEach((a, idx) => {
-        const ry = ay + 64 + idx * 40;
-        ctx.fillStyle = pal.tableText;
-        ctx.font = `800 17px ${font}`;
-        ctx.fillText(`• Modelo ${a.model} — ${a.component} (${a.zh})`, 52, ry + 18);
-
-        ctx.textAlign = 'right';
-        ctx.fillStyle = pal.isWhite ? '#0369A1' : '#7DD3FC';
-        ctx.fillText(`Disponível p/ alocar / 待分配数量: ${a.qty} paletes`, W - 52, ry + 18);
-        ctx.textAlign = 'left';
+    if (m.todayPallets > 0 || m.totalTrips > 0) {
+      items.push({
+        hora: 'auto', tag: 'RITMO', tagZh: '节奏',
+        texto: `Ritmo do turno: ${m.palletsPerHour} paletes/hora · ${m.totalTrips} viagem(ns) · ${m.todayPallets} paletes movimentados no dia.`,
+        textoZh: `本班节奏：每小时${m.palletsPerHour}托盘 · ${m.totalTrips}车次 · 当日共配送${m.todayPallets}托盘。`
       });
     }
 
-    // Quadro de observações bilíngue
-    roundRect(ctx, 28, obsY, W - 56, obsH, 16);
-    ctx.fillStyle = pal.obsBg;
-    ctx.fill();
-    if (pal.isWhite) {
-      ctx.strokeStyle = pal.obsBorder;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+    return items.slice(0, 6);
+  }
+
+  function buildModelsAndHours(dayRecords, fechado) {
+    const byModel = new Map();
+    dayRecords.forEach((r) => {
+      const model = normModel(r.Modelo_Base) || 'OUTROS';
+      byModel.set(model, (byModel.get(model) || 0) + (Number(r.Qtd_Enviada) || 0));
+    });
+    const models = [...byModel.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([nome, valor]) => ({ nome, valor }));
+
+    const tripHour = new Map();
+    dayRecords.forEach((r) => {
+      const tripId = r.ID_Viagem || r.ID_Apontamento;
+      const d = new Date(r.DataHora || '');
+      if (!tripId || Number.isNaN(d.getTime())) return;
+      if (!tripHour.has(tripId) || d < tripHour.get(tripId)) tripHour.set(tripId, d);
+    });
+    const byHour = new Map();
+    tripHour.forEach((d) => {
+      const h = d.getHours();
+      byHour.set(h, (byHour.get(h) || 0) + 1);
+    });
+    const hourKeys = [...byHour.keys()].sort((a, b) => {
+      // Turno C atravessa a meia-noite: 23h vem antes de 00h.
+      const ka = a < 12 ? a + 24 : a;
+      const kb = b < 12 ? b + 24 : b;
+      return ka - kb;
+    });
+    const hours = hourKeys.map((h) => ({
+      label: `${String(h).padStart(2, '0')}h`,
+      valor: byHour.get(h)
+    }));
+    const liveIdx = !fechado && hourKeys.length && hourKeys[hourKeys.length - 1] === new Date().getHours()
+      ? hours.length - 1 : -1;
+    return { models, hours, liveIdx };
+  }
+
+  function complementoForReport() {
+    const texto = String(complementoState.texto || '').trim();
+    if (!texto) return { texto: '', textoZh: '', autor: '' };
+    const traducao = window.RelatorioPng.traduzirComplemento(texto);
+    return {
+      texto,
+      textoZh: traducao.zh,
+      autor: complementoState.autor
+        ? `Escrito por ${complementoState.autor}${complementoState.atualizadoEm ? ` às ${timeHM(complementoState.atualizadoEm)}` : ''} · 补充备注作者：${complementoState.autor}`
+        : ''
+    };
+  }
+
+  function buildGeneralData(m, dayRecords, pal) {
+    const proof = reportProof(m);
+    const metaDia = metaDiaForShift(m.shiftDisplay);
+    const pctPaletes = m.totalMeta > 0 ? Math.min(1, m.totalSent / m.totalMeta) : 0;
+    const pctViagens = metaDia > 0 ? Math.min(1, m.totalTrips / metaDia) : 0;
+    const pctGeral = (pctPaletes + pctViagens) / 2;
+    const excecao = generalException(m, pal);
+    const { models, hours, liveIdx } = buildModelsAndHours(dayRecords, proof.fechado);
+    const drivers = buildReportDrivers(m, dayRecords, proof.fechado);
+
+    const footer = [];
+    if (proof.passagem) {
+      footer.push([
+        `Passagem #${proof.passagem.id} registrada${proof.passagem.Gerado_Por ? ` por ${proof.passagem.Gerado_Por}` : ''}${proof.passagem.Gerado_Em ? ` às ${timeHM(proof.passagem.Gerado_Em)}` : ''}${proof.relatorio ? ` · relatório final gravado${proof.relatorio.Gerado_Por ? ` por ${proof.relatorio.Gerado_Por}` : ''}${proof.relatorio.Gerado_Em ? ` às ${timeHM(proof.relatorio.Gerado_Em)}` : ''}` : ''}`,
+        `交接单#${proof.passagem.id}已记录${proof.relatorio ? ' · 最终报告已保存' : ''}`
+      ]);
+    } else if (proof.relatorio) {
+      footer.push([
+        `Relatório final gravado${proof.relatorio.Gerado_Por ? ` por ${proof.relatorio.Gerado_Por}` : ''}${proof.relatorio.Gerado_Em ? ` às ${timeHM(proof.relatorio.Gerado_Em)}` : ''} · passagem ainda não registrada`,
+        '最终报告已保存 · 尚未记录交接'
+      ]);
+    } else {
+      footer.push([
+        'Relatório parcial · passagem e relatório final ainda não registrados',
+        '阶段报告 · 尚未记录交接和最终报告'
+      ]);
     }
+    footer.push([
+      `Gerado automaticamente em ${formatNowStamp()} · Cockpit Entrega de Materiais`,
+      '自动生成 · 物料配送驾驶舱'
+    ]);
 
-    ctx.textAlign = 'left';
-    ctx.fillStyle = pal.obsTitle;
-    ctx.font = `900 19px ${font}`;
-    ctx.fillText('RESUMO DE COBRANÇA E ESTOQUE / 催料及库存核对汇总', 54, obsY + 36);
+    return {
+      ...reportHeaderData(
+        m, 'Relatório do Turno', '班次报告',
+        proof.fechado ? 'FECHADO' : 'EM ANDAMENTO',
+        proof.fechado ? '已关闭' : '进行中',
+        proof.fechado ? pal.green : pal.cyan,
+        false
+      ),
+      pctPaletes,
+      pctViagens,
+      pctGeralTxt: pctTxt(pctGeral),
+      pctPaletesTxt: pctTxt(pctPaletes),
+      pctViagensTxt: pctTxt(pctViagens),
+      paletesFrac: `${m.totalSent} / ${m.totalMeta}`,
+      viagensFrac: `${m.totalTrips} / ${metaDia}`,
+      formula: `(${pctTxt(pctPaletes)} + ${pctTxt(pctViagens)}) ÷ 2`,
+      saldo: m.balance,
+      saldoAlerta: m.balance > 0 && proof.fechado,
+      excecao: excecao.texto,
+      excecaoZh: excecao.textoZh,
+      excecaoCor: excecao.cor,
+      kpis: [
+        {
+          label: 'VIAGENS / META', zh: '车次 / 目标',
+          value: `${m.totalTrips}/${metaDia}`,
+          sub: `${pctTxt(pctViagens)} da meta do dia`, subZh: `日目标的${pctTxt(pctViagens)}`
+        },
+        {
+          label: 'PALETES / HORA', zh: '每小时托盘',
+          value: String(m.palletsPerHour),
+          sub: 'ritmo real do turno', subZh: '本班实际节奏'
+        },
+        {
+          label: 'LOTES CONCLUÍDOS', zh: '已完成批次',
+          value: `${m.doneLots} de ${m.totalLots}`,
+          sub: `${m.pendingLots} em aberto`, subZh: `${m.pendingLots}个未完成`
+        },
+        {
+          label: 'ESTOQUE FÍSICO', zh: '实际库存',
+          value: String(m.totalStockPhysical),
+          sub: 'paletes no pátio', subZh: '堆场托盘',
+          color: m.totalStockPhysical < 0 ? pal.red : undefined
+        },
+        {
+          label: 'FALTA RECEBER', zh: '待收货',
+          value: String(m.totalMissingReceive),
+          sub: 'cobrar recebimento', subZh: '催收货',
+          color: m.totalMissingReceive > 0 ? pal.amber : undefined
+        }
+      ],
+      models,
+      hours,
+      liveIdx,
+      drivers,
+      parcial: !proof.fechado,
+      lots: m.lotRows.map((r) => ({
+        lote: `${r.name} · ${r.model}`,
+        meta: r.meta,
+        enviado: r.sent,
+        saldo: r.balance,
+        faltaReceber: r.missingReceive,
+        pct: r.pctNum / 100,
+        pctTxt: r.pctText
+      })),
+      observations: buildAutoObservations(m, dayRecords),
+      editable: complementoForReport(),
+      footer
+    };
+  }
 
-    ctx.fillStyle = pal.obsText;
-    ctx.font = `700 17.5px ${font}`;
-    ctx.fillText(
-      `Total falta receber nos lotes ativos: ${m.totalMissingReceive} paletes | Saldo físico atual: ${m.totalStockPhysical} paletes.`,
-      54,
-      obsY + 70
-    );
-    ctx.fillText(
-      `Divergências (saída ao piso sem entrada registrada): ${divergences.length} item(ns).`,
-      54,
-      obsY + 98
-    );
+  function lotComponentRows(lot, mode) {
+    return lot.items
+      .slice()
+      .sort((a, b) => (mode === 'pending' ? b.balance - a.balance : b.missingReceive - a.missingReceive))
+      .map((it) => mode === 'pending'
+        ? {
+          nome: it.name, zh: it.zh,
+          vals: `enviado ${it.sent}/${it.meta} · saldo ${it.balance}`,
+          alerta: it.stock < 0
+        }
+        : {
+          nome: it.name, zh: it.zh,
+          vals: `recebido ${it.received}/${it.meta} · falta ${it.missingReceive}`,
+          alerta: it.stock < 0
+        });
+  }
 
-    ctx.strokeStyle = pal.obsLine;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(54, obsY + 114);
-    ctx.lineTo(W - 160, obsY + 114);
-    ctx.stroke();
+  function buildPendingData(m, pal) {
+    const proof = reportProof(m);
+    const worst = worstOpenLot(m);
+    const lotes = (m.openLots || [])
+      .slice()
+      .sort((a, b) => b.balance - a.balance)
+      .map((lot) => ({
+        nome: `Lote ${lot.name} · ${lot.model}`,
+        detalheZh: `批次${lot.name}`,
+        frac: `${lot.sent} / ${lot.meta}`,
+        pct: lot.pctNum / 100,
+        pctTxt: pctTxt(lot.pctNum / 100),
+        cor: lot.pctNum < 50 ? pal.red : (lot.pctNum < 90 ? pal.amber : pal.blue),
+        componentes: lotComponentRows(lot, 'pending')
+      }));
+    return {
+      ...reportHeaderData(m, 'Pendências do Piso', '待发至产线',
+        lotes.length ? 'EM ABERTO' : 'CONCLUÍDO',
+        lotes.length ? '待完成' : '已完成',
+        lotes.length ? pal.amber : pal.green, true),
+      kpis: [
+        {
+          label: 'SALDO PENDENTE', zh: '待发余额',
+          value: String(m.openLotsBalance),
+          sub: 'paletes p/ o piso · 待发托盘', subZh: '',
+          color: m.openLotsBalance > 0 ? pal.red : pal.green
+        },
+        {
+          label: 'LOTES EM ABERTO', zh: '待完成批次',
+          value: `${m.openLots.length} de ${m.totalLots}`,
+          sub: `${m.doneLots} concluídos · 已完成${m.doneLots}批`, subZh: ''
+        },
+        {
+          label: 'JÁ ENVIADO', zh: '已发',
+          value: `${m.totalSent}/${m.totalMeta}`,
+          sub: `${m.pctStr}% da meta · 目标的${m.pctStr}%`, subZh: ''
+        }
+      ],
+      excecao: worst
+        ? `Lote mais atrasado: ${worst.name} (${worst.model}) — só ${pctTxt(worst.pctNum / 100)} enviado, ${worst.balance} paletes parados.`
+        : 'Nenhum lote pendente — saldo do piso zerado.',
+      excecaoZh: worst
+        ? `最滞后批次：${worst.name}（${worst.model}）— 仅发${pctTxt(worst.pctNum / 100)}，${worst.balance}托盘待发。`
+        : '无待发批次 — 产线待发已清零。',
+      excecaoCor: worst ? pal.amber : pal.green,
+      lotes,
+      footer: [
+        proof.passagem
+          ? [`Passagem de turno #${proof.passagem.id} registrada · próximo turno confirma no Cockpit`,
+            `交接记录 #${proof.passagem.id} · 下一班在看板确认`]
+          : ['Passagem de turno ainda não registrada · próximo turno confirma no Cockpit',
+            '尚未记录交接 · 下一班在看板确认'],
+        [`Gerado em ${formatNowStamp()} · Cockpit Entrega de Materiais`,
+          '生成于看板 · 物料配送驾驶舱']
+      ]
+    };
+  }
 
-    ctx.fillText(
-      `当前在途批次待收货缺口共 ${m.totalMissingReceive} 托盘，当前仓库账面库存 ${m.totalStockPhysical} 托盘。`,
-      54,
-      obsY + 144
-    );
-    ctx.fillText(
-      `未入库先发运异常共 ${divergences.length} 项，请仓库团队核对单据并补充入库/催料。`,
-      54,
-      obsY + 174
-    );
+  function buildCobrancaData(m, pal) {
+    const lotes = (m.chargeLots || [])
+      .slice()
+      .sort((a, b) => b.missingReceive - a.missingReceive)
+      .map((lot) => ({
+        nome: `Lote ${lot.name} · ${lot.model}`,
+        detalheZh: `批次${lot.name}`,
+        frac: `${lot.received} / ${lot.meta}`,
+        pct: lot.recvPctNum / 100,
+        pctTxt: pctTxt(lot.recvPctNum / 100),
+        cor: lot.recvPctNum < 50 ? pal.amber : pal.blue,
+        componentes: lotComponentRows(lot, 'cobranca')
+      }));
+    const div = (m.divergences || [])[0];
+    const maiorFalta = lotes[0];
+    return {
+      ...reportHeaderData(m, 'Cobrança de Estoque', '仓库催料',
+        m.totalMissingReceive > 0 ? 'FALTA RECEBER' : 'RECEBIDO',
+        m.totalMissingReceive > 0 ? '待收货' : '已收齐',
+        m.totalMissingReceive > 0 ? pal.amber : pal.green, true),
+      kpis: [
+        {
+          label: 'FALTA RECEBER', zh: '待收货缺口',
+          value: String(m.totalMissingReceive),
+          sub: 'paletes · 托盘', subZh: '',
+          color: m.totalMissingReceive > 0 ? pal.amber : pal.green
+        },
+        {
+          label: 'ESTOQUE FÍSICO', zh: '账面库存',
+          value: String(m.totalStockPhysical),
+          sub: 'entrado − enviado · 入库−发运', subZh: '',
+          color: m.totalStockPhysical < 0 ? pal.red : undefined
+        },
+        {
+          label: 'DIVERGÊNCIAS', zh: '账实不符',
+          value: `${(m.divergences || []).length} item(ns)`,
+          sub: 'piso > estoque · 已发>已收', subZh: '',
+          color: (m.divergences || []).length ? pal.red : pal.green
+        }
+      ],
+      excecao: div
+        ? `Divergência: lote ${div.lotLabel} · ${div.component} — piso recebeu ${div.sent}, estoque só registrou ${div.received} (furo de ${Math.abs(div.diff)}).`
+        : maiorFalta
+          ? `Maior falta: ${maiorFalta.nome} — ${maiorFalta.frac} recebido (${maiorFalta.pctTxt}).`
+          : 'Todos os lotes ativos já foram 100% recebidos no estoque.',
+      excecaoZh: div
+        ? `账实不符：${div.lotLabel}批次·${div.zh} — 产线已收${div.sent}，仓库仅登记${div.received}（缺口${Math.abs(div.diff)}）。`
+        : maiorFalta
+          ? `最大缺口：${maiorFalta.nome} — 已收${maiorFalta.frac}（${maiorFalta.pctTxt}）。`
+          : '全部批次物料已收齐。',
+      excecaoCor: div ? pal.red : (maiorFalta ? pal.amber : pal.green),
+      lotes,
+      avulsoTotal: (m.avulsoPool || []).reduce((s, a) => s + (Number(a.qty) || 0), 0),
+      avulsoItens: (m.avulsoPool || []).map((a) => ({
+        modelo: a.model, componente: a.component, zh: a.zh, qty: a.qty
+      })),
+      footer: [
+        ['Cobrança gerada do dashboard · recebimento confirma no Estoque',
+          '催料由看板生成 · 收货在库存确认'],
+        [`Gerado em ${formatNowStamp()} · Cockpit Entrega de Materiais`,
+          '生成于看板 · 物料配送驾驶舱']
+      ]
+    };
+  }
 
-    ctx.textAlign = 'right';
-    ctx.fillStyle = pal.watermark;
-    ctx.font = `900 38px ${font}`;
-    ctx.fillText('BYD', W - 54, obsY + 190);
-
-    const footY = obsY + obsH + 26;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = pal.footerText;
-    ctx.font = `800 15px ${font}`;
-    ctx.fillText('BYD • LOGÍSTICA INDUSTRIAL · CONTROLE DE RECEBIMENTO & ESTOQUE', 28, footY);
-
-    ctx.textAlign = 'right';
-    ctx.fillText(`Gerado em ${formatNowStamp()}`, W - 28, footY);
-
+  function drawReportCanvas(mode, theme, m, dayRecords) {
+    const pal = window.RelatorioPng.getPalette(theme);
+    const data = mode === 'pending'
+      ? buildPendingData(m, pal)
+      : mode === 'recebimento'
+        ? buildCobrancaData(m, pal)
+        : buildGeneralData(m, dayRecords, pal);
+    const draw = mode === 'pending'
+      ? window.RelatorioPng.drawPending
+      : mode === 'recebimento'
+        ? window.RelatorioPng.drawCobranca
+        : window.RelatorioPng.drawGeneral;
+    // Passe seco para medir a altura exata, depois desenha em HD 3x.
+    const measureCanvas = document.createElement('canvas');
+    const measureCtx = measureCanvas.getContext('2d');
+    const dry = new window.RelatorioPng.Painter(null, measureCtx, pal);
+    const height = Math.ceil(draw(dry, data));
+    data.altura = height;
+    const { canvas, ctx } = createHdCanvas(window.RelatorioPng.W, height);
+    const painter = new window.RelatorioPng.Painter(ctx, ctx, pal);
+    draw(painter, data);
     return canvas;
   }
 
-  function generateReportImage(mode = 'general', theme = 'dark', download = false, preferShare = true) {
+  // ---- Complemento editável (seção 05) na tela do Cockpit ----
+  // Persistência: rascunho local por data+turno (localStorage). Se não
+  // houver rascunho e a passagem já tiver observação gravada
+  // (passagens_turno.pendencias.observacao), ela pré-preenche o campo.
+  function complementoKey() {
+    const { targetDate, targetShift } = getFilters();
+    return `${targetDate}|${targetShift}`;
+  }
+
+  function loadComplemento() {
+    const key = complementoKey();
+    if (complementoState.key === key) return;
+    complementoState.key = key;
+    complementoState.texto = '';
+    complementoState.autor = '';
+    complementoState.atualizadoEm = '';
+    try {
+      const saved = JSON.parse(localStorage.getItem(COMPLEMENTO_STORAGE_KEY) || '{}');
+      const entry = saved && saved[key];
+      if (entry && entry.texto) {
+        complementoState.texto = String(entry.texto);
+        complementoState.autor = String(entry.autor || '');
+        complementoState.atualizadoEm = String(entry.atualizadoEm || '');
+        return;
+      }
+    } catch (_) {}
+    const { targetDate, targetShift } = getFilters();
+    const passagem = findPassagemOrigem(targetDate, targetShift === 'ALL' ? 'Geral' : targetShift);
+    const obs = passagem && (passagem.Pendencias || []).find((x) => x.observacao);
+    if (obs) {
+      complementoState.texto = String(obs.observacao);
+      complementoState.autor = passagem.Gerado_Por || '';
+      complementoState.atualizadoEm = passagem.Gerado_Em || '';
+    }
+  }
+
+  function saveComplemento() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(COMPLEMENTO_STORAGE_KEY) || '{}');
+      saved[complementoState.key] = {
+        texto: complementoState.texto,
+        autor: complementoState.autor,
+        atualizadoEm: complementoState.atualizadoEm
+      };
+      localStorage.setItem(COMPLEMENTO_STORAGE_KEY, JSON.stringify(saved));
+    } catch (_) {}
+  }
+
+  function ensureComplementoCard() {
+    if (el('cockpitComplementoCard')) return;
+    const anchor = el('cockpitBilingualCard')?.closest('.card') || el('cockpitKpiGrid');
+    if (!anchor || !anchor.parentNode) return;
+    const card = document.createElement('article');
+    card.id = 'cockpitComplementoCard';
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="card-header">
+        <div style="min-width:0;">
+          <h3 class="card-title">${iconSvg('file-text', 18)} Observações da operação — complemento</h3>
+          <p class="card-sub" style="margin-top:2px;">Só liderança/suporte/admin. Entra na seção 05 do Relatório do Turno, com tradução automática PT→ZH pelo glossário do app.</p>
+        </div>
+      </div>
+      <div id="cockpitComplementoFrases" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;"></div>
+      <label style="display:block;margin-top:10px;">
+        <span class="field-label">Complemento do turno (editável antes de gerar o PNG)</span>
+        <textarea id="cockpitComplementoInput" class="control" rows="3" maxlength="600"
+          style="width:100%;resize:vertical;"
+          placeholder="Ex.: Priorizar o lote 78 no próximo turno. Cobrar 15 paletes do lote 91."></textarea>
+      </label>
+      <p id="cockpitComplementoZh" class="muted-small" style="margin-top:8px;"></p>
+      <p id="cockpitComplementoAviso" class="muted-small" style="margin-top:4px;color:var(--danger-text);"></p>`;
+    anchor.parentNode.insertBefore(card, anchor);
+
+    const frasesHost = card.querySelector('#cockpitComplementoFrases');
+    window.RelatorioPng.FRASES_PRONTAS.forEach((frase, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'button button-ghost';
+      btn.style.fontSize = '.78rem';
+      btn.textContent = frase.pt;
+      btn.addEventListener('click', () => insertFrasePronta(idx));
+      frasesHost.appendChild(btn);
+    });
+
+    card.querySelector('#cockpitComplementoInput')?.addEventListener('input', (e) => {
+      const session = (typeof DB !== 'undefined' && typeof DB.getSession === 'function')
+        ? DB.getSession() : null;
+      complementoState.texto = e.target.value;
+      complementoState.autor = session?.Nome || complementoState.autor;
+      complementoState.atualizadoEm = new Date().toISOString();
+      saveComplemento();
+      renderComplementoPreview();
+    });
+  }
+
+  function insertFrasePronta(idx) {
+    const frase = window.RelatorioPng.FRASES_PRONTAS[idx];
+    if (!frase) return;
+    const catalog = catalogMap(latestContext);
+    const m = computeMetrics(filterRecordsList(false), buildLotStats(catalog));
+    const worst = worstOpenLot(m);
+    const att = fleetAttentionForReport(m);
+    const texto = frase.pt
+      .replace('{lote}', worst ? worst.name : '{lote}')
+      .replace('{n}', worst ? String(worst.missingReceive || worst.balance) : '{n}')
+      .replace('{frota}', att ? att.frota : '{frota}');
+    const input = el('cockpitComplementoInput');
+    const atual = String(complementoState.texto || '').trim();
+    complementoState.texto = atual ? `${atual} ${texto}` : texto;
+    const session = (typeof DB !== 'undefined' && typeof DB.getSession === 'function')
+      ? DB.getSession() : null;
+    complementoState.autor = session?.Nome || complementoState.autor;
+    complementoState.atualizadoEm = new Date().toISOString();
+    saveComplemento();
+    if (input) input.value = complementoState.texto;
+    renderComplementoPreview();
+    if (input) input.focus();
+  }
+
+  function renderComplementoPreview() {
+    const zhEl = el('cockpitComplementoZh');
+    const avisoEl = el('cockpitComplementoAviso');
+    if (!zhEl || !avisoEl) return;
+    const texto = String(complementoState.texto || '').trim();
+    if (!texto) {
+      zhEl.textContent = 'Tradução ZH aparecerá aqui ao escrever. 中文翻译将显示在此处。';
+      avisoEl.textContent = '';
+      return;
+    }
+    const traducao = window.RelatorioPng.traduzirComplemento(texto);
+    zhEl.textContent = `ZH: ${traducao.zh}`;
+    avisoEl.textContent = traducao.desconhecidas.length
+      ? `Fora do glossário (fica marcado em PT no relatório): ${traducao.desconhecidas.join(', ')}. Ajuste a frase ou aceite a marcação.`
+      : '';
+  }
+
+  function renderComplementoCard() {
+    ensureComplementoCard();
+    const card = el('cockpitComplementoCard');
+    if (!card) return;
+    if (!canCloseShift()) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    loadComplemento();
+    const input = el('cockpitComplementoInput');
+    if (input && document.activeElement !== input && input.value !== complementoState.texto) {
+      input.value = complementoState.texto;
+    }
+    renderComplementoPreview();
+  }
+
+  async function generateReportImage(mode = 'general', theme = 'dark', download = false, preferShare = true) {
+    if (reportGenerating) return;
+    reportGenerating = true;
+    try {
+      await generateReportImageInner(mode, theme, download, preferShare);
+    } finally {
+      reportGenerating = false;
+    }
+  }
+
+  async function generateReportImageInner(mode = 'general', theme = 'dark', download = false, preferShare = true) {
     syncShiftFilterUi();
+    loadComplemento();
     const normalizedMode = mode === 'recebimento' ? 'recebimento' : (mode === 'pending' ? 'pending' : 'general');
     const normalizedTheme = theme === 'white' ? 'white' : 'dark';
+
+    // IBM Plex no canvas (fallback YaHei p/ ZH): espera a fonte com teto
+    // curto para o PNG não sair na fonte do sistema na primeira geração.
+    try {
+      if (document.fonts && document.fonts.load) {
+        await Promise.race([
+          Promise.all([
+            document.fonts.load('700 40px "IBM Plex Sans"'),
+            document.fonts.load('400 20px "IBM Plex Sans"'),
+            document.fonts.load('600 20px "IBM Plex Mono"')
+          ]),
+          new Promise((resolve) => setTimeout(resolve, 800))
+        ]);
+      }
+    } catch (_) {}
 
     const catalog = catalogMap(latestContext);
     const dayRecords = filterRecordsList(false);
     const lots = buildLotStats(catalog);
     const m = computeMetrics(dayRecords, lots);
-    const pal = getPalette(normalizedTheme);
-    const font = '"Segoe UI", Roboto, "Microsoft YaHei", Arial, sans-serif';
 
-    let canvas;
-    let prefix;
-    if (normalizedMode === 'recebimento') {
-      canvas = drawStockChargeBilingualCanvas(m, pal, font);
-      prefix = 'cobranca-estoque-byd';
-    } else if (normalizedMode === 'pending') {
-      canvas = drawPendingLotsBilingualCanvas(m, pal, font);
-      prefix = 'pendencias-lotes-byd';
-    } else {
-      canvas = drawGeneralCockpitCanvas(m, pal, font);
-      prefix = 'cockpit-byd-geral';
-    }
+    const canvas = drawReportCanvas(normalizedMode, normalizedTheme, m, dayRecords);
+    const prefix = normalizedMode === 'recebimento'
+      ? 'cobranca-estoque-byd'
+      : normalizedMode === 'pending'
+        ? 'pendencias-piso-byd'
+        : 'relatorio-turno-byd';
 
     const dataUrl = canvas.toDataURL('image/png');
     const slugShift = m.shiftDisplay.toLowerCase().replace(/\s+/g, '-');
@@ -2224,7 +2226,7 @@ const Cockpit = (() => {
     const stockPhysical = totalReceived - totalSent;
 
     setContainerHtml(grid, `
-      <article class="kpi-card">
+      <article class="kpi-card kpi-hero">
         <div class="kpi-label">Paletes no Dia</div>
         <div class="kpi-value">${totalPallets}</div>
         <div class="kpi-sub">${totalTrips} viagem(ns) · ${activeDrivers} motorista(s)</div>
@@ -2438,8 +2440,9 @@ const Cockpit = (() => {
     renderDriverProductivity(dayRecords);
     renderBilingualSummary(dayRecords, lots);
     renderAuditTable(allDayRecords);
-    // A4: reflete se já existe relatório final gravado para o filtro atual.
-    updateFinalizeButtonState();
+    ensureClosingCard();
+    renderClosingCard();
+    renderComplementoCard();
 
     if (el('cockpitImagePreviewCard') && !el('cockpitImagePreviewCard').hidden) {
       generateReportImage(lastGeneratedPng.mode, lastGeneratedPng.theme, false, false);

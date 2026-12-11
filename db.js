@@ -37,6 +37,7 @@ const DB = (() => {
   const ESTOQUE_SALDO_CACHE_KEY = 'Estoque_Saldo';
   const PASSAGENS_TURNO_CACHE_KEY = 'Passagens_Turno';
   const RELATORIOS_TURNO_CACHE_KEY = 'Relatorios_Turno';
+  const MOTORISTA_EVENTOS_CACHE_KEY = 'Motorista_Turno_Eventos';
 
   const ALLOWED_ROLES = ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA', 'ESTOQUISTA'];
 
@@ -212,7 +213,7 @@ const DB = (() => {
     const msg = String((err && (err.message || err.details || err.hint)) || '');
     if (/FROTA_OCUPADA:/i.test(msg)) {
       const clean = msg.replace(/^.*FROTA_OCUPADA:\s*/i, '').trim();
-      return apiError(`🔒 ${clean}`, 'FORBIDDEN');
+      return apiError(clean, 'FORBIDDEN');
     }
     if (/invalid api key|jwt|apikey/i.test(msg)) {
       return apiError('Chave do Supabase inválida. Confira Project Settings > API Keys no painel.', 'CONFIG_REQUIRED');
@@ -391,6 +392,104 @@ const DB = (() => {
     };
   }
 
+  // ---------------------------------------------------------------------
+  // Eventos do motorista (Relatório do Turno, 11/12/2026): INICIO quando
+  // fica DISPONÍVEL com a frota, PASSAGEM quando lança a passagem. A
+  // tabela motorista_turno_eventos ainda depende de aprovação do Eric
+  // (SQL em supabase/motorista_turno_eventos.sql) — por isso o registro é
+  // best-effort: fire-and-forget, erro ignorado, nunca bloqueia assumir/
+  // passagem (inclusive offline, via fila). O evento também fica no cache
+  // local do aparelho, então o relatório do mesmo aparelho já sai com os
+  // horários reais antes mesmo de a tabela existir.
+  // ---------------------------------------------------------------------
+  function mapMotoristaEventoRow(row) {
+    const r = row || {};
+    return {
+      id_evento: String(r.id_evento || r.id || ''),
+      data_operacional: String(r.data_operacional || ''),
+      turno: String(r.turno || ''),
+      motorista: String(r.motorista || '').trim().toUpperCase(),
+      matricula: String(r.matricula || ''),
+      frota: String(r.frota || '').trim().toUpperCase(),
+      tipo: String(r.tipo || '').trim().toUpperCase(),
+      registrado_em: String(r.registrado_em || '')
+    };
+  }
+
+  function getCachedMotoristaEventos() {
+    return readArray(MOTORISTA_EVENTOS_CACHE_KEY, []);
+  }
+
+  function cacheMotoristaEvento(evento) {
+    try {
+      const list = getCachedMotoristaEventos();
+      if (evento.id_evento && list.some((e) => e.id_evento === evento.id_evento)) return;
+      list.push(evento);
+      // Janela curta: o relatório usa a data operacional filtrada.
+      localStorage.setItem(MOTORISTA_EVENTOS_CACHE_KEY, JSON.stringify(list.slice(-500)));
+    } catch (_) {}
+  }
+
+  function mergeMotoristaEventos(remoteRows) {
+    const byId = new Map();
+    getCachedMotoristaEventos().forEach((e) => {
+      const mapped = mapMotoristaEventoRow(e);
+      byId.set(mapped.id_evento || `${mapped.motorista}|${mapped.tipo}|${mapped.registrado_em}`, mapped);
+    });
+    (Array.isArray(remoteRows) ? remoteRows : []).forEach((row) => {
+      const mapped = mapMotoristaEventoRow(row);
+      byId.set(mapped.id_evento || `${mapped.motorista}|${mapped.tipo}|${mapped.registrado_em}`, mapped);
+    });
+    return [...byId.values()]
+      .sort((a, b) => String(a.registrado_em).localeCompare(String(b.registrado_em)))
+      .slice(-500);
+  }
+
+  // Data operacional do evento: Turno C de madrugada pertence ao dia em
+  // que começou; na PASSAGEM a margem vai até 12:00 (sábado sai 08:35).
+  function operationalDateForDriverEvent(turno, tipo, when = new Date()) {
+    const d = new Date(when.getTime());
+    const key = String(turno || '').replace(/^Turno\s+/i, '').trim().toUpperCase();
+    const limite = tipo === 'PASSAGEM' ? 12 : 9;
+    if (key === 'C' && d.getHours() < limite) d.setDate(d.getDate() - 1);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  function buildMotoristaEvento({ tipo, motorista, matricula, frota, turno, registradoEm }) {
+    const when = registradoEm ? new Date(registradoEm) : new Date();
+    const validWhen = Number.isNaN(when.getTime()) ? new Date() : when;
+    const turnoNorm = ['A', 'B', 'C'].includes(String(turno || '').replace(/^Turno\s+/i, '').trim().toUpperCase())
+      ? `Turno ${String(turno).replace(/^Turno\s+/i, '').trim().toUpperCase()}`
+      : 'Turno B';
+    return {
+      id_evento: `EV-${validWhen.getTime()}-${Math.random().toString(36).slice(2, 9)}`,
+      data_operacional: operationalDateForDriverEvent(turnoNorm, tipo, validWhen),
+      turno: turnoNorm,
+      motorista: String(motorista || '').trim().toUpperCase(),
+      matricula: String(matricula || ''),
+      frota: String(frota || '').trim().toUpperCase(),
+      tipo,
+      registrado_em: validWhen.toISOString()
+    };
+  }
+
+  // Fire-and-forget: grava no cache local na hora e tenta o insert sem
+  // await; qualquer erro (tabela ausente, rede, RLS) é ignorado.
+  function recordMotoristaEventoBestEffort(evento) {
+    if (!evento || !evento.motorista) return;
+    cacheMotoristaEvento(evento);
+    try {
+      if (!navigator.onLine || !hasValidSupabaseConfig()) return;
+      restRequest('motorista_turno_eventos', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: evento
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
+
   function mapShiftControlRow(row) {
     const rawTurn = String(row.turno || row.Turno || '').trim();
     const key = rawTurn.replace(/^Turno\s+/i, '').trim().toUpperCase();
@@ -424,13 +523,25 @@ const DB = (() => {
     return Boolean(found && found.Status === 'ENCERRADO');
   }
 
-  function parseConfigFrotaRows(rows) {
-    const base = {
+  // Meta de viagens: individual por motorista/turno (padrão 6) e meta do
+  // dia/turno para o progresso geral do Relatório do Turno (padrão 56,
+  // decisão do Eric em 11/12/2026). Chaves em config_frota:
+  // meta_viagens_turno[_a|_b|_c] e meta_viagens_dia[_a|_b|_c].
+  function defaultConfigFrota() {
+    return {
       meta_viagens_turno: 6,
       'Turno A': 6,
       'Turno B': 6,
-      'Turno C': 6
+      'Turno C': 6,
+      meta_viagens_dia: 56,
+      'Dia Turno A': 56,
+      'Dia Turno B': 56,
+      'Dia Turno C': 56
     };
+  }
+
+  function parseConfigFrotaRows(rows) {
+    const base = defaultConfigFrota();
     (Array.isArray(rows) ? rows : []).forEach((item) => {
       const val = Number(item.valor);
       if (!val || val < 1) return;
@@ -442,6 +553,14 @@ const DB = (() => {
         base['Turno B'] = val;
       } else if (item.chave === 'meta_viagens_turno_c') {
         base['Turno C'] = val;
+      } else if (item.chave === 'meta_viagens_dia') {
+        base.meta_viagens_dia = val;
+      } else if (item.chave === 'meta_viagens_dia_a') {
+        base['Dia Turno A'] = val;
+      } else if (item.chave === 'meta_viagens_dia_b') {
+        base['Dia Turno B'] = val;
+      } else if (item.chave === 'meta_viagens_dia_c') {
+        base['Dia Turno C'] = val;
       }
     });
     return base;
@@ -451,14 +570,11 @@ const DB = (() => {
     try {
       const saved = JSON.parse(localStorage.getItem(CONFIG_FROTA_CACHE_KEY) || 'null');
       return {
-        meta_viagens_turno: 6,
-        'Turno A': 6,
-        'Turno B': 6,
-        'Turno C': 6,
+        ...defaultConfigFrota(),
         ...(saved && typeof saved === 'object' ? saved : {})
       };
     } catch (_) {
-      return { meta_viagens_turno: 6, 'Turno A': 6, 'Turno B': 6, 'Turno C': 6 };
+      return defaultConfigFrota();
     }
   }
 
@@ -880,8 +996,8 @@ const DB = (() => {
         return {
           ok: true,
           mensagem: nextStatus === 'ENCERRADO'
-            ? `🔒 ${targetTurn} encerrado! Operadores e motoristas bloqueados.`
-            : `🔓 ${targetTurn} aberto! Operadores e motoristas liberados.`,
+            ? `${targetTurn} encerrado! Operadores e motoristas bloqueados.`
+            : `${targetTurn} aberto! Operadores e motoristas liberados.`,
           shiftControls: mergedControls
         };
       }
@@ -1055,7 +1171,7 @@ const DB = (() => {
         }
         if (isFrotaOccupiedByOther(current, motorista, matricula)) {
           throw apiError(
-            `🔒 Frota bloqueada! Em condução por ${current.motorista_atual} (${current.turno_atual || 'outro turno'}). Aguarde a passagem de turno.`,
+            `Frota bloqueada! Em condução por ${current.motorista_atual} (${current.turno_atual || 'outro turno'}). Aguarde a passagem de turno.`,
             'FORBIDDEN'
           );
         }
@@ -1104,7 +1220,7 @@ const DB = (() => {
               ? latestRows[0].motorista_atual
               : 'outro motorista';
             throw apiError(
-              `🔒 Frota bloqueada! Acabou de ser assumida por ${holder}.`,
+              `Frota bloqueada! Acabou de ser assumida por ${holder}.`,
               'FORBIDDEN'
             );
           }
@@ -1116,7 +1232,13 @@ const DB = (() => {
           });
         }
 
-        return { ok: true, mensagem: `🟢 ${frota} assumida em ${localAtual}!` };
+        if (!payload._eventoRegistrado) {
+          recordMotoristaEventoBestEffort(buildMotoristaEvento({
+            tipo: 'INICIO', motorista, matricula, frota, turno,
+            registradoEm: payload._eventoEm || nowIso
+          }));
+        }
+        return { ok: true, mensagem: `${frota} assumida em ${localAtual}!` };
       }
 
       if (payload.action === 'passar_turno_frota') {
@@ -1162,10 +1284,16 @@ const DB = (() => {
             atualizado_em: nowIso
           }
         });
+        if (!payload._eventoRegistrado) {
+          recordMotoristaEventoBestEffort(buildMotoristaEvento({
+            tipo: 'PASSAGEM', motorista: ultimoMotorista, matricula: session.Matricula,
+            frota, turno: ultimoTurno, registradoEm: payload._eventoEm || nowIso
+          }));
+        }
         return {
           ok: true,
           mensagem: canForceRelease
-            ? `🔓 ${frota} liberada pela gestão para o próximo motorista.`
+            ? `${frota} liberada pela gestão para o próximo motorista.`
             : `🅿️ Passagem de turno registrada! ${frota} estacionada.`
         };
       }
@@ -1196,8 +1324,8 @@ const DB = (() => {
         return {
           ok: true,
           mensagem: emManutencao
-            ? `🔧 ${frota} sinalizada em MANUTENÇÃO.`
-            : `🟢 ${frota} liberada da manutenção para o pátio.`
+            ? `${frota} sinalizada em MANUTENÇÃO.`
+            : `${frota} liberada da manutenção para o pátio.`
         };
       }
 
@@ -1215,7 +1343,7 @@ const DB = (() => {
         const current = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
         if (isFrotaOccupiedByOther(current, motorista, matricula)) {
           throw apiError(
-            `🔒 Frota bloqueada! Em condução por ${current.motorista_atual}.`,
+            `Frota bloqueada! Em condução por ${current.motorista_atual}.`,
             'FORBIDDEN'
           );
         }
@@ -1456,7 +1584,18 @@ const DB = (() => {
             }
           });
         }
-        return { ok: true, mensagem: '⚠️ Ocorrência registrada no painel da gestão!' };
+        return { ok: true, mensagem: 'Ocorrência registrada no painel da gestão!' };
+      }
+
+      if (payload.action === 'registrar_evento_motorista') {
+        const evento = mapMotoristaEventoRow(payload.evento || {});
+        cacheMotoristaEvento(evento);
+        await restRequest('motorista_turno_eventos', {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: evento
+        });
+        return { ok: true };
       }
 
       if (payload.action === 'salvar_config_frota') {
@@ -1467,20 +1606,34 @@ const DB = (() => {
         }
 
         const keySuffix = turnKey(targetTurn).toLowerCase();
-        const chaveConfig = ['a', 'b', 'c'].includes(keySuffix)
-          ? `meta_viagens_turno_${keySuffix}`
-          : 'meta_viagens_turno';
-        const meta = Math.max(1, Number(payload.meta_viagens_turno) || 6);
-
-        await restRequest('config_frota?on_conflict=chave', {
+        const sufixoValido = ['a', 'b', 'c'].includes(keySuffix);
+        const agoraIso = new Date().toISOString();
+        const salvarChave = (chave, valor) => restRequest('config_frota?on_conflict=chave', {
           method: 'POST',
           headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: {
-            chave: chaveConfig,
-            valor: String(meta),
-            atualizado_em: new Date().toISOString()
-          }
+          body: { chave, valor: String(valor), atualizado_em: agoraIso }
         });
+
+        // Meta do dia/turno (progresso geral do relatório, padrão 56).
+        if (payload.meta_viagens_dia !== undefined && payload.meta_viagens_dia !== null) {
+          const metaDia = Math.max(1, Number(payload.meta_viagens_dia) || 56);
+          await salvarChave(
+            sufixoValido ? `meta_viagens_dia_${keySuffix}` : 'meta_viagens_dia',
+            metaDia
+          );
+          return {
+            ok: true,
+            turno: targetTurn,
+            meta_viagens_dia: metaDia,
+            mensagem: `Meta de viagens do dia do ${targetTurn} atualizada para ${metaDia}.`
+          };
+        }
+
+        const meta = Math.max(1, Number(payload.meta_viagens_turno) || 6);
+        await salvarChave(
+          sufixoValido ? `meta_viagens_turno_${keySuffix}` : 'meta_viagens_turno',
+          meta
+        );
         return {
           ok: true,
           turno: targetTurn,
@@ -1780,10 +1933,12 @@ const DB = (() => {
       // confirmado_em vazio = pendente; preenchido = concluída.
       // ---------------------------------------------------------------------
       if (payload.action === 'gerar_passagem_turno') {
+        // Botão único de passagem (11/12/2026): só a liderança gera —
+        // suporte, líderes e admin geral. O estoquista não gera mais.
         assertPermission(
           session,
-          () => isEstoquista || isAdmin || isLeader || isSupport,
-          'Apenas Estoquista, Liderança, Suporte ou Admin Geral podem gerar a passagem de turno.'
+          () => isAdmin || isLeader || isSupport,
+          'Apenas Liderança, Suporte ou Admin Geral podem passar o turno.'
         );
         const dataOperacional = String(payload.Data_Operacional || '').trim();
         const turnoOrigem = normalizeShiftForSql(payload.Turno_Origem || session.Turno);
@@ -1796,16 +1951,30 @@ const DB = (() => {
         if (turnKey(turnoOrigem) === turnKey(turnoDestino)) {
           throw apiError('O turno destino deve ser diferente do turno de origem.', 'INVALID_INPUT');
         }
+        if (!isAdmin && turnKey(turnoOrigem) !== turnKey(session.Turno_Vinculado)) {
+          throw apiError('Você só pode passar o seu próprio turno.', 'FORBIDDEN');
+        }
+        const actor = `${session.Nome} (${session.Matricula})`;
         // Uma passagem ativa por (data_operacional, turno_origem): gerar de
-        // novo enquanto há uma pendente não duplica — devolve erro e o
-        // destino continua vendo a passagem original.
+        // novo enquanto há uma pendente ATUALIZA a foto (mesmo número) em
+        // vez de duplicar ou bloquear — apertar cedo não trava o fechamento.
         const existing = await restRequest(
           `passagens_turno?select=id,gerado_em&data_operacional=eq.${encodeURIComponent(dataOperacional)}&turno_origem=eq.${encodeURIComponent(turnoOrigem)}&confirmado_em=is.null&order=gerado_em.desc&limit=1`
         );
         if (Array.isArray(existing) && existing.length) {
-          throw apiError('Já existe uma passagem pendente para este turno e data operacional.', 'DUPLICATE_PASSAGEM');
+          const updated = await restRequest(`passagens_turno?id=eq.${existing[0].id}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: {
+              turno_destino: turnoDestino,
+              lotes,
+              pendencias,
+              gerado_por: actor
+            }
+          });
+          const row = Array.isArray(updated) && updated.length ? updated[0] : null;
+          return { ok: true, updated: true, mensagem: 'Passagem atualizada no banco.', passagem: row ? mapPassagemTurnoRow(row) : null };
         }
-        const actor = `${session.Nome} (${session.Matricula})`;
         const created = await restRequest('passagens_turno', {
           method: 'POST',
           headers: { Prefer: 'return=representation' },
@@ -1918,9 +2087,35 @@ const DB = (() => {
     setQueue(queue);
   }
 
+  // Evento do motorista embutido no assumir/passagem: carimba o horário
+  // original para o registro best-effort não perder o marco se a ação
+  // cair na fila offline (o evento entra na fila com o horário certo e a
+  // ação principal é marcada para não duplicar ao sincronizar).
+  function stampDriverEvent(payload, session) {
+    if (!['assumir_frota', 'passar_turno_frota'].includes(payload.action)) return null;
+    if (!payload._eventoEm) payload._eventoEm = new Date().toISOString();
+    return buildMotoristaEvento({
+      tipo: payload.action === 'assumir_frota' ? 'INICIO' : 'PASSAGEM',
+      motorista: payload.motorista || session.Nome,
+      matricula: payload.matricula || session.Matricula,
+      frota: payload.frota,
+      turno: payload.turno || session.Turno,
+      registradoEm: payload._eventoEm
+    });
+  }
+
+  function queueDriverEvent(payload, session) {
+    const evento = stampDriverEvent(payload, session);
+    if (!evento || payload._eventoRegistrado) return;
+    cacheMotoristaEvento(evento);
+    enqueue({ action: 'registrar_evento_motorista', evento, _bestEffort: true });
+    payload._eventoRegistrado = true;
+  }
+
   async function sendOrQueue(payload) {
     const activeSession = getSession();
     if (!activeSession) throw apiError('Faça login para continuar.', 'AUTH_REQUIRED');
+    stampDriverEvent(payload, activeSession);
 
     // Nota D7: registrar_entrada e estornar_entrada NÃO entram na trava de turno fechado
     if (['criar_viagem', 'criar_apontamento', 'salvar_lote', 'criar_lote', 'excluir_lote', 'deletar_lote', 'iniciar_carregamento_frota'].includes(payload.action)) {
@@ -1929,6 +2124,7 @@ const DB = (() => {
     }
 
     if (!navigator.onLine) {
+      queueDriverEvent(payload, activeSession);
       enqueue(payload);
       throw apiError('Sem internet. Salvo na fila offline para envio automático ao reconectar.', 'NETWORK_ERROR');
     }
@@ -1937,6 +2133,7 @@ const DB = (() => {
       return await executeSupabaseWrite(payload, activeSession);
     } catch (error) {
       if (error.code === 'NETWORK_ERROR') {
+        queueDriverEvent(payload, activeSession);
         enqueue(payload);
       }
       throw error;
@@ -1962,6 +2159,11 @@ const DB = (() => {
         await executeSupabaseWrite(payload, session);
         sent++;
       } catch (error) {
+        // Evento do motorista é best-effort: tabela ausente/erro qualquer
+        // descarta o item sem travar nem poluir a fila.
+        if (payload._bestEffort || payload.action === 'registrar_evento_motorista') {
+          continue;
+        }
         const isStockAction = ['registrar_entrada', 'estornar_entrada'].includes(payload.action);
         if (['INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA', 'DUPLICATE_PASSAGEM', 'SHIFT_CLOSED', 'FORBIDDEN'].includes(error.code)) {
           if (isStockAction) {
@@ -2160,6 +2362,7 @@ const DB = (() => {
       Estoque_Saldo: getCachedEstoqueSaldo(),
       Passagens_Turno: getCachedPassagens(),
       Relatorios_Turno: getCachedRelatorios(),
+      Motorista_Turno_Eventos: getCachedMotoristaEventos(),
       offline: true
     };
   }
@@ -2203,7 +2406,8 @@ const DB = (() => {
           entradasEstoqueData,
           estoqueSaldoData,
           passagensTurnoData,
-          relatoriosTurnoData
+          relatoriosTurnoData,
+          motoristaEventosData
         ] = await Promise.all([
           skipHeavyRecords
             ? Promise.resolve(getCachedUsers())
@@ -2240,7 +2444,11 @@ const DB = (() => {
             : restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20').catch(() => []),
           isDriver
             ? Promise.resolve([])
-            : restRequest('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc&limit=30').catch(() => [])
+            : restRequest('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc&limit=30').catch(() => []),
+          // Tabela ainda pendente de aprovação: ausência = só cache local.
+          isEstoquista
+            ? Promise.resolve(null)
+            : restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(minDate)}&order=registrado_em.asc&limit=500`).catch(() => null)
         ]);
 
         const users = skipHeavyRecords ? getCachedUsers() : (usersData || []).map(mapUserRow);
@@ -2255,6 +2463,7 @@ const DB = (() => {
         const estoqueSaldo = isDriver ? getCachedEstoqueSaldo() : (estoqueSaldoData || []).map(mapEstoqueSaldoRow);
         const passagensTurno = isDriver ? getCachedPassagens() : (passagensTurnoData || []).map(mapPassagemTurnoRow);
         const relatoriosTurno = isDriver ? getCachedRelatorios() : (relatoriosTurnoData || []).map(mapRelatorioTurnoRow);
+        const motoristaEventos = mergeMotoristaEventos(motoristaEventosData);
         // A5: progresso calculado no sync, do banco — vira a fonte no app.
         const progressoLotes = buildProgressoLotes(models, lots, records, estoqueSaldo);
 
@@ -2276,6 +2485,7 @@ const DB = (() => {
           localStorage.setItem(FROTAS_PATIO_CACHE_KEY, JSON.stringify(frotasPatio));
           localStorage.setItem(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(ciclosViagens));
           localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(configFrota));
+          localStorage.setItem(MOTORISTA_EVENTOS_CACHE_KEY, JSON.stringify(motoristaEventos));
         }
 
         const snapshot = {
@@ -2292,6 +2502,7 @@ const DB = (() => {
           Estoque_Saldo: estoqueSaldo,
           Passagens_Turno: passagensTurno,
           Relatorios_Turno: relatoriosTurno,
+          Motorista_Turno_Eventos: motoristaEventos,
           Progresso_Lotes: progressoLotes,
           offline: false
         };
@@ -2710,6 +2921,7 @@ const DB = (() => {
     getLotProgress: () => readArray(LOT_PROGRESS_KEY, []),
     getCachedFrotasPatio: () => readArray(FROTAS_PATIO_CACHE_KEY, []),
     getCachedCiclosViagens: () => readArray(CICLOS_VIAGENS_CACHE_KEY, []),
-    getCachedConfigFrota
+    getCachedConfigFrota,
+    getCachedMotoristaEventos
   };
 })();

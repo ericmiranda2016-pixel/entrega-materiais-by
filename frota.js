@@ -1,5 +1,6 @@
 const Frota = (() => {
   'use strict';
+  const iconSvg = window.iconSvg;
 
   const SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
   const DEFAULT_LOCATIONS = ['Tenda 1', 'Tenda 10', 'Fábrica 1', 'Fábrica 8', 'Fábrica 14'];
@@ -40,26 +41,26 @@ const Frota = (() => {
   };
 
   const HANDOVER_CONDITIONS = [
-    { id: '🔋 Bateria OK', label: '🔋 Bateria OK' },
-    { id: '🔌 Em Carga', label: '🔌 Em Carga' },
-    { id: '⚠️ Avaria / Obs.', label: '⚠️ Avaria / Obs.' }
+    { id: '🔋 Bateria OK', label: 'Bateria OK', icon: 'battery-medium' },
+    { id: '🔌 Em Carga', label: 'Em Carga', icon: 'plug-zap' },
+    { id: '⚠️ Avaria / Obs.', label: 'Avaria / Obs.', icon: 'triangle-alert' }
   ];
 
   const HANDOVER_CARGO_TYPES = [
-    { id: 'Vazia', label: 'Vazia' },
-    { id: 'Caixaria', label: '📦 Caixaria' },
-    { id: 'Aramados', label: '🔲 Aramados' },
-    { id: 'Resíduo', label: '♻️ Resíduo' }
+    { id: 'Vazia', label: 'Vazia', icon: 'circle' },
+    { id: 'Caixaria', label: 'Caixaria', icon: 'package' },
+    { id: 'Aramados', label: 'Aramados', icon: 'layout-grid' },
+    { id: 'Resíduo', label: 'Resíduo', icon: 'recycle' }
   ];
 
   const STATUS_META = {
-    AGUARDANDO_TURNO: { label: 'AGUARDANDO TURNO', icon: '⏳', color: '#94A3B8', bg: 'rgba(148,163,184,.16)' },
-    DISPONIVEL: { label: 'DISPONÍVEL', icon: '🟢', color: '#22C55E', bg: 'rgba(34,197,94,.16)' },
-    CARREGANDO: { label: 'CARREGANDO', icon: '📦', color: '#38BDF8', bg: 'rgba(56,189,248,.16)' },
-    EM_ROTA: { label: '1. SAÍDA / EM ROTA', icon: '🚛', color: '#F59E0B', bg: 'rgba(245,158,11,.16)' },
-    DESCARREGANDO: { label: '2. ESPERA / DESCARGA', icon: '📍', color: '#A855F7', bg: 'rgba(168,85,247,.16)' },
-    RETORNANDO: { label: '3. RETORNANDO', icon: '🔄', color: '#2DD4BF', bg: 'rgba(45,212,191,.16)' },
-    MANUTENCAO: { label: 'MANUTENÇÃO', icon: '🔧', color: '#EF4444', bg: 'rgba(239,68,68,.18)' }
+    AGUARDANDO_TURNO: { label: 'AGUARDANDO TURNO', icon: 'hourglass', color: '#94A3B8', bg: 'rgba(148,163,184,.16)' },
+    DISPONIVEL: { label: 'DISPONÍVEL', icon: 'circle-check', color: '#22C55E', bg: 'rgba(34,197,94,.16)' },
+    CARREGANDO: { label: 'CARREGANDO', icon: 'package', color: '#38BDF8', bg: 'rgba(56,189,248,.16)' },
+    EM_ROTA: { label: '1. SAÍDA / EM ROTA', icon: 'truck', color: '#F59E0B', bg: 'rgba(245,158,11,.16)' },
+    DESCARREGANDO: { label: '2. ESPERA / DESCARGA', icon: 'map-pin', color: '#A855F7', bg: 'rgba(168,85,247,.16)' },
+    RETORNANDO: { label: '3. RETORNANDO', icon: 'refresh-cw', color: '#2DD4BF', bg: 'rgba(45,212,191,.16)' },
+    MANUTENCAO: { label: 'MANUTENÇÃO', icon: 'wrench', color: '#EF4444', bg: 'rgba(239,68,68,.18)' }
   };
 
   let state = {
@@ -67,7 +68,7 @@ const Frota = (() => {
     resources: [],
     frotasPatio: [],
     ciclosViagens: [],
-    configFrota: { meta_viagens_turno: 6, 'Turno A': 6, 'Turno B': 6, 'Turno C': 6 },
+    configFrota: { meta_viagens_turno: 6, 'Turno A': 6, 'Turno B': 6, 'Turno C': 6, meta_viagens_dia: 56, 'Dia Turno A': 56, 'Dia Turno B': 56, 'Dia Turno C': 56 },
     selectedFrota: '',
     selectedLocal: 'Tenda 10',
     customLocalText: '',
@@ -151,6 +152,18 @@ const Frota = (() => {
     return fallback;
   }
 
+  // Meta de viagens do dia/turno (progresso geral do Relatório do
+  // Turno, padrão 56). Não confundir com a meta individual (6/motorista).
+  function getMetaDiaForShift(shiftValue) {
+    const cfg = state.configFrota || {};
+    const fallback = Number(cfg.meta_viagens_dia) || 56;
+    const normalized = normTurn(shiftValue);
+    if (normalized !== 'ALL' && Number(cfg[`Dia ${normalized}`]) > 0) {
+      return Number(cfg[`Dia ${normalized}`]);
+    }
+    return fallback;
+  }
+
   function operationalDateStr(shiftValue, now = new Date()) {
     const shift = normTurn(shiftValue);
     const d = new Date(now.getTime());
@@ -165,10 +178,10 @@ const Frota = (() => {
     let stageTitle = 'Sugestões da Etapa Atual';
     let stageItems = [];
     if (status === 'CARREGANDO') {
-      stageTitle = '📦 Etapa: Carregamento';
+      stageTitle = 'Etapa: Carregamento';
       stageItems = OCCURRENCES_BY_STAGE.CARREGANDO;
     } else if (status === 'EM_ROTA' || status === 'DESCARREGANDO') {
-      stageTitle = '🚛 Etapa: Rota / Descarga';
+      stageTitle = 'Etapa: Rota / Descarga';
       stageItems = OCCURRENCES_BY_STAGE.TRANSITO_DESCARGA;
     }
     return {
@@ -437,7 +450,7 @@ const Frota = (() => {
     if (newlyExceeded) {
       playBottleneckBeep();
       toast(
-        `🚨 ALERTA GARGALO (+${CYCLE_SLA_LIMIT_MIN}m): ${newlyExceeded.frota.frota} (${newlyExceeded.frota.motorista_atual || 'Motorista'}) atingiu ${newlyExceeded.cycle.totalMin} min!`,
+        `ALERTA GARGALO (+${CYCLE_SLA_LIMIT_MIN}m): ${newlyExceeded.frota.frota} (${newlyExceeded.frota.motorista_atual || 'Motorista'}) atingiu ${newlyExceeded.cycle.totalMin} min!`,
         6000
       );
     }
@@ -499,8 +512,8 @@ const Frota = (() => {
       return `<article class="card card-hero attention-strip attention-clear">
         <div class="attention-strip-inner">
           <div>
-            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
-            <strong style="font-size:1rem;">✅ Tudo no trilho — nenhuma frota perto do limite${n ? ` (${n} em ciclo)` : ''}.</strong>
+            <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
+            <strong style="font-size:1rem;">${iconSvg('circle-check', 18)} Tudo no trilho — nenhuma frota perto do limite${n ? ` (${n} em ciclo)` : ''}.</strong>
           </div>
         </div>
       </article>`;
@@ -510,8 +523,8 @@ const Frota = (() => {
       return `<article class="card card-hero attention-strip attention-critical">
         <div class="attention-strip-inner">
           <div>
-            <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
-            <strong style="font-size:1rem;">🚨 Frota ${esc(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${esc(att.motorista)}</strong>
+            <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
+            <strong style="font-size:1rem;">${iconSvg('siren', 18)} Frota ${esc(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${esc(att.motorista)}</strong>
             <div style="font-size:.82rem;opacity:.85;">${sub}</div>
           </div>
           <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
@@ -521,8 +534,8 @@ const Frota = (() => {
     return `<article class="card card-hero attention-strip attention-warn">
       <div class="attention-strip-inner">
         <div>
-          <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
-          <strong style="font-size:1rem;">⚠️ Frota ${esc(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${esc(att.motorista)}</strong>
+          <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
+          <strong style="font-size:1rem;">${iconSvg('triangle-alert', 18)} Frota ${esc(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${esc(att.motorista)}</strong>
           <div style="font-size:.82rem;opacity:.85;">${sub}</div>
         </div>
         <button type="button" class="button" data-attention-action="frota">Ver frota</button>
@@ -979,21 +992,21 @@ const Frota = (() => {
         <article class="card" style="border:1px solid rgba(34,197,94,.35);">
           <div class="card-header">
             <div>
-              <h2 class="card-title">🚛 Assumir Frota & Iniciar Turno (${esc(myTurn)})</h2>
+              <h2 class="card-title">${iconSvg('truck', 18)} Assumir Frota & Iniciar Turno (${esc(myTurn)})</h2>
               <p class="card-sub">Selecione uma frota vinculada ao seu turno. Frotas em uso por outro motorista ficam travadas até a passagem de turno.</p>
             </div>
           </div>
 
-          <div style="display:grid;gap:10px;margin-top:12px;">
+          <div style="display:grid;gap:12px;margin-top:12px;">
             ${allFrotas.map((f) => {
               const isLockedOther = isFrotaLockedForOther(f, s);
               const isMaint = f.status === 'MANUTENCAO';
               const isSelected = !isLockedOther && f.frota === state.selectedFrota;
               const badge = isMaint
-                ? '🔧 EM MANUTENÇÃO'
+                ? iconSvg('wrench', 12) + ' EM MANUTENÇÃO'
                 : (isLockedOther
-                  ? `🔒 EM USO · ${esc(f.motorista_atual)} (${esc(f.turno_atual || 'Em turno')})`
-                  : '⏳ DISPONÍVEL P/ ASSUMIR');
+                  ? `${iconSvg('lock', 12)} EM USO · ${esc(f.motorista_atual)} (${esc(f.turno_atual || 'Em turno')})`
+                  : iconSvg('hourglass', 12) + ' DISPONÍVEL P/ ASSUMIR');
               const parkedTime = f.etapa_inicio ? ` às ${formatTimeHM(f.etapa_inicio)}` : '';
               const lastInfo = isLockedOther
                 ? `Travada para outros motoristas até ${esc(f.motorista_atual)} fazer a passagem de turno.`
@@ -1013,11 +1026,11 @@ const Frota = (() => {
                 <button type="button" data-pick-frota="${esc(f.frota)}" ${isLockedOther ? 'disabled aria-disabled="true"' : ''}
                   style="text-align:left;padding:12px 14px;border-radius:12px;border:2px solid ${borderCol};background:${bgCol};color:inherit;cursor:${isLockedOther ? 'not-allowed' : 'pointer'};opacity:${isLockedOther ? '0.68' : '1'};">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <strong style="font-size:1rem;">${isLockedOther ? '🔒' : '🚛'} ${esc(f.frota)}</strong>
-                    <span style="font-size:.75rem;font-weight:800;padding:3px 9px;border-radius:999px;background:${badgeBg};color:${badgeColor};">${badge}</span>
+                    <strong style="font-size:1rem;">${iconSvg(isLockedOther ? 'lock' : 'truck', 18)} ${esc(f.frota)}</strong>
+                    <span style="font-size:.75rem;font-weight:600;padding:3px 9px;border-radius:999px;background:${badgeBg};color:${badgeColor};">${badge}</span>
                   </div>
                   <div style="font-size:.86rem;margin-top:4px;opacity:.95;">
-                    📍 <strong>${esc(f.local_atual)}</strong>${f.ponto_referencia ? ` · <em>${esc(f.ponto_referencia)}</em>` : ''}
+                    ${iconSvg('map-pin', 14)} <strong>${esc(f.local_atual)}</strong>${f.ponto_referencia ? ` · <em>${esc(f.ponto_referencia)}</em>` : ''}
                   </div>
                   <div style="font-size:.76rem;opacity:.78;margin-top:3px;">${lastInfo}</div>
                 </button>`;
@@ -1025,8 +1038,8 @@ const Frota = (() => {
           </div>
 
           ${!state.selectedFrota ? `
-            <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.4);font-size:.86rem;font-weight:700;color:#FCA5A5;">
-              🔒 Nenhuma frota livre vinculada ao ${esc(myTurn)} no momento. Aguarde a passagem de turno ou a liberação da liderança.
+            <div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.4);font-size:.86rem;font-weight:600;color:#FCA5A5;">
+              ${iconSvg('lock', 16)} Nenhuma frota livre vinculada ao ${esc(myTurn)} no momento. Aguarde a passagem de turno ou a liberação da liderança.
             </div>
           ` : `
             <div class="field-grid" style="margin-top:14px;">
@@ -1037,15 +1050,15 @@ const Frota = (() => {
             </div>
           `}
 
-          <div style="display:grid;gap:10px;margin-top:14px;">
-            <button type="button" id="btnFrotaAssumir" class="button button-primary" style="min-height:52px;font-size:1rem;font-weight:800;" ${state.busy || !canAssumeChosen ? 'disabled' : ''}>
+          <div style="display:grid;gap:12px;margin-top:16px;">
+            <button type="button" id="btnFrotaAssumir" class="button button-primary" style="min-height:52px;font-size:1rem;font-weight:600;" ${state.busy || !canAssumeChosen ? 'disabled' : ''}>
               ${canAssumeChosen
-                ? `🟢 FICAR DISPONÍVEL (${esc(state.selectedFrota)})`
-                : '🔒 SELECIONE UMA FROTA DISPONÍVEL'}
+                ? `${iconSvg('circle-check', 18)} FICAR DISPONÍVEL (${esc(state.selectedFrota)})`
+                : iconSvg('lock', 18) + ' SELECIONE UMA FROTA DISPONÍVEL'}
             </button>
             ${chosenFrotaObj?.status === 'MANUTENCAO' ? `
               <button type="button" id="btnFrotaLiberarManutencao" class="button button-cyan" ${state.busy ? 'disabled' : ''}>
-                🔧 Liberar ${esc(chosenFrotaObj.frota)} da Manutenção e Assumir
+                ${iconSvg('wrench', 16)} Liberar ${esc(chosenFrotaObj.frota)} da Manutenção e Assumir
               </button>` : ''}
           </div>
         </article>`;
@@ -1059,18 +1072,18 @@ const Frota = (() => {
       if (state.showPostDeliveryChoice && currentFrota.status === 'DISPONIVEL') {
         stepActionBlock = `
           <div style="padding:14px;border-radius:12px;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.4);margin-top:12px;">
-            <strong style="display:block;font-size:.98rem;margin-bottom:4px;">✅ Entrega Concluída em ${esc(currentFrota.local_atual)}!</strong>
+            <strong style="display:block;font-size:.98rem;margin-bottom:4px;">${iconSvg('circle-check', 18)} Entrega Concluída em ${esc(currentFrota.local_atual)}!</strong>
             <p style="font-size:.84rem;opacity:.9;margin-bottom:12px;">Qual será seu próximo movimento agora?</p>
             <label class="field" style="margin-bottom:10px;">
               <span>Se for retornar vazio, para qual base?</span>
               ${renderLocationSelect('frotaRetornoSelect', 'frotaRetornoCustom', state.selectedRetorno || 'Tenda 10', state.customRetornoText)}
             </label>
             <div style="display:grid;gap:8px;">
-              <button type="button" id="btnFrotaRetornarVazio" class="button button-cyan" style="min-height:48px;font-weight:800;" ${state.busy ? 'disabled' : ''}>
-                🔄 RETORNAR VAZIO PARA BASE
+              <button type="button" id="btnFrotaRetornarVazio" class="button button-cyan" style="min-height:48px;font-weight:600;" ${state.busy ? 'disabled' : ''}>
+                ${iconSvg('refresh-cw', 18)} RETORNAR VAZIO PARA BASE
               </button>
-              <button type="button" id="btnFrotaNovoCarregamentoAqui" class="button button-primary" style="min-height:48px;font-weight:800;" ${state.busy ? 'disabled' : ''}>
-                📦 INICIAR NOVO CARREGAMENTO AQUI (${esc(currentFrota.local_atual)})
+              <button type="button" id="btnFrotaNovoCarregamentoAqui" class="button button-primary" style="min-height:48px;font-weight:600;" ${state.busy ? 'disabled' : ''}>
+                ${iconSvg('package', 18)} INICIAR NOVO CARREGAMENTO AQUI (${esc(currentFrota.local_atual)})
               </button>
             </div>
           </div>`;
@@ -1082,8 +1095,8 @@ const Frota = (() => {
               <span>Local de Carregamento (Origem)</span>
               ${renderLocationSelect('frotaOrigemSelect', 'frotaOrigemCustom', state.selectedLocal, state.customLocalText)}
             </label>
-            <button type="button" id="btnFrotaIniciarCarregamento" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:900;" ${state.busy ? 'disabled' : ''}>
-              📦 INICIAR CARREGAMENTO
+            <button type="button" id="btnFrotaIniciarCarregamento" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:600;" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('package', 20)} INICIAR CARREGAMENTO
             </button>
           </div>`;
       } else if (currentFrota.status === 'CARREGANDO') {
@@ -1100,29 +1113,29 @@ const Frota = (() => {
               <span>Destino da Entrega</span>
               ${renderLocationSelect('frotaDestinoSelect', 'frotaDestinoCustom', state.selectedDestino, state.customDestinoText, currentFrota.local_atual)}
             </label>
-            <button type="button" id="btnFrotaSairRota" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:900;" ${state.busy ? 'disabled' : ''}>
-              🚛 SAIR PARA ENTREGA (${esc(destinoLabel)})
+            <button type="button" id="btnFrotaSairRota" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:600;" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('truck', 20)} SAIR PARA ENTREGA (${esc(destinoLabel)})
             </button>
           </div>`;
       } else if (currentFrota.status === 'EM_ROTA') {
         stepActionBlock = `
           <div style="margin-top:12px;">
-            <button type="button" id="btnFrotaChegadaDescarga" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:900;" ${state.busy ? 'disabled' : ''}>
-              📍 CHEGADA NO DESTINO / DESCARGA (${esc(currentFrota.destino)})
+            <button type="button" id="btnFrotaChegadaDescarga" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:600;" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('map-pin', 20)} CHEGADA NO DESTINO / DESCARGA (${esc(currentFrota.destino)})
             </button>
           </div>`;
       } else if (currentFrota.status === 'DESCARREGANDO') {
         stepActionBlock = `
           <div style="margin-top:12px;">
-            <button type="button" id="btnFrotaFinalizarEntrega" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:900;" ${state.busy ? 'disabled' : ''}>
-              ✅ FINALIZAR ENTREGA (+1 NA META)
+            <button type="button" id="btnFrotaFinalizarEntrega" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:600;" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('circle-check', 20)} FINALIZAR ENTREGA (+1 NA META)
             </button>
           </div>`;
       } else if (currentFrota.status === 'RETORNANDO') {
         stepActionBlock = `
           <div style="margin-top:12px;">
-            <button type="button" id="btnFrotaConcluirRetorno" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:900;" ${state.busy ? 'disabled' : ''}>
-              🟢 CHEGUEI NA BASE (${esc(currentFrota.destino || 'Tenda 10')}) · FICAR DISPONÍVEL
+            <button type="button" id="btnFrotaConcluirRetorno" class="button button-primary" style="width:100%;min-height:56px;font-size:1.05rem;font-weight:600;" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('circle-check', 20)} CHEGUEI NA BASE (${esc(currentFrota.destino || 'Tenda 10')}) · FICAR DISPONÍVEL
             </button>
           </div>`;
       }
@@ -1136,39 +1149,39 @@ const Frota = (() => {
         <article class="card" style="border:1px solid ${st.color};">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div>
-              <span style="font-size:.75rem;font-weight:800;opacity:.75;">FROTA EM OPERAÇÃO · TRAVADA PARA VOCÊ (${esc(myTurn)})</span>
-              <h2 style="font-size:1.3rem;margin:2px 0;">🚛 ${esc(currentFrota.frota)}</h2>
+              <span style="font-size:.75rem;font-weight:600;opacity:.75;">FROTA EM OPERAÇÃO · TRAVADA PARA VOCÊ (${esc(myTurn)})</span>
+              <h2 style="font-size:1.3rem;margin:2px 0;">${iconSvg('truck', 22)} ${esc(currentFrota.frota)}</h2>
             </div>
             <div style="text-align:right;">
-              <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:.78rem;font-weight:800;background:${st.bg};color:${st.color};">
-                ${st.icon} ${st.label}
+              <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:.78rem;font-weight:600;background:${st.bg};color:${st.color};">
+                ${iconSvg(st.icon, 14)} ${st.label}
               </span>
-              <div style="font-family:monospace;font-size:1.15rem;font-weight:900;margin-top:4px;" data-frota-timer="${esc(currentFrota.etapa_inicio)}">${elapsed}</div>
+              <div style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:1.15rem;font-weight:600;margin-top:4px;" data-frota-timer="${esc(currentFrota.etapa_inicio)}">${elapsed}</div>
             </div>
           </div>
 
           <div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.04);font-size:.88rem;">
-            📍 Local: <strong>${esc(currentFrota.local_atual)}</strong>
-            ${currentFrota.destino ? ` → 🎯 Destino: <strong>${esc(currentFrota.destino)}</strong>` : ''}
+            ${iconSvg('map-pin', 14)} Local: <strong>${esc(currentFrota.local_atual)}</strong>
+            ${currentFrota.destino ? ` → ${iconSvg('target', 14)} Destino: <strong>${esc(currentFrota.destino)}</strong>` : ''}
             ${activeTripOccs.length > 0
-              ? `<div style="color:#F59E0B;margin-top:6px;font-size:.82rem;">⚠️ <strong>Ocorrências nesta viagem (${activeTripOccs.length}):</strong><br>${activeTripOccs.map((o) => `• ${esc(o)}`).join('<br>')}</div>`
-              : (currentFrota.observacao ? `<div style="color:#F59E0B;margin-top:4px;">⚠️ ${esc(currentFrota.observacao)}</div>` : '')}
+              ? `<div style="color:#F59E0B;margin-top:6px;font-size:.82rem;">${iconSvg('triangle-alert', 14)} <strong>Ocorrências nesta viagem (${activeTripOccs.length}):</strong><br>${activeTripOccs.map((o) => `• ${esc(o)}`).join('<br>')}</div>`
+              : (currentFrota.observacao ? `<div style="color:#F59E0B;margin-top:4px;">${iconSvg('triangle-alert', 14)} ${esc(currentFrota.observacao)}</div>` : '')}
           </div>
 
           ${stepActionBlock}
 
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:14px;">
-            <button type="button" id="btnFrotaOpenOcorrencia" class="button" style="font-size:.8rem;padding:10px 6px;">
-              ⚠️ Ocorrência${activeTripOccs.length > 0 ? ` (${activeTripOccs.length})` : ''}
+            <button type="button" id="btnFrotaOpenOcorrencia" class="button" style="font-size:.8rem;padding:10px 6px;min-height:52px;">
+              ${iconSvg('triangle-alert', 16)} Ocorrência${activeTripOccs.length > 0 ? ` (${activeTripOccs.length})` : ''}
             </button>
-            <button type="button" id="btnFrotaOpenManutencao" class="button" style="font-size:.8rem;padding:10px 6px;">
-              🔧 Manutenção
+            <button type="button" id="btnFrotaOpenManutencao" class="button" style="font-size:.8rem;padding:10px 6px;min-height:52px;">
+              ${iconSvg('wrench', 16)} Manutenção
             </button>
-            <button type="button" id="btnFrotaOpenPassarTurno" class="button" style="font-size:.8rem;padding:10px 6px;${tripLocked ? 'opacity:.55;' : ''}">
-              🅿️ Passar Turno
+            <button type="button" id="btnFrotaOpenPassarTurno" class="button" style="font-size:.8rem;padding:10px 6px;min-height:52px;${tripLocked ? 'opacity:.55;' : ''}">
+              ${iconSvg('arrow-right-left', 16)} Passar Turno
             </button>
           </div>
-          ${tripLocked ? `<div style="font-size:.75rem;color:#F59E0B;margin-top:8px;">ℹ️ Finalize a viagem em curso antes de passar o turno.</div>` : ''}
+          ${tripLocked ? `<div style="font-size:.75rem;color:#F59E0B;margin-top:8px;">${iconSvg('info', 14)} Finalize a viagem em curso antes de passar o turno.</div>` : ''}
         </article>`;
     }
 
@@ -1181,7 +1194,7 @@ const Frota = (() => {
       <article class="card" style="border:1px solid #F59E0B;">
         <div class="card-header">
           <div>
-            <h3 class="card-title">⚠️ Reportar Ocorrência</h3>
+            <h3 class="card-title">${iconSvg('triangle-alert', 18)} Reportar Ocorrência</h3>
             <p class="card-sub">Acumula no histórico da viagem atual (${myStats.ocorrencias} registrada(s) por você no turno).</p>
           </div>
           <button type="button" id="btnCloseOcorrencia" class="button">Fechar</button>
@@ -1189,7 +1202,7 @@ const Frota = (() => {
 
         ${ctxOcc.stageItems.length ? `
           <div style="margin-top:10px;">
-            <div style="font-size:.76rem;font-weight:800;opacity:.75;margin-bottom:6px;">${esc(ctxOcc.stageTitle)}</div>
+            <div style="font-size:.76rem;font-weight:600;opacity:.75;margin-bottom:6px;">${esc(ctxOcc.stageTitle)}</div>
             <div style="display:grid;gap:6px;">
               ${ctxOcc.stageItems.map((occ) => `
                 <button type="button" data-pick-occ="${esc(occ)}"
@@ -1201,7 +1214,7 @@ const Frota = (() => {
         ` : ''}
 
         <div style="margin-top:10px;">
-          <div style="font-size:.76rem;font-weight:800;opacity:.75;margin-bottom:6px;">📋 Ocorrências Gerais / Operacionais</div>
+          <div style="font-size:.76rem;font-weight:600;opacity:.75;margin-bottom:6px;">${iconSvg('clipboard-list', 14)} Ocorrências Gerais / Operacionais</div>
           <div style="display:grid;gap:6px;">
             ${ctxOcc.generalItems.map((occ) => `
               <button type="button" data-pick-occ="${esc(occ)}"
@@ -1222,9 +1235,9 @@ const Frota = (() => {
       </article>` : '';
 
     const handoverModalHtml = (state.showHandoverModal && currentFrota) ? `
-      <article class="card" style="border:1px solid #38BDF8;">
+      <article class="card" style="border:1px solid var(--border-strong);">
         <div class="card-header">
-          <h3 class="card-title">🅿️ Passagem de Turno (${esc(currentFrota.frota)})</h3>
+          <h3 class="card-title">${iconSvg('arrow-right-left', 18)} Passagem de Turno (${esc(currentFrota.frota)})</h3>
           <button type="button" id="btnClosePassarTurno" class="button">Cancelar</button>
         </div>
         <p class="card-sub" style="margin-top:4px;">Ao confirmar, a frota será destravada para o próximo motorista assumir.</p>
@@ -1235,21 +1248,21 @@ const Frota = (() => {
           </label>
           <label class="field">
             <span>Condição da Frota</span>
-            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">
               ${HANDOVER_CONDITIONS.map((cond) => `
                 <button type="button" data-pick-cond="${esc(cond.id)}"
-                  style="padding:9px 6px;border-radius:10px;font-size:.78rem;font-weight:700;border:1px solid ${state.handoverCondition === cond.id ? '#38BDF8' : 'var(--border)'};background:${state.handoverCondition === cond.id ? 'rgba(56,189,248,.18)' : 'transparent'};color:inherit;cursor:pointer;">
-                  ${esc(cond.label)}
+                  style="min-height:48px;padding:8px 6px;border-radius:10px;font-size:.78rem;font-weight:600;border:1px solid ${state.handoverCondition === cond.id ? 'var(--byd-blue)' : 'var(--border)'};background:${state.handoverCondition === cond.id ? 'var(--byd-blue-soft)' : 'transparent'};color:inherit;cursor:pointer;">
+                  ${iconSvg(cond.icon, 16)} ${esc(cond.label)}
                 </button>`).join('')}
             </div>
           </label>
           <label class="field">
             <span>Material / Carga na Frota</span>
-            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;">
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;">
               ${HANDOVER_CARGO_TYPES.map((cargo) => `
                 <button type="button" data-pick-cargo="${esc(cargo.id)}"
-                  style="padding:9px 4px;border-radius:10px;font-size:.76rem;font-weight:700;border:1px solid ${state.handoverCargo === cargo.id ? '#22C55E' : 'var(--border)'};background:${state.handoverCargo === cargo.id ? 'rgba(34,197,94,.18)' : 'transparent'};color:inherit;cursor:pointer;">
-                  ${esc(cargo.label)}
+                  style="min-height:48px;padding:8px 4px;border-radius:10px;font-size:.76rem;font-weight:600;border:1px solid ${state.handoverCargo === cargo.id ? 'var(--byd-blue)' : 'var(--border)'};background:${state.handoverCargo === cargo.id ? 'var(--byd-blue-soft)' : 'transparent'};color:inherit;cursor:pointer;">
+                  ${iconSvg(cargo.icon, 16)} ${esc(cargo.label)}
                 </button>`).join('')}
             </div>
           </label>
@@ -1266,7 +1279,7 @@ const Frota = (() => {
     const maintenanceModalHtml = (state.showMaintenanceModal && currentFrota) ? `
       <article class="card" style="border:1px solid #EF4444;">
         <div class="card-header">
-          <h3 class="card-title">🔧 Sinalizar Manutenção (${esc(currentFrota.frota)})</h3>
+          <h3 class="card-title">${iconSvg('wrench', 18)} Sinalizar Manutenção (${esc(currentFrota.frota)})</h3>
           <button type="button" id="btnCloseManutencao" class="button">Cancelar</button>
         </div>
         <div class="field-grid" style="margin-top:10px;">
@@ -1287,7 +1300,7 @@ const Frota = (() => {
     const progressAndRankingHtml = `
       <article class="card">
         <div class="card-header">
-          <h3 class="card-title">🎯 Minha Meta (${esc(myTurn)})</h3>
+          <h3 class="card-title">${iconSvg('target', 18)} Minha Meta (${esc(myTurn)})</h3>
           <span class="status-tag ${myStats.concluidas >= myMeta ? 'ok' : ''}">
             ${myStats.concluidas} de ${myMeta} concluídas${myStats.emCurso > 0 ? ` (+${myStats.emCurso} em curso)` : ''}
           </span>
@@ -1302,22 +1315,22 @@ const Frota = (() => {
 
       <article class="card">
         <div class="card-header">
-          <h3 class="card-title">🏆 Ranking do Turno (${esc(myTurn)})</h3>
+          <h3 class="card-title">${iconSvg('trophy', 18)} Ranking do Turno (${esc(myTurn)})</h3>
           <span style="font-size:.78rem;opacity:.75;">Meta: ${myMeta} viagens</span>
         </div>
         <div style="display:grid;gap:8px;margin-top:10px;">
           ${stats.ranking.length ? stats.ranking.map((r, idx) => {
-            const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+            const medal = `#${idx + 1}`;
             const isMe = r.motorista === myName;
             const rowMeta = r.meta || myMeta;
             return `
-              <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-radius:10px;background:${isMe ? 'rgba(56,189,248,.14)' : 'rgba(255,255,255,.03)'};border:1px solid ${isMe ? '#38BDF8' : 'var(--border)'};">
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-radius:10px;background:${isMe ? 'var(--byd-blue-soft)' : 'rgba(255,255,255,.03)'};border:1px solid ${isMe ? 'var(--byd-blue)' : 'var(--border)'};">
                 <div>
                   <strong>${medal} ${esc(r.motorista)}</strong>
                   <div style="font-size:.76rem;opacity:.78;">
                     ${r.avgTotal !== null ? `Média: ${r.avgTotal} min` : 'Sem ciclo fechado'}
-                    ${r.emCurso > 0 ? ` · 📦 ${r.emCurso} em curso` : ''}
-                    ${r.ocorrencias > 0 ? ` · ⚠️ ${r.ocorrencias}` : ''}
+                    ${r.emCurso > 0 ? ` · ${iconSvg('package', 12)} ${r.emCurso} em curso` : ''}
+                    ${r.ocorrencias > 0 ? ` · ${iconSvg('triangle-alert', 12)} ${r.ocorrencias}` : ''}
                   </div>
                 </div>
                 <div style="text-align:right;">
@@ -1342,7 +1355,7 @@ const Frota = (() => {
         const code = btn.getAttribute('data-pick-frota');
         const found = getCatalogFrotas(myTurn).find((f) => f.frota === code);
         if (!found || isFrotaLockedForOther(found, state.session)) {
-          toast(`🔒 ${code} já está em uso ou indisponível para ${myTurn}.`);
+          toast(`${code} já está em uso ou indisponível para ${myTurn}.`);
           render();
           return;
         }
@@ -1367,7 +1380,7 @@ const Frota = (() => {
       const s = state.session;
       const chosen = getCatalogFrotas(myTurn).find((f) => f.frota === state.selectedFrota);
       if (!chosen || isFrotaLockedForOther(chosen, s)) {
-        toast(`🔒 Frota bloqueada! Em condução por ${chosen?.motorista_atual || 'outro motorista'}.`);
+        toast(`Frota bloqueada! Em condução por ${chosen?.motorista_atual || 'outro motorista'}.`);
         render();
         return;
       }
@@ -1421,7 +1434,7 @@ const Frota = (() => {
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, '📦 Carregamento iniciado! Viagem aberta no painel.');
+      }, 'Carregamento iniciado! Viagem aberta no painel.');
     });
 
     document.getElementById('frotaDestinoSelect')?.addEventListener('change', (e) => {
@@ -1448,7 +1461,7 @@ const Frota = (() => {
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, `🚛 Em rota para ${destino}!`);
+      }, `Em rota para ${destino}!`);
     });
 
     document.getElementById('btnFrotaChegadaDescarga')?.addEventListener('click', () => {
@@ -1463,7 +1476,7 @@ const Frota = (() => {
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, `📍 Descarga iniciada em ${currentFrota.destino}!`);
+      }, `Descarga iniciada em ${currentFrota.destino}!`);
     });
 
     document.getElementById('btnFrotaFinalizarEntrega')?.addEventListener('click', () => {
@@ -1484,7 +1497,7 @@ const Frota = (() => {
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, '✅ Entrega contabilizada na meta e no ranking!');
+      }, 'Entrega contabilizada na meta e no ranking!');
     });
 
     document.getElementById('frotaRetornoSelect')?.addEventListener('change', (e) => {
@@ -1513,7 +1526,7 @@ const Frota = (() => {
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, `🔄 Retornando para ${retornoPara}!`);
+      }, `Retornando para ${retornoPara}!`);
     });
 
     document.getElementById('btnFrotaNovoCarregamentoAqui')?.addEventListener('click', () => {
@@ -1530,7 +1543,7 @@ const Frota = (() => {
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, `📦 Novo carregamento iniciado em ${currentFrota.local_atual}!`);
+      }, `Novo carregamento iniciado em ${currentFrota.local_atual}!`);
     });
 
     document.getElementById('btnFrotaConcluirRetorno')?.addEventListener('click', () => {
@@ -1547,7 +1560,7 @@ const Frota = (() => {
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, '🟢 Chegada confirmada! Frota disponível.');
+      }, 'Chegada confirmada! Frota disponível.');
     });
 
     document.getElementById('btnFrotaOpenOcorrencia')?.addEventListener('click', () => {
@@ -1594,12 +1607,12 @@ const Frota = (() => {
         frota: currentFrota.frota,
         id_viagem: tripId,
         ocorrencia: accumulatedOcc
-      }, `⚠️ Ocorrência registrada (${prevEntries.length + 1}ª na viagem)!`);
+      }, `Ocorrência registrada (${prevEntries.length + 1}ª na viagem)!`);
     });
 
     document.getElementById('btnFrotaOpenPassarTurno')?.addEventListener('click', () => {
       if (hasOpenTrip(currentFrota)) {
-        toast('⚠️ Finalize a entrega em andamento antes de passar o turno!');
+        toast('Finalize a entrega em andamento antes de passar o turno!');
         return;
       }
       state.handoverLocal = currentFrota.local_atual;
@@ -1635,7 +1648,7 @@ const Frota = (() => {
     document.getElementById('btnConfirmPassarTurno')?.addEventListener('click', () => {
       if (!currentFrota) return;
       if (hasOpenTrip(currentFrota)) {
-        toast('⚠️ Finalize a entrega em andamento antes de passar o turno!');
+        toast('Finalize a entrega em andamento antes de passar o turno!');
         return;
       }
       const s = state.session;
@@ -1790,7 +1803,7 @@ const Frota = (() => {
       <article class="card" style="border:2px solid #EF4444;background:rgba(220,38,38,.14);">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
           <div>
-            <strong style="color:#FCA5A5;font-size:.98rem;">🚨 ALERTA DE GARGALO (${criticalFrotas.length} FROTA(S) ≥ ${CYCLE_SLA_LIMIT_MIN} MIN)</strong>
+            <strong style="color:#FCA5A5;font-size:.98rem;">${iconSvg('siren', 18)} ALERTA DE GARGALO (${criticalFrotas.length} FROTA(S) ≥ ${CYCLE_SLA_LIMIT_MIN} MIN)</strong>
             <div style="font-size:.84rem;margin-top:6px;display:grid;gap:4px;">
               ${criticalFrotas.map((r) => `
                 <div>
@@ -1801,7 +1814,7 @@ const Frota = (() => {
             </div>
           </div>
           <button type="button" id="btnTestarBeepFrota" class="button button-danger" style="font-size:.78rem;">
-            ${state.soundEnabled ? '🔔 Som Ativo' : '🔕 Som Silenciado'}
+            ${iconSvg(state.soundEnabled ? 'bell' : 'bell-off', 16)} ${state.soundEnabled ? 'Som Ativo' : 'Som Silenciado'}
           </button>
         </div>
       </article>` : '';
@@ -1810,7 +1823,7 @@ const Frota = (() => {
       <article class="card" style="border:2px solid #EF4444;background:var(--surface);">
         <div class="card-header">
           <div>
-            <h3 class="card-title">🚨 Cobrar & Justificar — ${esc(state.delayModalTarget.frota)}</h3>
+            <h3 class="card-title">${iconSvg('siren', 18)} Cobrar & Justificar — ${esc(state.delayModalTarget.frota)}</h3>
             <p class="card-sub">
               Motorista: <strong>${esc(state.delayModalTarget.motorista)}</strong> ·
               Total: <strong>${state.delayModalTarget.totalMin} min</strong>
@@ -1835,10 +1848,10 @@ const Frota = (() => {
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
           <button type="button" id="btnCopyDelayCharge" class="button button-cyan">
-            📋 Copiar Cobrança
+            ${iconSvg('copy', 16)} Copiar Cobrança
           </button>
           <button type="button" id="btnSaveDelayReason" class="button button-danger" ${state.busy ? 'disabled' : ''}>
-            ✅ Salvar Motivo
+            ${iconSvg('check', 16)} Salvar Motivo
           </button>
         </div>
       </article>` : '';
@@ -1850,11 +1863,11 @@ const Frota = (() => {
       <article class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">🚛 Controle de Frotas & Radar de Gargalos · ${esc(shiftScopeLabel)}</h2>
+            <h2 class="card-title">${iconSvg('truck', 18)} Controle de Frotas & Radar de Gargalos · ${esc(shiftScopeLabel)}</h2>
             <p class="card-sub">Monitoramento mobile da soma: <strong>1. Saída + 2. Descarga + 3. Retorno</strong> (Limite: ${CYCLE_SLA_LIMIT_MIN}m).</p>
           </div>
           <button type="button" id="btnToggleFrotaSound" class="button ${state.soundEnabled ? 'button-cyan' : 'button-ghost'}" style="font-size:.78rem;">
-            ${state.soundEnabled ? '🔔 Som: ON' : '🔕 Som: OFF'}
+            ${iconSvg(state.soundEnabled ? 'bell' : 'bell-off', 16)} ${state.soundEnabled ? 'Som: ON' : 'Som: OFF'}
           </button>
         </div>
         <div class="field-grid" style="margin-top:12px;">
@@ -1869,20 +1882,27 @@ const Frota = (() => {
             </select>
           </label>
           <label class="field">
-            <span>Meta Viagens (${esc(metaLabelTurn)})</span>
+            <span>Meta Viagens/Motorista (${esc(metaLabelTurn)})</span>
             <div style="display:flex;gap:6px;align-items:center;">
               <input type="number" id="frotaMetaInput" class="control" min="1" max="30" value="${getMetaForShift(metaLabelTurn)}">
               <button type="button" id="btnSalvarMetaFrota" class="button button-primary">Salvar</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>Meta Viagens do Dia (${esc(metaLabelTurn)})</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="number" id="frotaMetaDiaInput" class="control" min="1" max="300" value="${getMetaDiaForShift(metaLabelTurn)}">
+              <button type="button" id="btnSalvarMetaDiaFrota" class="button button-primary">Salvar</button>
             </div>
           </label>
         </div>
       </article>
 
       <div class="kpi-grid">
-        <article class="kpi-card" style="border-left-color:${criticalFrotas.length ? '#EF4444' : '#22C55E'};">
+        <article class="kpi-card kpi-hero" style="border-top-color:${criticalFrotas.length ? '#EF4444' : '#22C55E'};">
           <div class="kpi-label">Gargalos Ativos</div>
           <div class="kpi-value" style="color:${criticalFrotas.length ? '#FCA5A5' : '#86EFAC'};">${criticalFrotas.length}</div>
-          <div class="kpi-sub">🟡 ${warnFrotas.length} atenção · 🟢 ${okActiveFrotas.length} no prazo</div>
+          <div class="kpi-sub"><span class="status-dot dot-warn"></span> ${warnFrotas.length} atenção · <span class="status-dot dot-ok"></span> ${okActiveFrotas.length} no prazo</div>
         </article>
         <article class="kpi-card">
           <div class="kpi-label">Ciclo Médio</div>
@@ -1892,14 +1912,14 @@ const Frota = (() => {
         <article class="kpi-card">
           <div class="kpi-label">Viagens & Frotas (${frotas.length})</div>
           <div class="kpi-value">${stats.completedCount} feitas · ${stats.inProgressCount} em curso</div>
-          <div class="kpi-sub">🚛 ${emOperacao} ativas · 🔄 ${retornando} ret. · ⏳ ${aguardandoTurno} livres · 🔧 ${emManutencao} manut.</div>
+          <div class="kpi-sub">${iconSvg('truck', 12)} ${emOperacao} ativas · ${iconSvg('refresh-cw', 12)} ${retornando} ret. · ${iconSvg('hourglass', 12)} ${aguardandoTurno} livres · ${iconSvg('wrench', 12)} ${emManutencao} manut.</div>
         </article>
       </div>
 
       <article class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">📍 Radar de Frotas no Pátio & Ciclos (Tempo Real)</h3>
+            <h3 class="card-title">${iconSvg('map-pin', 18)} Radar de Frotas no Pátio & Ciclos (Tempo Real)</h3>
             <p class="card-sub">Visualização frota por frota com horários, localização, ponto de referência e soma das 3 etapas.</p>
           </div>
         </div>
@@ -1937,17 +1957,17 @@ const Frota = (() => {
 
             const slaPillHtml = cycle.isTrackedCycle
               ? (cycle.severity === 'CRITICAL'
-                ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:900;background:rgba(239,68,68,.24);color:#FCA5A5;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATRASADO +${cycle.totalMin - CYCLE_SLA_LIMIT_MIN}m</span>`
+                ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:600;background:rgba(239,68,68,.24);color:#FCA5A5;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATRASADO +${cycle.totalMin - CYCLE_SLA_LIMIT_MIN}m</span>`
                 : (cycle.severity === 'WARN'
-                  ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:900;background:rgba(245,158,11,.24);color:#FCD34D;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATENÇÃO (${cycle.totalMin}m)</span>`
-                  : `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:800;background:rgba(34,197,94,.20);color:#86EFAC;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> NO PRAZO</span>`))
+                  ? `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:600;background:rgba(245,158,11,.24);color:#FCD34D;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATENÇÃO (${cycle.totalMin}m)</span>`
+                  : `<span class="sla-pill" style="padding:3px 8px;border-radius:999px;font-size:.72rem;font-weight:600;background:rgba(34,197,94,.20);color:#86EFAC;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> NO PRAZO</span>`))
               : '';
 
             // Bloco visual dos 3 tempos (quando a frota está em ciclo de entrega/retorno)
             const threeStagesBlockHtml = cycle.isTrackedCycle ? `
               <div style="margin-top:10px;padding:10px;border-radius:10px;background:rgba(0,0,0,.22);border:1px solid var(--border);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;">
-                  <span style="font-size:.74rem;font-weight:800;text-transform:uppercase;opacity:.85;">Ciclo Total (Meta ≤ ${CYCLE_SLA_LIMIT_MIN}m)</span>
+                  <span style="font-size:.74rem;font-weight:600;text-transform:uppercase;opacity:.85;">Ciclo Total (Meta ≤ ${CYCLE_SLA_LIMIT_MIN}m)</span>
                   <div class="sla-ring sla-ring-${cycle.severity.toLowerCase()}" data-sla-ring="${esc(f.etapa_inicio)}" data-sla-offset="${cycle.priorSec}">
                     <svg class="sla-ring-svg" viewBox="0 0 104 104" aria-hidden="true">
                       <circle class="sla-ring-track" cx="52" cy="52" r="46"></circle>
@@ -1959,17 +1979,17 @@ const Frota = (() => {
 
                 <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center;">
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'EM_ROTA' ? '#F59E0B' : 'var(--border)'};">
-                    <div style="font-size:.66rem;opacity:.75;font-weight:700;">1. SAÍDA</div>
+                    <div style="font-size:.66rem;opacity:.75;font-weight:600;">1. SAÍDA</div>
                     <strong style="font-size:.88rem;">${cycle.transitoMin} min</strong>
                     <div class="pending-track" style="height:5px;margin-top:5px;"><span style="width:${Math.min(100, Math.round((cycle.transitoMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:#F59E0B;"></span></div>
                   </div>
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'DESCARREGANDO' ? '#A855F7' : 'var(--border)'};">
-                    <div style="font-size:.66rem;opacity:.75;font-weight:700;">2. DESCARGA</div>
+                    <div style="font-size:.66rem;opacity:.75;font-weight:600;">2. DESCARGA</div>
                     <strong style="font-size:.88rem;color:${cycle.descargaMin >= 25 ? '#FCA5A5' : 'inherit'};">${cycle.descargaMin} min</strong>
                     <div class="pending-track" style="height:5px;margin-top:5px;"><span style="width:${Math.min(100, Math.round((cycle.descargaMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:#A855F7;"></span></div>
                   </div>
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'RETORNANDO' ? '#2DD4BF' : 'var(--border)'};">
-                    <div style="font-size:.66rem;opacity:.75;font-weight:700;">3. RETORNO</div>
+                    <div style="font-size:.66rem;opacity:.75;font-weight:600;">3. RETORNO</div>
                     <strong style="font-size:.88rem;">${cycle.retornoMin} min</strong>
                     <div class="pending-track" style="height:5px;margin-top:5px;"><span style="width:${Math.min(100, Math.round((cycle.retornoMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:#2DD4BF;"></span></div>
                   </div>
@@ -1984,7 +2004,7 @@ const Frota = (() => {
                 ${isWaiting
                   ? `<span>${startedAt ? `🅿️ Estacionada às <strong>${startedAt}</strong>` : '⏳ Aguardando início de turno'}</span>`
                   : `<span>⏱️ Na etapa desde <strong>${startedAt || '--:--'}</strong></span>
-                     <strong style="font-family:monospace;font-size:.95rem;" data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong>`}
+                     <strong style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:.95rem;" data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong>`}
               </div>`;
 
             const canCharge = cycle.isTrackedCycle && (cycle.severity === 'CRITICAL' || cycle.severity === 'WARN');
@@ -1994,9 +2014,9 @@ const Frota = (() => {
                 <!-- Cabeçalho do Card: Frota + Status -->
                 <div>
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <strong style="font-size:1.12rem;letter-spacing:-0.01em;">🚛 ${esc(f.frota)}</strong>
-                    <span style="padding:4px 9px;border-radius:999px;font-size:.74rem;font-weight:800;background:${st.bg};color:${st.color};">
-                      ${st.icon} ${st.label}
+                    <strong style="font-size:1.12rem;letter-spacing:-0.01em;">${iconSvg('truck', 18)} ${esc(f.frota)}</strong>
+                    <span style="padding:4px 9px;border-radius:999px;font-size:.74rem;font-weight:600;background:${st.bg};color:${st.color};">
+                      ${iconSvg(st.icon, 14)} ${st.label}
                     </span>
                   </div>
 
@@ -2005,23 +2025,23 @@ const Frota = (() => {
                   <!-- Motorista / Último Turno -->
                   <div style="font-size:.86rem;margin-top:8px;">
                     ${f.motorista_atual
-                      ? `👷 <strong>${esc(f.motorista_atual)}</strong> <span style="opacity:.78;">(${esc(f.turno_atual)})</span>`
+                      ? `${iconSvg('hard-hat', 14)} <strong>${esc(f.motorista_atual)}</strong> <span style="opacity:.78;">(${esc(f.turno_atual)})</span>`
                       : `⏳ <em>Livre no pátio</em>${f.ultimo_motorista ? ` · Último: <strong>${esc(f.ultimo_motorista)}</strong> (${esc(f.ultimo_turno || '')})` : ''}`}
                   </div>
 
                   <!-- Localização, Destino e Ponto de Referência -->
                   <div style="font-size:.85rem;margin-top:5px;line-height:1.4;">
-                    📍 Local: <strong>${esc(f.local_atual)}</strong>
-                    ${f.destino ? `<br>🎯 Destino: <strong>${esc(f.destino)}</strong>` : ''}
-                    ${f.ponto_referencia ? `<br>🏷️ Ref.: <em>${esc(f.ponto_referencia)}</em>` : ''}
+                    ${iconSvg('map-pin', 14)} Local: <strong>${esc(f.local_atual)}</strong>
+                    ${f.destino ? `<br>${iconSvg('target', 14)} Destino: <strong>${esc(f.destino)}</strong>` : ''}
+                    ${f.ponto_referencia ? `<br>${iconSvg('tag', 14)} Ref.: <em>${esc(f.ponto_referencia)}</em>` : ''}
                   </div>
 
                   <!-- Ocorrências / Observações -->
                   ${cycle.occurrences.length > 0
                     ? `<div style="margin-top:7px;padding:7px 9px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.35);font-size:.78rem;color:#FCD34D;">
-                        ⚠️ ${esc(cycle.occurrences[cycle.occurrences.length - 1])}
+                        ${iconSvg('triangle-alert', 14)} ${esc(cycle.occurrences[cycle.occurrences.length - 1])}
                       </div>`
-                    : (f.observacao ? `<div style="margin-top:7px;font-size:.78rem;color:#F59E0B;">⚠️ ${esc(f.observacao)}</div>` : '')}
+                    : (f.observacao ? `<div style="margin-top:7px;font-size:.78rem;color:#F59E0B;">${iconSvg('triangle-alert', 14)} ${esc(f.observacao)}</div>` : '')}
 
                   <!-- Bloco de Tempos (3 Etapas ou Tempo Parado) -->
                   ${threeStagesBlockHtml}
@@ -2040,14 +2060,14 @@ const Frota = (() => {
                       data-delay-total="${cycle.totalMin}"
                       data-delay-stage="${esc(cycle.bottleneckStage)}"
                       class="button button-danger" style="flex:1;min-height:40px;font-size:.8rem;">
-                      🚨 Cobrar Atraso
+                      ${iconSvg('siren', 16)} Cobrar Atraso
                     </button>` : ''}
                   ${isMaint ? `
                     <button type="button" data-liberar-frota="${esc(f.frota)}" class="button button-cyan" style="flex:1;min-height:40px;font-size:.8rem;">
-                      🔧 Liberar Frota
+                      ${iconSvg('wrench', 16)} Liberar Frota
                     </button>` : (!isWaiting ? `
                     <button type="button" data-forcar-passagem="${esc(f.frota)}" data-frota-local="${esc(f.local_atual)}" class="button button-ghost" style="flex:1;min-height:40px;font-size:.78rem;" title="Destravar frota caso o motorista tenha esquecido a passagem de turno">
-                      🔓 Encerrar Turno
+                      ${iconSvg('lock-open', 16)} Encerrar Turno
                     </button>` : '')}
                 </div>
               </div>`;
@@ -2059,7 +2079,7 @@ const Frota = (() => {
         <article class="card" style="border:1px solid rgba(239,68,68,.45);">
           <div class="card-header">
             <div>
-              <h3 class="card-title">🚨 Viagens Encerradas Acima de ${CYCLE_SLA_LIMIT_MIN} min (${stats.delayedTrips.length})</h3>
+              <h3 class="card-title">${iconSvg('siren', 18)} Viagens Encerradas Acima de ${CYCLE_SLA_LIMIT_MIN} min (${stats.delayedTrips.length})</h3>
               <p class="card-sub">Histórico de gargalos e motivos cobrados no turno.</p>
             </div>
           </div>
@@ -2067,7 +2087,7 @@ const Frota = (() => {
             ${stats.delayedTrips.slice().reverse().map((dt) => `
               <div style="padding:11px 12px;border-radius:12px;border:1px solid rgba(239,68,68,.38);background:rgba(239,68,68,.07);font-size:.84rem;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <strong>🚛 ${esc(dt.frota)} · 👷 ${esc(dt.motorista)}</strong>
+                  <strong>${iconSvg('truck', 14)} ${esc(dt.frota)} · ${iconSvg('hard-hat', 14)} ${esc(dt.motorista)}</strong>
                   <span class="status-tag void">Total: ${dt.total} min</span>
                 </div>
                 <div style="font-size:.78rem;opacity:.88;margin-top:4px;">
@@ -2077,7 +2097,7 @@ const Frota = (() => {
                   Gargalo principal: <strong>${esc(dt.maiorEtapa)}</strong>
                 </div>
                 <div style="font-size:.8rem;margin-top:4px;color:#FCD34D;">
-                  📝 ${esc(dt.justificativa)}
+                  ${iconSvg('file-text', 14)} ${esc(dt.justificativa)}
                 </div>
               </div>`).join('')}
           </div>
@@ -2085,7 +2105,7 @@ const Frota = (() => {
 
       <article class="card">
         <div class="card-header">
-          <h3 class="card-title">🏆 Desempenho Individual & Lead Time por Motorista</h3>
+          <h3 class="card-title">${iconSvg('trophy', 18)} Desempenho Individual & Lead Time por Motorista</h3>
         </div>
         <div class="table-wrap" style="margin-top:10px;">
           <table class="data-table">
@@ -2108,7 +2128,7 @@ const Frota = (() => {
                 const rowMeta = r.meta || stats.meta;
                 return `
                 <tr>
-                  <td><strong>${i === 0 ? '🥇 1º' : i === 1 ? '🥈 2º' : i === 2 ? '🥉 3º' : `${i + 1}º`}</strong></td>
+                  <td><strong>${i + 1}º</strong></td>
                   <td><strong>${esc(r.motorista)}</strong></td>
                   <td><strong>${r.concluidas}/${rowMeta}</strong>${r.emCurso > 0 ? ` <small>(+${r.emCurso} em curso)</small>` : ''}</td>
                   <td>${r.avgCarreg !== null ? `${r.avgCarreg} min` : '--'}</td>
@@ -2116,7 +2136,7 @@ const Frota = (() => {
                   <td>${r.avgDescarga !== null ? `${r.avgDescarga} min` : '--'}</td>
                   <td>${r.avgRetorno !== null ? `${r.avgRetorno} min` : '--'}</td>
                   <td><strong>${r.avgTotal !== null ? `${r.avgTotal} min` : '--'}</strong></td>
-                  <td>${r.atrasos50 > 0 ? `<span style="color:#FCA5A5;font-weight:800;">🚨 ${r.atrasos50}</span>` : '0'}</td>
+                  <td>${r.atrasos50 > 0 ? `<span style="color:#FCA5A5;font-weight:600;">${iconSvg('siren', 12)} ${r.atrasos50}</span>` : '0'}</td>
                   <td>
                     <span class="status-tag ${r.concluidas >= rowMeta ? 'ok' : ''}">
                       ${r.concluidas >= rowMeta ? 'META BATIDA' : (r.concluidas > 0 || r.emCurso > 0 ? 'EM ANDAMENTO' : 'AGUARDANDO')}
@@ -2131,13 +2151,13 @@ const Frota = (() => {
 
       <article class="card">
         <div class="card-header">
-          <h3 class="card-title">⚠️ Ocorrências & Justificativas Registradas no Turno (${stats.totalOccurrences})</h3>
+          <h3 class="card-title">${iconSvg('triangle-alert', 18)} Ocorrências & Justificativas Registradas no Turno (${stats.totalOccurrences})</h3>
         </div>
         <div style="display:grid;gap:8px;margin-top:10px;">
           ${stats.occurrenceLogs.length ? stats.occurrenceLogs.slice().reverse().map((log) => `
             <div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.06);font-size:.84rem;">
               <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <strong>🚛 ${esc(log.frota)} · 👷 ${esc(log.motorista)}</strong>
+                <strong>${iconSvg('truck', 14)} ${esc(log.frota)} · ${iconSvg('hard-hat', 14)} ${esc(log.motorista)}</strong>
                 <span style="opacity:.78;font-size:.76rem;">${esc(log.turno)} · ${esc(log.rota)}</span>
               </div>
               <div style="margin-top:4px;color:#F59E0B;">${esc(log.texto)}</div>
@@ -2173,6 +2193,14 @@ const Frota = (() => {
         action: 'salvar_config_frota',
         turno: targetShift,
         meta_viagens_turno: val
+      });
+    });
+    document.getElementById('btnSalvarMetaDiaFrota')?.addEventListener('click', () => {
+      const val = Number(document.getElementById('frotaMetaDiaInput')?.value) || 56;
+      runAction({
+        action: 'salvar_config_frota',
+        turno: targetShift,
+        meta_viagens_dia: val
       });
     });
 
@@ -2233,7 +2261,7 @@ const Frota = (() => {
         `📍 Maior retenção: *${t.bottleneckStage}*`,
         `Qual o status atual e motivo do atraso para retorno?`
       ].join('\n');
-      copyTextToClipboard(msg).then(() => toast('📋 Mensagem de cobrança copiada! Cole no WhatsApp.'));
+      copyTextToClipboard(msg).then(() => toast('Mensagem de cobrança copiada! Cole no WhatsApp.'));
     });
 
     document.getElementById('btnSaveDelayReason')?.addEventListener('click', () => {
@@ -2258,7 +2286,7 @@ const Frota = (() => {
         frota: t.frota,
         id_viagem: t.id_viagem,
         ocorrencia: accumulatedOcc
-      }, `🚨 Justificativa de atraso salva para ${t.frota}!`);
+      }, `Justificativa de atraso salva para ${t.frota}!`);
     });
 
     document.querySelectorAll('[data-liberar-frota]').forEach((btn) => {
@@ -2334,7 +2362,7 @@ const Frota = (() => {
     render();
   }
 
-  return { init, updateFromSnapshot, render, getFleetAttention: computeFleetAttention };
+  return { init, updateFromSnapshot, render, getFleetAttention: computeFleetAttention, getMetaForShift, getMetaDiaForShift, computeShiftStats };
 })();
 
 window.Frota = Frota;

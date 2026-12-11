@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#060A13">
   <title>BYD · Controle Logístico — Entrega de Materiais & Frotas</title>
   <link rel="manifest" href="./manifest.json">
+  <!-- P1: IBM Plex auto-hospedada em fonts.css (woff2 embutido, offline) -->
+  <link rel="stylesheet" href="./fonts.css">
 
   <!-- Ícone e modo tela cheia (Android / Navegadores) -->
   <meta name="mobile-web-app-capable" content="yes">
@@ -25,10 +27,13 @@
     })();
   </script>
   <style>
+    /* P1 (direção 11/12): IBM Plex auto-hospedada — Sans para texto/títulos,
+       Mono para dados/timers/rótulos. font-display swap + cache no SW. */
+    /* Sans é fonte variável (eixo wght 100–700): um arquivo só cobre 400–700. */
+
     :root,
     html[data-theme="dark"] {
       --bg: #060A13;
-      --bg-gradient: radial-gradient(circle at 50% 0%, #0F2347 0%, #060A13 62%);
       --surface: #0D1424;
       --surface-2: #141E33;
       --surface-hover: #1B2842;
@@ -39,6 +44,9 @@
       --muted: #8FA3C4;
       --byd-blue: #1D4ED8;
       --byd-blue-hover: #1E40AF;
+      --byd-blue-soft: rgba(29, 78, 216, 0.18);
+      --byd-blue-border: rgba(59, 130, 246, 0.45);
+      --byd-blue-text: #93C5FD;
       --byd-cyan: #00A8E8;
       --byd-cyan-soft: rgba(0, 168, 232, 0.16);
       --byd-cyan-border: rgba(56, 189, 248, 0.42);
@@ -53,13 +61,23 @@
       --warning-text: #FCD34D;
       --topbar-bg: rgb(6, 10, 19);
       --code-bg: #050811;
-      --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.35);
+      /* P4: no escuro elevação é claridade, não sombra — card sem sombra;
+         sombra só em overlay (sheet, toast, login). */
+      --shadow-card: none;
+      --shadow-overlay: 0 24px 60px -20px rgba(0, 0, 0, 0.55);
       --radius: 14px;
+      --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+      --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      /* P6: tokens de tempo — 150 pressão, 200 seleção, 300 painel/tela, 400 máx. */
+      --t-fast: 150ms;
+      --t-med: 200ms;
+      --t-panel: 300ms;
+      --t-large: 400ms;
+      --ease-out: cubic-bezier(0.2, 0, 0, 1);
     }
 
     html[data-theme="light"] {
       --bg: #EEF2F7;
-      --bg-gradient: radial-gradient(circle at 50% 0%, #DBEAFE 0%, #EEF2F7 58%);
       --surface: #FFFFFF;
       --surface-2: #F8FAFC;
       --surface-hover: #EFF6FF;
@@ -70,6 +88,9 @@
       --muted: #475569;
       --byd-blue: #1D4ED8;
       --byd-blue-hover: #1E40AF;
+      --byd-blue-soft: rgba(29, 78, 216, 0.10);
+      --byd-blue-border: rgba(29, 78, 216, 0.38);
+      --byd-blue-text: #1D4ED8;
       --byd-cyan: #0284C7;
       --byd-cyan-soft: rgba(2, 132, 199, 0.10);
       --byd-cyan-border: rgba(2, 132, 199, 0.38);
@@ -85,6 +106,7 @@
       --topbar-bg: rgb(255, 255, 255);
       --code-bg: #F1F5F9;
       --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.07);
+      --shadow-overlay: 0 24px 60px -20px rgba(15, 23, 42, 0.25);
     }
 
     *, *::before, *::after {
@@ -101,8 +123,8 @@
       min-height: 100dvh;
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
-      font-size: 15px;
+      font-family: var(--font-sans);
+      font-size: 14px;
       line-height: 1.45;
       overscroll-behavior-y: none;
       transition: background-color 0.2s ease, color 0.2s ease;
@@ -117,7 +139,7 @@
       align-items: center;
       justify-content: center;
       padding: calc(20px + env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) max(20px, env(safe-area-inset-left, 0px));
-      background: var(--bg-gradient);
+      background: var(--bg);
     }
 
     .login-card {
@@ -125,10 +147,9 @@
       max-width: 430px;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-top: 3px solid var(--byd-cyan);
-      border-radius: 18px;
-      padding: 24px 22px;
-      box-shadow: var(--shadow-card);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: var(--shadow-overlay);
     }
 
     .login-top-row {
@@ -143,12 +164,13 @@
     .brand-badge {
       display: inline-flex;
       align-items: center;
-      font-size: 10.5px;
-      font-weight: 800;
-      letter-spacing: 0.08em;
-      color: var(--byd-cyan-text);
-      background: var(--byd-cyan-soft);
-      border: 1px solid var(--byd-cyan-border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
       padding: 5px 10px;
       border-radius: 999px;
     }
@@ -156,8 +178,8 @@
     .login-title {
       margin: 0 0 6px;
       font-size: 24px;
-      font-weight: 800;
-      letter-spacing: -0.02em;
+      font-weight: 700;
+      letter-spacing: -0.01em;
     }
 
     .login-subtitle {
@@ -176,47 +198,51 @@
     .field-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 10px;
+      gap: 12px;
     }
 
     .field {
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 4px;
     }
 
+    /* P1: rótulo em mono maiúsculo com tracking — a assinatura dos dados. */
     .field > span,
     .field-label {
       display: block;
+      font-family: var(--font-mono);
       font-size: 11px;
-      font-weight: 700;
+      font-weight: 600;
       color: var(--muted);
-      margin-bottom: 5px;
+      margin-bottom: 4px;
       text-transform: uppercase;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.06em;
     }
 
     .field > input,
     .field > select,
     .control {
       width: 100%;
-      min-height: 44px;
+      min-height: 48px;
       padding: 10px 12px;
       border-radius: 10px;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
+      font-family: var(--font-sans);
       font-size: 15px;
-      font-weight: 600;
+      font-weight: 500;
       outline: none;
-      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      transition: border-color var(--t-fast) ease, box-shadow var(--t-fast) ease;
     }
 
+    /* P2: foco é interação — azul, não ciano. */
     .field > input:focus,
     .field > select:focus,
     .control:focus {
-      border-color: var(--byd-cyan);
-      box-shadow: 0 0 0 3px var(--byd-cyan-soft);
+      border-color: var(--byd-blue);
+      box-shadow: 0 0 0 3px var(--byd-blue-soft);
     }
 
     .control:disabled {
@@ -243,17 +269,18 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 8px;
       min-height: 44px;
       padding: 9px 14px;
       border-radius: 10px;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
+      font-family: var(--font-sans);
       font-size: 13.5px;
-      font-weight: 700;
+      font-weight: 600;
       cursor: pointer;
-      transition: transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease;
+      transition: transform var(--t-fast) ease, background-color var(--t-fast) ease, border-color var(--t-fast) ease;
     }
 
     .button:hover:not(:disabled) {
@@ -270,10 +297,13 @@
       cursor: not-allowed;
     }
 
+    /* P2: azul sólido, sem gradiente. P5: ação primária com 52 px (luva). */
     .button-primary {
-      background: linear-gradient(135deg, var(--byd-blue) 0%, #2563EB 100%);
+      background: var(--byd-blue);
       border-color: var(--byd-blue);
       color: #FFFFFF;
+      min-height: 52px;
+      font-size: 14px;
     }
 
     .button-primary:hover:not(:disabled) {
@@ -281,21 +311,55 @@
       border-color: var(--byd-blue-hover);
     }
 
+    /* P2: ciano é só "ao vivo" — o botão secundário vira neutro.
+       A classe fica (sem churn de markup); o visual é o do botão padrão. */
     .button-cyan {
-      background: var(--byd-cyan-soft);
-      border-color: var(--byd-cyan-border);
-      color: var(--byd-cyan-text);
+      background: var(--surface-2);
+      border-color: var(--border);
+      color: var(--text);
     }
 
     .button-cyan:hover:not(:disabled) {
-      border-color: var(--byd-cyan);
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
     }
 
     .button-success {
-      background: linear-gradient(135deg, #15803D 0%, #16A34A 100%);
+      background: var(--success);
       border-color: var(--success);
       color: #FFFFFF;
+      min-height: 52px;
+      font-size: 14px;
     }
+
+    .button-success:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+
+    /* P6: botão trabalhando — spinner no próprio botão, sem linha de status. */
+    .button-loading {
+      pointer-events: none;
+      opacity: 0.85;
+    }
+    .button-spinner {
+      width: 16px;
+      height: 16px;
+      flex: none;
+      border-radius: 50%;
+      border: 2px solid currentColor;
+      border-top-color: transparent;
+      animation: button-spin 700ms linear infinite;
+    }
+    @keyframes button-spin { to { transform: rotate(360deg); } }
+
+    /* P3: ícone Lucide inline (icons.js) — herda a cor do contexto. */
+    .icon { display: inline-block; vertical-align: -3px; flex: none; }
+    .button .icon, .chip .icon { vertical-align: 0; }
+    .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: 1px; flex: none; }
+    .dot-ok { background: #22C55E; }
+    .dot-warn { background: #F59E0B; }
+    .dot-danger { background: #EF4444; }
+    .dot-live { background: var(--byd-cyan); }
 
     .button-danger {
       background: var(--danger-soft);
@@ -329,18 +393,19 @@
       background: var(--topbar-bg);
       border-bottom: 1px solid var(--border);
       padding-top: calc(10px + env(safe-area-inset-top, 0px));
-      padding-right: max(14px, env(safe-area-inset-right, 0px));
+      padding-right: max(16px, env(safe-area-inset-right, 0px));
       padding-bottom: 12px;
-      padding-left: max(14px, env(safe-area-inset-left, 0px));
+      padding-left: max(16px, env(safe-area-inset-left, 0px));
     }
 
+    /* P2: sem gradiente tricolor — linha neutra discreta no topo. */
     .topbar-accent-line {
       position: absolute;
       top: env(safe-area-inset-top, 0px);
       left: 0;
       right: 0;
-      height: 3px;
-      background: linear-gradient(90deg, var(--byd-blue), var(--byd-cyan), #22C55E);
+      height: 2px;
+      background: var(--border-strong);
     }
 
     .topbar-row,
@@ -349,7 +414,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
       flex-wrap: wrap;
     }
 
@@ -366,18 +431,19 @@
     }
 
     .brand-mini {
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: 0.05em;
-      color: var(--byd-cyan-text);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: var(--muted);
     }
 
     .operator-summary {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 8px;
       font-size: 14px;
-      font-weight: 800;
+      font-weight: 600;
       margin-top: 2px;
       min-width: 0;
       flex-wrap: wrap;
@@ -390,14 +456,15 @@
       max-width: 100%;
     }
 
+    /* P2: função é informação, não ação — selo neutro. */
     .user-role {
-      font-size: 10px;
-      font-weight: 800;
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: var(--byd-cyan-soft);
-      border: 1px solid var(--byd-cyan-border);
-      color: var(--byd-cyan-text);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
       flex-shrink: 0;
     }
 
@@ -405,7 +472,7 @@
     .action-row {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 8px;
       flex-wrap: wrap;
       flex-shrink: 0;
     }
@@ -413,16 +480,17 @@
     .shift-pill,
     .sync-pill {
       font-size: 11.5px;
-      font-weight: 800;
+      font-weight: 600;
       padding: 4px 10px;
       border-radius: 999px;
       white-space: nowrap;
     }
 
+    /* P2: turno é informação — neutro. O sync mantém cor de status. */
     .shift-pill {
-      background: rgba(29, 78, 216, 0.16);
-      border: 1px solid rgba(59, 130, 246, 0.45);
-      color: var(--byd-cyan-text);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
     }
 
     .sync-pill {
@@ -446,7 +514,7 @@
     .muted-small,
     .card-sub {
       margin: 0;
-      font-size: 11px;
+      font-size: 12px;
       color: var(--muted);
     }
 
@@ -457,10 +525,9 @@
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
-      padding: 13px 16px;
+      padding: 12px 16px;
       border-radius: var(--radius);
       border: 1px solid var(--border);
-      box-shadow: var(--shadow-card);
     }
 
     .shift-control-card.open {
@@ -476,7 +543,7 @@
     .shift-control-title {
       margin: 0;
       font-size: 14px;
-      font-weight: 800;
+      font-weight: 600;
     }
 
     .shift-control-card.open .shift-control-title {
@@ -488,8 +555,8 @@
     }
 
     .shift-control-sub {
-      margin: 3px 0 0;
-      font-size: 11px;
+      margin: 4px 0 0;
+      font-size: 12px;
       color: var(--text-secondary);
     }
 
@@ -497,13 +564,13 @@
     .main-content {
       max-width: 980px;
       margin: 0 auto;
-      padding: 14px max(14px, env(safe-area-inset-right, 0px)) 14px max(14px, env(safe-area-inset-left, 0px));
+      padding: 16px max(16px, env(safe-area-inset-right, 0px)) 16px max(16px, env(safe-area-inset-left, 0px));
     }
 
     .screen {
       display: none;
       flex-direction: column;
-      gap: 14px;
+      gap: 16px;
     }
 
     @keyframes screen-enter {
@@ -516,21 +583,21 @@
       to { opacity: 1; }
     }
 
-    /* B1 (P3): entrada da tela — fade + translateY(8px), 240 ms. */
+    /* B1 (P3): entrada da tela — fade + translateY(8px). P6: 300 ms. */
     .screen.active {
       display: flex;
-      animation: screen-enter 240ms cubic-bezier(0.2, 0, 0, 1);
+      animation: screen-enter var(--t-panel) var(--ease-out);
     }
 
-    /* B1 (P3): saída da tela anterior — fade de 120 ms antes da troca. */
+    /* B1 (P3): saída da tela anterior — fade antes da troca. P6: 150 ms. */
     .screen-leaving {
       opacity: 0;
-      transition: opacity 120ms cubic-bezier(0.3, 0, 1, 1);
+      transition: opacity var(--t-fast) cubic-bezier(0.3, 0, 1, 1);
     }
 
     /* B1 (P3): cards entram em cascata — stagger de 40 ms, teto 400 ms (--i, teto 10). */
     .screen.entering .card {
-      animation: card-enter 240ms cubic-bezier(0.2, 0, 0, 1) backwards;
+      animation: card-enter var(--t-panel) var(--ease-out) backwards;
       animation-delay: calc(var(--i, 0) * 40ms);
     }
 
@@ -542,25 +609,27 @@
       box-shadow: var(--shadow-card);
     }
 
-    /* B6 (P7): hierarquia de cards — herói e contexto; trabalho é o .card atual.
-       Herói: borda ciano mais presente + sombra maior. A cor de severidade da
-       faixa de atenção vence a borda ciano por especificidade
+    /* P4 (direção 11/12): três tratamentos de superfície.
+       Herói: um degrau mais claro (elevação = claridade), borda mais forte.
+       A cor de severidade da faixa de atenção vence por especificidade
        (.card.attention-* tem 2 classes), então o herói nunca apaga o
-       vermelho/âmbar/roxo do alerta. Contexto: borda mais fraca + sem sombra. */
+       vermelho/âmbar/roxo do alerta.
+       Contexto (quiet): seção aberta com régua — sem caixa, o conteúdo
+       alinha com o resto da tela. */
     .card-hero {
-      border-color: var(--byd-cyan);
-      border-width: 2px;
-      box-shadow: var(--shadow-card), 0 12px 28px rgba(0, 0, 0, 0.18);
+      background: var(--surface-2);
+      border-color: var(--border-strong);
     }
     .card-quiet {
-      border-color: var(--surface-2);
+      background: transparent;
+      border-color: transparent;
       box-shadow: none;
     }
 
     .card-title {
       margin: 0;
-      font-size: 17px;
-      font-weight: 800;
+      font-size: 16px;
+      font-weight: 600;
       letter-spacing: -0.01em;
     }
 
@@ -577,11 +646,12 @@
 
     .meta-badge {
       font-size: 11px;
-      font-weight: 700;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
       color: var(--muted);
       background: var(--surface-2);
       border: 1px solid var(--border);
-      padding: 4px 9px;
+      padding: 4px 8px;
       border-radius: 8px;
     }
 
@@ -593,7 +663,7 @@
     .component-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
-      gap: 10px;
+      gap: 12px;
       margin-top: 12px;
     }
 
@@ -602,24 +672,30 @@
       flex-direction: column;
       align-items: flex-start;
       text-align: left;
-      gap: 6px;
+      gap: 4px;
       padding: 12px;
-      border-radius: 12px;
+      border-radius: 10px;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
+      font-family: var(--font-sans);
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: border-color var(--t-fast) ease, background-color var(--t-fast) ease, transform var(--t-fast) ease;
     }
 
     .component-button:hover:not(:disabled) {
-      border-color: var(--byd-cyan);
+      border-color: var(--border-strong);
     }
 
+    .component-button:active:not(:disabled) {
+      transform: scale(0.98);
+    }
+
+    /* P2: seleção é ação — azul. */
     .component-button.selected {
-      border-color: var(--byd-cyan);
-      background: var(--byd-cyan-soft);
-      box-shadow: 0 0 0 1px var(--byd-cyan);
+      border-color: var(--byd-blue);
+      background: var(--byd-blue-soft);
+      box-shadow: 0 0 0 1px var(--byd-blue);
     }
 
     .component-button:disabled {
@@ -629,19 +705,20 @@
 
     .component-name {
       font-size: 14px;
-      font-weight: 800;
+      font-weight: 600;
     }
 
     .component-target {
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
       color: var(--muted);
     }
 
     .quantity-bar {
       display: grid;
       grid-template-columns: 58px 1fr 58px;
-      gap: 10px;
+      gap: 12px;
       margin-top: 12px;
     }
 
@@ -652,8 +729,10 @@
 
     .quantity-input {
       text-align: center;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
       font-size: 24px;
-      font-weight: 800;
+      font-weight: 600;
       min-height: 52px;
     }
 
@@ -683,16 +762,22 @@
       margin-top: 8px;
     }
 
+    /* P5: chip com 44 px de toque. P6: seleção em 200 ms. */
     .chip {
-      padding: 7px 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 44px;
+      padding: 8px 14px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
-      font-size: 12px;
-      font-weight: 700;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 600;
       cursor: pointer;
-      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
+      transition: background-color var(--t-med) ease, border-color var(--t-med) ease, color var(--t-med) ease, transform var(--t-med) ease;
     }
 
     .chip.selected {
@@ -710,8 +795,8 @@
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 10px;
-      margin-top: 14px;
+      gap: 12px;
+      margin-top: 16px;
       padding-top: 12px;
       border-top: 1px solid var(--border);
     }
@@ -733,72 +818,99 @@
     .submit-grid {
       display: grid;
       grid-template-columns: 1.4fr 1fr;
-      gap: 10px;
-      margin-top: 14px;
+      gap: 12px;
+      margin-top: 16px;
     }
 
     /* LOTES PENDENTES E HISTÓRICO */
+    /* P4: listas com régua — sem caixa dentro de caixa; divisória fina e
+       respiro. Linha de exceção ganha barra lateral de 3 px (.row-exception). */
     .pending-lot,
     .trip-item,
     .history-item,
     .user-row {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
+      background: transparent;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      border-radius: 0;
+      padding: 12px 0;
+    }
+
+    .pending-lot:last-child,
+    .trip-item:last-child,
+    .history-item:last-child,
+    .user-row:last-child {
+      border-bottom: none;
+    }
+
+    .row-exception {
+      border-left: 3px solid var(--danger);
+      padding-left: 12px;
     }
 
     .pending-lot-title {
       margin: 0 0 8px;
       font-size: 14px;
-      font-weight: 800;
-      color: var(--byd-cyan-text);
+      font-weight: 600;
+      color: var(--text);
     }
 
+    /* P5: linha de componente com 56 px de toque. */
     .pending-component {
       width: 100%;
       display: flex;
       flex-direction: column;
+      justify-content: center;
       gap: 6px;
-      padding: 9px 10px;
-      margin-top: 6px;
-      border-radius: 9px;
+      min-height: 56px;
+      padding: 8px 12px;
+      margin-top: 8px;
+      border-radius: 10px;
       border: 1px solid var(--border);
-      background: var(--surface);
+      background: var(--surface-2);
       color: var(--text);
+      font-family: var(--font-sans);
       cursor: pointer;
-      transition: border-color 0.15s ease;
+      transition: border-color var(--t-fast) ease, background-color var(--t-fast) ease, transform var(--t-fast) ease;
     }
 
     .pending-component:hover {
-      border-color: var(--byd-cyan);
+      border-color: var(--border-strong);
+    }
+
+    .pending-component:active {
+      transform: scale(0.99);
+      background: var(--surface-hover);
     }
 
     .pending-component-meta {
       display: flex;
       justify-content: space-between;
       font-size: 12px;
-      font-weight: 700;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
     }
 
     .pending-track {
-      height: 7px;
+      height: 6px;
       border-radius: 999px;
       background: var(--border);
       overflow: hidden;
     }
 
+    /* P2: progresso em cor única, sem gradiente. */
     .pending-track > span {
       display: block;
       height: 100%;
-      background: linear-gradient(90deg, var(--byd-blue), var(--byd-cyan), #22C55E);
+      background: var(--byd-blue);
     }
 
     .trip-item {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
+      min-height: 56px;
     }
 
     .trip-item-title,
@@ -806,34 +918,36 @@
     .user-name {
       margin: 0;
       font-size: 14px;
-      font-weight: 800;
+      font-weight: 600;
     }
 
     .trip-item-meta,
     .history-sub,
     .user-detail {
-      margin: 3px 0 0;
+      margin: 4px 0 0;
       font-size: 12px;
+      font-variant-numeric: tabular-nums;
       color: var(--muted);
     }
 
     .history-top {
       display: flex;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
     }
 
     .history-qty {
       font-size: 14px;
-      font-weight: 800;
-      color: var(--byd-cyan-text);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
     }
 
     .history-actions {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 10px;
+      gap: 12px;
+      margin-top: 12px;
     }
 
     .status-tag,
@@ -841,9 +955,9 @@
     .user-status {
       display: inline-block;
       font-size: 11px;
-      font-weight: 800;
+      font-weight: 600;
       padding: 3px 8px;
-      border-radius: 6px;
+      border-radius: 8px;
     }
 
     /* Revisão mobile (11/12): linha de selos do card de usuário/recurso —
@@ -868,14 +982,17 @@
       color: var(--danger-text);
     }
 
+    /* P2: função é informação — selo neutro; frota mantém o âmbar de atenção. */
     .role-tag {
-      background: rgba(59, 130, 246, 0.16);
-      color: var(--byd-cyan-text);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
     }
 
     .role-tag.admin {
-      background: rgba(168, 85, 247, 0.18);
-      color: #C084FC;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
     }
 
     .role-tag.fleet {
@@ -887,52 +1004,62 @@
     .filter-row {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 10px;
+      gap: 12px;
       margin-top: 12px;
     }
 
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 10px;
+      gap: 16px;
     }
 
+    /* P4: KPI aberto, sem caixa — régua no topo e número como hierarquia.
+       O primeiro KPI da tela é o herói (.kpi-hero, valor maior). */
     .kpi-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-left: 3px solid var(--byd-cyan);
-      border-radius: var(--radius);
-      padding: 14px;
-      box-shadow: var(--shadow-card);
+      background: transparent;
+      border: none;
+      border-top: 2px solid var(--border-strong);
+      border-radius: 0;
+      padding: 12px 0 0;
     }
 
     .kpi-label {
+      font-family: var(--font-mono);
       font-size: 11px;
-      font-weight: 800;
+      font-weight: 600;
+      letter-spacing: 0.06em;
       color: var(--muted);
       text-transform: uppercase;
     }
 
     .kpi-value {
-      font-size: 24px;
-      font-weight: 800;
-      color: var(--byd-cyan-text);
+      font-size: 28px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.1;
+      color: var(--text);
       margin: 4px 0;
     }
 
+    .kpi-hero .kpi-value {
+      font-size: 32px;
+    }
+
     .kpi-sub {
-      font-size: 11px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
       color: var(--muted);
     }
 
     .bilingual-box {
-      margin: 10px 0 0;
+      margin: 12px 0 0;
       padding: 12px;
       border-radius: 10px;
       background: var(--code-bg);
       border: 1px solid var(--border);
       color: var(--text-secondary);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-family: var(--font-mono);
       font-size: 12.5px;
       white-space: pre-wrap;
       overflow-x: auto;
@@ -941,25 +1068,27 @@
     .table-wrap {
       width: 100%;
       overflow-x: auto;
-      margin-top: 10px;
+      margin-top: 12px;
       /* Revisão mobile (11/12): no iOS a barra de rolagem some — o fade na
          borda direita avisa que a tabela rola para o lado (D9/D10). */
       -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
       mask-image: linear-gradient(to right, #000 88%, transparent 100%);
     }
 
+    /* P1: tabela é dado — números tabulares alinhados, cabeçalho-rótulo mono. */
     .audit-table,
     .data-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 12.5px;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
     }
 
     .audit-table th,
     .audit-table td,
     .data-table th,
     .data-table td {
-      padding: 9px 8px;
+      padding: 8px;
       border-bottom: 1px solid var(--border);
       text-align: left;
       white-space: nowrap;
@@ -967,16 +1096,21 @@
 
     .audit-table th,
     .data-table th {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
       color: var(--muted);
-      font-weight: 800;
-      background: var(--surface-2);
+      background: transparent;
+      border-bottom: 2px solid var(--border-strong);
     }
 
     /* CONFIGURAÇÕES */
     .two-col {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 10px;
+      gap: 12px;
     }
 
     .three-col {
@@ -996,11 +1130,12 @@
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 12px;
+      min-height: 56px;
     }
 
     .empty-state {
-      padding: 18px;
+      padding: 24px 16px;
       text-align: center;
       color: var(--muted);
       font-size: 13px;
@@ -1009,27 +1144,27 @@
     }
 
     /* B8 (P8): estado vazio com título + linha + ação. */
-    .empty-state-title { display: block; font-size: 15px; font-weight: 800; color: var(--text); }
+    .empty-state-title { display: block; font-size: 15px; font-weight: 600; color: var(--text); }
     .empty-state-text { margin: 6px 0 12px; }
-    .empty-state-action { min-height: 40px; }
+    .empty-state-action { min-height: 44px; }
 
     /* B9 (P9): splash de abertura — ponte até a primeira tela. */
-    .splash { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: var(--bg); transition: opacity 200ms ease; }
-    .splash-brand { display: flex; flex-direction: column; align-items: center; gap: 10px; animation: splash-in 300ms cubic-bezier(0.2, 0, 0, 1); }
+    .splash { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: var(--bg); transition: opacity var(--t-med) ease; }
+    .splash-brand { display: flex; flex-direction: column; align-items: center; gap: 12px; animation: splash-in var(--t-panel) var(--ease-out); }
     @keyframes splash-in { from { opacity: 0; transform: scale(1.04); } to { opacity: 1; transform: scale(1); } }
     .splash-logo { width: 96px; height: 96px; border-radius: 24px; }
-    .splash-name { font-size: 15px; font-weight: 800; letter-spacing: .14em; color: var(--text); }
+    .splash-name { font-family: var(--font-mono); font-size: 14px; font-weight: 600; letter-spacing: 0.14em; color: var(--text); }
     .splash-sub { font-size: 13px; color: var(--muted); }
     .splash-progress { width: 120px; height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
-    .splash-progress span { display: block; height: 100%; width: 10%; background: var(--byd-cyan); transition: width 200ms ease; }
+    .splash-progress span { display: block; height: 100%; width: 10%; background: var(--byd-blue); transition: width var(--t-med) ease; }
     .splash-status { font-size: 12px; color: var(--muted); }
     .splash-hidden { opacity: 0; pointer-events: none; }
-    .splash-loading .splash-brand { opacity: 0; transition: opacity 200ms ease; }
-    .splash-reveal { animation: screen-enter 240ms cubic-bezier(0.2, 0, 0, 1); }
+    .splash-loading .splash-brand { opacity: 0; transition: opacity var(--t-med) ease; }
+    .splash-reveal { animation: screen-enter var(--t-panel) var(--ease-out); }
 
-    /* B9 (P9): validação visual do login. */
-    .login-field .field-check { display: none; float: right; color: var(--success); font-weight: 800; }
-    .login-field.field-valid .field-check { display: inline-block; animation: field-check-pop 200ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+    /* B9 (P9): validação visual do login. P6: sem overshoot. */
+    .login-field .field-check { display: none; float: right; color: var(--success); font-weight: 700; }
+    .login-field.field-valid .field-check { display: inline-block; animation: field-check-pop var(--t-med) var(--ease-out); }
     .login-field.field-valid .control { border-color: var(--success); }
     .login-field.field-invalid .control { border-color: var(--danger); animation: field-shake 300ms ease; }
     @keyframes field-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-10px); } 40% { transform: translateX(10px); } 60% { transform: translateX(-10px); } 80% { transform: translateX(10px); } }
@@ -1055,7 +1190,7 @@
       gap: 8px;
     }
 
-    /* B1 (P3): pill deslizante da nav — segue o botão ativo em 240 ms. */
+    /* B1 (P3): pill deslizante da nav — segue o botão ativo. P2: azul (seleção). */
     .nav-pill {
       position: absolute;
       top: 0;
@@ -1063,9 +1198,9 @@
       height: 100%;
       width: 0;
       border-radius: 10px;
-      background: var(--byd-cyan-soft);
-      border: 1px solid var(--byd-cyan-border);
-      transition: left 240ms cubic-bezier(0.2, 0, 0, 1), width 240ms cubic-bezier(0.2, 0, 0, 1), opacity 150ms ease;
+      background: var(--byd-blue-soft);
+      border: 1px solid var(--byd-blue-border);
+      transition: left var(--t-panel) var(--ease-out), width var(--t-panel) var(--ease-out), opacity var(--t-fast) ease;
       pointer-events: none;
       z-index: 0;
       opacity: 0;
@@ -1075,13 +1210,14 @@
       position: relative;
       z-index: 1;
       min-width: 0;
-      min-height: 44px;
+      min-height: 48px;
       border-radius: 10px;
       border: 1px solid transparent;
       background: transparent;
       color: var(--muted);
+      font-family: var(--font-sans);
       font-size: 11px;
-      font-weight: 800;
+      font-weight: 600;
       cursor: pointer;
     }
 
@@ -1089,7 +1225,7 @@
     .nav-button.active {
       background: transparent;
       border-color: transparent;
-      color: var(--byd-cyan-text);
+      color: var(--byd-blue-text);
     }
 
     /* B7 (P10): ícones SVG da navegação inferior — stroke 2 px, cor atual.
@@ -1130,11 +1266,11 @@
     .sla-ring { position: relative; width: 104px; height: 104px; flex: none; }
     .sla-ring-svg { width: 104px; height: 104px; transform: rotate(-90deg); display: block; }
     .sla-ring-track { fill: none; stroke: var(--border); stroke-width: 6; }
-    .sla-ring-progress { fill: none; stroke-width: 6; stroke-linecap: round; transition: stroke-dashoffset 1s linear, stroke 240ms ease; }
+    .sla-ring-progress { fill: none; stroke-width: 6; stroke-linecap: round; transition: stroke-dashoffset 1s linear, stroke var(--t-med) ease; }
     .sla-ring-ok .sla-ring-progress { stroke: var(--byd-cyan); }
     .sla-ring-warn .sla-ring-progress { stroke: #F59E0B; }
     .sla-ring-critical .sla-ring-progress { stroke: #EF4444; animation: sla-pulse 1.2s ease-in-out infinite; }
-    .sla-ring-time { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-family: monospace; font-size: 28px; letter-spacing: -1px; font-weight: 900; white-space: nowrap; }
+    .sla-ring-time { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 28px; letter-spacing: -1px; font-weight: 600; white-space: nowrap; }
     .sla-ring-time-long { font-size: 16px; }
     @keyframes sla-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
 
@@ -1142,30 +1278,31 @@
     .sla-pill svg { width: 12px; height: 12px; vertical-align: -2px; }
 
     /* B3 (P2): faixa "Atenção agora". */
-    .attention-strip-host { transition: opacity 200ms ease; }
+    .attention-strip-host { transition: opacity var(--t-med) ease; }
     .attention-strip-host.attention-swapping { opacity: 0; }
-    .attention-strip { animation: attention-enter 240ms cubic-bezier(0.2, 0, 0, 1); }
+    .attention-strip { animation: attention-enter var(--t-panel) var(--ease-out); }
     @keyframes attention-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-    .attention-strip-inner { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .attention-strip-inner { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     .card.attention-critical { border: 2px solid #EF4444; background: rgba(220, 38, 38, .14); }
     .card.attention-warn { border: 2px solid #F59E0B; background: rgba(245, 158, 11, .08); }
     .card.attention-divergence { border: 2px solid #A855F7; background: rgba(168, 85, 247, .10); }
     .card.attention-clear { border: 1px solid rgba(34, 197, 94, .45); background: rgba(34, 197, 94, .07); }
 
-    /* B4 (P5): micro-interações de toque. */
-    .step-btn.step-pop { animation: step-pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1); }
-    @keyframes step-pop { 0% { transform: scale(1); } 40% { transform: scale(1.14); } 100% { transform: scale(1); } }
-    .button.button-success-state { background: #22C55E; border-color: #22C55E; color: #FFFFFF; animation: success-pop 450ms cubic-bezier(0.34, 1.56, 0.64, 1); }
-    @keyframes success-pop { 0% { transform: scale(1); } 40% { transform: scale(1.05); } 100% { transform: scale(1); } }
+    /* B4 (P5): micro-interações de toque. P6: sem bounce/elástico. */
+    .step-btn.step-pop { animation: step-pop var(--t-panel) var(--ease-out); }
+    @keyframes step-pop { 0% { transform: scale(1); } 40% { transform: scale(1.08); } 100% { transform: scale(1); } }
+    .button.button-success-state { background: #22C55E; border-color: #22C55E; color: #FFFFFF; animation: success-pop var(--t-large) var(--ease-out); }
+    @keyframes success-pop { 0% { transform: scale(1); } 40% { transform: scale(1.03); } 100% { transform: scale(1); } }
     .button-success-state svg { flex: none; }
 
-    /* B5 (P4): esqueleto de carregamento. */
+    /* B5 (P4): esqueleto de carregamento — no formato do conteúdo real (P4:
+       linhas com régua e KPIs abertos, sem caixa). */
     #pendingLotsList, #historyList, #cockpitLotsGrid, #cockpitKpiGrid { transition: opacity 180ms ease; }
     #pendingLotsList.content-fading, #historyList.content-fading, #cockpitLotsGrid.content-fading, #cockpitKpiGrid.content-fading { opacity: 0; }
-    .skeleton-wrap { display: grid; gap: 10px; }
-    .skeleton-wrap.skeleton-kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-    .skeleton-row, .skeleton-kpi { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
-    .skeleton-row { display: grid; gap: 8px; }
+    .skeleton-wrap { display: grid; gap: 0; }
+    .skeleton-wrap.skeleton-kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; }
+    .skeleton-row { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+    .skeleton-kpi { display: grid; gap: 8px; padding-top: 12px; border-top: 2px solid var(--border-strong); }
     .skeleton { position: relative; overflow: hidden; border-radius: 6px; background: var(--border); }
     .skeleton::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(128, 128, 128, .14), transparent); transform: translateX(-100%); animation: skeleton-shimmer 1.5s infinite; }
     @keyframes skeleton-shimmer { 100% { transform: translateX(100%); } }
@@ -1174,11 +1311,11 @@
     .sheet-root { position: fixed; inset: 0; z-index: 40; }
     .sheet-root[hidden] { display: none; }
     .sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45); opacity: 0; transition: opacity 200ms ease; }
-    .sheet { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; max-height: 45vh; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-bottom: none; border-top: 3px solid var(--byd-cyan); border-radius: 16px 16px 0 0; box-shadow: var(--shadow-card); transform: translateY(102%); transition: transform 300ms cubic-bezier(0.2, 0, 0, 1), max-height 300ms cubic-bezier(0.2, 0, 0, 1); }
+    .sheet { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; max-height: 45vh; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-bottom: none; border-radius: 16px 16px 0 0; box-shadow: var(--shadow-overlay); transform: translateY(102%); transition: transform var(--t-panel) var(--ease-out), max-height var(--t-panel) var(--ease-out); }
     .sheet-root.sheet-open .sheet-backdrop { opacity: 1; }
     .sheet-root.sheet-open .sheet { transform: translateY(0); }
     .sheet-root.sheet-detent-full .sheet { max-height: 88vh; }
-    .sheet-root.sheet-closing .sheet, .sheet-root.sheet-closing .sheet-backdrop { transition-duration: 200ms; }
+    .sheet-root.sheet-closing .sheet, .sheet-root.sheet-closing .sheet-backdrop { transition-duration: var(--t-med); }
     .sheet-handle { flex: none; display: flex; justify-content: center; padding: 10px 0 6px; cursor: grab; touch-action: none; }
     .sheet-handle span { width: 36px; height: 4px; border-radius: 2px; background: var(--border); }
     .sheet-handle:active { cursor: grabbing; }
@@ -1191,17 +1328,17 @@
       transform: translateX(-50%) translateY(20px);
       z-index: 50;
       max-width: min(92vw, 460px);
-      padding: 11px 16px;
-      border-radius: 12px;
-      background: var(--surface);
-      border: 1px solid var(--byd-cyan);
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
       color: var(--text);
-      box-shadow: var(--shadow-card);
+      box-shadow: var(--shadow-overlay);
       font-size: 13px;
-      font-weight: 700;
+      font-weight: 500;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.2s ease, transform 0.2s ease;
+      transition: opacity var(--t-med) ease, transform var(--t-med) ease;
     }
 
     .toast.visible {
@@ -1268,7 +1405,7 @@
     <div class="login-card">
       <div class="login-top-row">
         <div class="brand-badge">BYD AUTO BRASIL · ENTREGA DE MATERIAIS</div>
-        <button id="loginThemeToggle" class="button button-ghost theme-toggle-btn" type="button" aria-label="Alternar tema">☀️ Claro</button>
+        <button id="loginThemeToggle" class="button button-ghost theme-toggle-btn" type="button" aria-label="Alternar tema"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></svg> Claro</button>
       </div>
       <h1 class="login-title">Acesso ao Cockpit</h1>
       <p class="login-subtitle">Operadores/Gestão: Matrícula + PIN. Motoristas: informe apenas o PIN de 4 dígitos.</p>
@@ -1325,8 +1462,8 @@
       <div class="topbar-actions">
         <span id="lastRefreshLabel" class="muted-small">Aguardando sincronização…</span>
         <div class="action-row">
-          <button id="themeToggleButton" class="button button-ghost theme-toggle-btn" type="button" aria-label="Alternar tema">☀️ Claro</button>
-          <button id="syncButton" class="button button-ghost" type="button">↻ Atualizar</button>
+          <button id="themeToggleButton" class="button button-ghost theme-toggle-btn" type="button" aria-label="Alternar tema"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></svg> Claro</button>
+          <button id="syncButton" class="button button-ghost" type="button"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></svg> Atualizar</button>
           <button id="logoutButton" class="button button-ghost" type="button">Sair</button>
         </div>
       </div>
@@ -1344,8 +1481,8 @@
           <div class="card-header">
             <h2 class="card-title">1. Lote Ativo</h2>
             <div class="action-row">
-              <button id="newBatchButton" class="button button-cyan" type="button">＋ Novo Lote</button>
-              <button id="deleteBatchButton" class="button button-danger" type="button" title="Excluir lote sem lançamentos">🗑️</button>
+              <button id="newBatchButton" class="button button-cyan" type="button"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg> Novo Lote</button>
+              <button id="deleteBatchButton" class="button button-danger" type="button" title="Excluir lote sem lançamentos" aria-label="Excluir lote sem lançamentos"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /><line x1="10" x2="10" y1="11" y2="17" /><line x1="14" x2="14" y1="11" y2="17" /></svg></button>
             </div>
           </div>
 
@@ -1376,11 +1513,11 @@
             <button class="button step-btn" type="button" data-step="+1">+1</button>
             <button class="button step-btn" type="button" data-step="+5">+5</button>
             <button class="button step-btn" type="button" data-step="+10">+10</button>
-            <button id="metaCompleteButton" class="button button-cyan" type="button">✓ COMPLETAR SALDO (0)</button>
+            <button id="metaCompleteButton" class="button button-cyan" type="button"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg> COMPLETAR SALDO (0)</button>
           </div>
 
           <p id="quantityWarning" class="warning-text"></p>
-          <button id="addTripItemButton" class="button button-primary" type="button" style="width:100%;margin-top:10px" disabled>＋ Adicionar Material à Carga</button>
+          <button id="addTripItemButton" class="button button-primary" type="button" style="width:100%;margin-top:12px" disabled><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg> Adicionar Material à Carga</button>
         </article>
 
         <article class="card">
@@ -1410,7 +1547,7 @@
           <div id="fleetChips" class="chip-row"></div>
 
           <div class="photo-box">
-            <label class="button button-ghost" for="photoInput">📷 Anexar Foto (Opcional)</label>
+            <label class="button button-ghost" for="photoInput"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" /><circle cx="12" cy="13" r="3" /></svg> Anexar Foto (Opcional)</label>
             <input id="photoInput" type="file" accept="image/*" capture="environment" hidden>
             <span id="photoHint" class="muted-small">Foto comprimida até 1024 px</span>
             <button id="removePhotoButton" class="button button-danger" type="button" hidden>Remover</button>
@@ -1418,8 +1555,8 @@
           <img id="photoPreview" class="photo-preview" alt="Pré-visualização da evidência">
 
           <div class="submit-grid">
-            <button id="saveRecordButton" class="button button-success" type="button">✓ Gravar Viagem</button>
-            <button id="shareCurrentButton" class="button button-cyan" type="button">📲 WhatsApp</button>
+            <button id="saveRecordButton" class="button button-success" type="button"><svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg> Gravar Viagem</button>
+            <button id="shareCurrentButton" class="button button-cyan" type="button"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" /></svg> WhatsApp</button>
           </div>
         </article>
 
@@ -1443,7 +1580,7 @@
         <article class="card">
           <div class="card-header">
             <h2 class="card-title">Cockpit Gerencial · Entrega de Materiais</h2>
-            <button id="copyChineseReportButton" class="button button-cyan" type="button">📋 Relatório Bilíngue</button>
+            <button id="copyChineseReportButton" class="button button-cyan" type="button"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1" /><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><path d="M12 11h4" /><path d="M12 16h4" /><path d="M8 11h.01" /><path d="M8 16h.01" /></svg> Relatório Bilíngue</button>
           </div>
           <p id="cockpitHeaderMeta" class="muted-small"></p>
           <div class="filter-row">
@@ -1591,7 +1728,7 @@
             </div>
 
             <div class="action-row">
-              <button id="saveResourceButton" class="button button-primary" type="submit">＋ Cadastrar motorista / frota</button>
+              <button id="saveResourceButton" class="button button-primary" type="submit"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg> Cadastrar motorista / frota</button>
               <button id="cancelResourceEditButton" class="button button-ghost" type="button" hidden>Cancelar</button>
             </div>
           </form>
@@ -1660,7 +1797,7 @@
             </div>
 
             <div class="action-row">
-              <button id="createUserButton" class="button button-primary" type="submit">＋ Cadastrar funcionário</button>
+              <button id="createUserButton" class="button button-primary" type="submit"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg> Cadastrar funcionário</button>
               <button id="cancelUserEditButton" class="button button-ghost" type="button" hidden>Cancelar</button>
             </div>
           </form>
@@ -1768,6 +1905,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <script src="./icons.js"></script>
   <script>
     (function () {
       function applyTheme(theme) {
@@ -1777,7 +1915,7 @@
         var metaTheme = document.querySelector('meta[name="theme-color"]');
         if (metaTheme) metaTheme.setAttribute('content', isLight ? '#EEF2F7' : '#060A13');
         document.querySelectorAll('.theme-toggle-btn').forEach(function (btn) {
-          btn.textContent = isLight ? '🌙 Escuro' : '☀️ Claro';
+          btn.innerHTML = (window.iconSvg ? window.iconSvg(isLight ? 'moon' : 'sun', 14) : '') + (isLight ? ' Escuro' : ' Claro');
           btn.title = isLight ? 'Mudar para Modo Escuro (Dark)' : 'Mudar para Modo Claro (White)';
         });
       }
@@ -1792,6 +1930,7 @@
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="./db.js"></script>
+  <script src="./relatorio-png.js"></script>
   <script src="./cockpit.js"></script>
   <script src="./frota.js"></script>
   <script src="./estoque.js"></script>
