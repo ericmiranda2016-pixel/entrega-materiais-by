@@ -586,7 +586,7 @@
 
   function renderSessionHeader() {
     el('operatorSummary').innerHTML = `<span title="${escapeHtml(currentOperator())}">${escapeHtml(currentOperator())}</span>
-      <span class="user-role">${escapeHtml(isCoordinator() ? 'COORDENADOR (somente leitura)' : profile())}</span>`;
+      <span class="user-role">${escapeHtml(isCoordinator() ? 'COORDENADOR' : profile())}</span>`;
     const general = isGeneralAdmin() || isCoordinator();
     el('shiftSummary').hidden = general;
     el('generalShiftSelect').hidden = !general;
@@ -2569,7 +2569,7 @@
           <div class="user-detail">Matrícula ${escapeHtml(user.Matricula)}</div>
         </div>
         <div class="user-badges">
-          <span class="role-tag${isAdminRole ? ' admin' : ''}">${escapeHtml(role === 'COORDENADOR' ? 'Coordenador (somente leitura)' : role)}</span>
+          <span class="role-tag${isAdminRole ? ' admin' : ''}">${escapeHtml(role === 'COORDENADOR' ? 'Coordenador' : role)}</span>
           <span class="user-detail">${escapeHtml(user.Turno_Vinculado || 'Sem turno')}</span>
           <span class="user-status${active ? '' : ' inactive'}">${active ? 'ATIVO' : 'BLOQUEADO'}</span>
         </div>
