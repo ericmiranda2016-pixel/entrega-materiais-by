@@ -1055,14 +1055,31 @@ const DB = (() => {
           }
 
           const stockId = buildStockKeyId(modeloBase, nomeLote, compCatalog.Nome);
-          const saldoRows = await restRequest(`estoque_saldo?select=entrado_total,meta&id=eq.${encodeURIComponent(stockId)}&limit=1`);
+          const saldoRows = await restRequest(`estoque_saldo?select=entrado_total,enviado_total,meta&id=eq.${encodeURIComponent(stockId)}&limit=1`);
           const currentSaldo = Array.isArray(saldoRows) && saldoRows.length ? saldoRows[0] : null;
           const entradoAtual = Number(currentSaldo?.entrado_total) || 0;
           const metaOficial = Number(compCatalog.Meta) || 0;
 
-          if (entradoAtual + qtd > metaOficial && !(payload.forcar_excedente && (isAdmin || isLeader))) {
+          // Teto de entrada: meta, ou o total já enviado ao piso se ele
+          // passou da meta (acerto de divergência "Piso sem Entrada" —
+          // sem isso o acerto era cortado/bloqueado e o furo nunca baixava).
+          let tetoEntrada = metaOficial;
+          if (entradoAtual + qtd > metaOficial) {
+            let enviadoAtual = Number(currentSaldo?.enviado_total) || 0;
+            try {
+              const apRows = await restRequest(
+                `apontamentos?select=qtd_enviada,status&modelo_base=ilike.${encodeURIComponent(modeloBase)}&nome_lote=ilike.${encodeURIComponent(nomeLote)}&componente=ilike.${encodeURIComponent(compCatalog.Nome)}&limit=1000`
+              );
+              const enviadoApont = (Array.isArray(apRows) ? apRows : [])
+                .filter((r) => String(r.status || '').toUpperCase() !== 'ESTORNADO')
+                .reduce((sum, r) => sum + (Number(r.qtd_enviada) || 0), 0);
+              enviadoAtual = Math.max(enviadoAtual, enviadoApont);
+            } catch (_) {}
+            tetoEntrada = Math.max(metaOficial, enviadoAtual);
+          }
+          if (entradoAtual + qtd > tetoEntrada && !(payload.forcar_excedente && (isAdmin || isLeader))) {
             throw apiError(
-              `Quantidade (${entradoAtual + qtd}) ultrapassa a meta do lote (${metaOficial} paletes). Falta receber: ${Math.max(0, metaOficial - entradoAtual)}.`,
+              `Quantidade (${entradoAtual + qtd}) ultrapassa a meta do lote (${metaOficial} paletes). Falta receber: ${Math.max(0, tetoEntrada - entradoAtual)}.`,
               'INVALID_INPUT'
             );
           }

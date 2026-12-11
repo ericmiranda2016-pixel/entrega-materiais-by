@@ -232,6 +232,11 @@ window.Estoque = (() => {
     const emEstoque = entrado - enviado;
     const faltaReceber = Math.max(0, meta - entrado);
     const faltaEnviar = Math.max(0, meta - enviado);
+    // Acerto de divergência: se o piso já recebeu acima da meta, a
+    // entrada faltante passa do teto da meta — o teto de entrada é o
+    // maior entre falta receber e o furo (enviado - entrado). Sem
+    // isso o pré-preenchimento era cortado e a divergência nunca baixava.
+    const tetoEntrada = Math.max(faltaReceber, Math.max(0, enviado - entrado));
     return {
       nome: compCatalog.Nome,
       meta,
@@ -239,7 +244,8 @@ window.Estoque = (() => {
       enviado,
       emEstoque,
       faltaReceber,
-      faltaEnviar
+      faltaEnviar,
+      tetoEntrada
     };
   }
 
@@ -1071,20 +1077,20 @@ window.Estoque = (() => {
 
     const compList = (activeModelObj?.Componentes || []).map((c) =>
       isAvulso
-        ? { nome: c.Nome, meta: 0, entrado: 0, enviado: 0, emEstoque: 0, faltaReceber: 9999, faltaEnviar: 0 }
+        ? { nome: c.Nome, meta: 0, entrado: 0, enviado: 0, emEstoque: 0, faltaReceber: 9999, faltaEnviar: 0, tetoEntrada: 9999 }
         : getComponentMetrics(activeModelName, selectedLot?.Nome_Lote || '', c)
     );
 
     const validSelected = compList.find(
-      (c) => c.nome === state.selectedComponent && (isAvulso || c.faltaReceber > 0)
+      (c) => c.nome === state.selectedComponent && (isAvulso || c.tetoEntrada > 0)
     );
     if (!validSelected) {
-      const firstAvailable = compList.find((c) => isAvulso || c.faltaReceber > 0);
+      const firstAvailable = compList.find((c) => isAvulso || c.tetoEntrada > 0);
       state.selectedComponent = firstAvailable ? firstAvailable.nome : '';
     }
 
     const currentCompMetrics = compList.find((c) => c.nome === state.selectedComponent) || null;
-    const maxAllowed = isAvulso ? 9999 : (currentCompMetrics ? currentCompMetrics.faltaReceber : 0);
+    const maxAllowed = isAvulso ? 9999 : (currentCompMetrics ? currentCompMetrics.tetoEntrada : 0);
     if (!isAvulso && state.quantity > maxAllowed) {
       state.quantity = maxAllowed;
     }
@@ -1232,7 +1238,7 @@ window.Estoque = (() => {
 
         <div class="component-grid" style="grid-template-columns: 1fr;">
           ${compList.length ? compList.map((c) => {
-            const disabled = !isAvulso && c.faltaReceber <= 0;
+            const disabled = !isAvulso && c.tetoEntrada <= 0;
             const selected = c.nome === state.selectedComponent && !disabled;
             const stockStatus = c.emEstoque < 0
               ? `<span style="color:var(--danger-text); font-weight:600;">${iconSvg('triangle-alert', 14)} Estoque: ${c.emEstoque}</span>`
@@ -1277,8 +1283,8 @@ window.Estoque = (() => {
           <button class="button step-btn" type="button" style="width:100%; min-width:0;" data-est-step="+10">+10</button>
         </div>
 
-        <button id="estCompleteBtn" class="button button-cyan" type="button" style="width:100%; margin-top: 8px;" ${isAvulso || !currentCompMetrics || currentCompMetrics.faltaReceber <= 0 ? 'disabled' : ''}>
-          ${iconSvg('check', 16)} COMPLETAR FALTA (${isAvulso ? '—' : (currentCompMetrics?.faltaReceber || 0)} paletes)
+        <button id="estCompleteBtn" class="button button-cyan" type="button" style="width:100%; margin-top: 8px;" ${isAvulso || !currentCompMetrics || currentCompMetrics.tetoEntrada <= 0 ? 'disabled' : ''}>
+          ${iconSvg('check', 16)} COMPLETAR FALTA (${isAvulso ? '—' : (currentCompMetrics?.tetoEntrada || 0)} paletes)
         </button>
 
         <label style="margin-top: 12px; display: block;">
@@ -1429,7 +1435,7 @@ window.Estoque = (() => {
     const completeBtn = document.getElementById('estCompleteBtn');
     if (completeBtn && currentCompMetrics) {
       completeBtn.addEventListener('click', () => {
-        state.quantity = Math.max(0, currentCompMetrics.faltaReceber);
+        state.quantity = Math.max(0, currentCompMetrics.tetoEntrada);
         render();
       });
     }
