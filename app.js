@@ -1931,6 +1931,7 @@
     }
     const button = el('saveRecordButton');
     button.disabled = true;
+    let savedOk = false;
     try {
       const payload = createTripPayload();
       try {
@@ -1958,11 +1959,30 @@
       renderLots();
       refreshViews();
       setLastRefreshTime();
+      savedOk = true;
     } catch (error) {
       showToast(error.message || 'Não foi possível gravar a viagem.', 5000);
     } finally {
-      button.disabled = isCurrentShiftClosedForOperator();
+      // B4 (P5): estado de sucesso (check + verde, 450 ms) só quando gravou.
+      if (savedOk) flashTripSavedState(button);
+      else button.disabled = isCurrentShiftClosedForOperator();
     }
+  }
+
+  // B4 (P5): estado de sucesso do botão de registrar viagem — check
+  // desenhado + verde por 450 ms; depois volta o rótulo original.
+  function flashTripSavedState(button) {
+    if (!button) return;
+    if (button._savedTimer) window.clearTimeout(button._savedTimer);
+    if (button._savedOriginalHtml === undefined) button._savedOriginalHtml = button.innerHTML;
+    button.disabled = true;
+    button.classList.add('button-success-state');
+    button.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg> Viagem gravada!';
+    button._savedTimer = window.setTimeout(() => {
+      button.classList.remove('button-success-state');
+      button.innerHTML = button._savedOriginalHtml;
+      button.disabled = isCurrentShiftClosedForOperator();
+    }, 450);
   }
 
   async function syncNow() {
@@ -3306,6 +3326,12 @@
       if (button && component) {
         quantity = Math.max(0, quantity + Number(button.dataset.step));
         updateQuantityDisplay();
+        // B4 (P5): "pop" de confirmação no step-btn.
+        if (button.classList.contains('step-btn')) {
+          button.classList.remove('step-pop');
+          void button.offsetWidth;
+          button.classList.add('step-pop');
+        }
       }
       if (event.target.closest('#metaCompleteButton') && component) {
         quantity = componentSaldo(lot, component);
