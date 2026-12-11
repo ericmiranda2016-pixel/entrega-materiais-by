@@ -2005,7 +2005,17 @@ const Cockpit = (() => {
           <p class="card-sub" style="margin-top:2px;">Só liderança/suporte/admin. Entra na seção 05 do Relatório do Turno, com tradução automática PT→ZH pelo glossário do app.</p>
         </div>
       </div>
-      <div id="cockpitComplementoFrases" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;"></div>
+      <div id="cockpitComplementoFrases">
+        <label style="display:block;margin-top:10px;">
+          <span class="field-label">Frase pronta (opcional)</span>
+        </label>
+        <div class="frases-prontas-row">
+          <select id="cockpitComplementoFraseSelect" class="control" aria-label="Escolher frase pronta">
+            <option value="">Escolher frase pronta…</option>
+          </select>
+          <button id="cockpitComplementoFraseInsert" class="button button-cyan" type="button" disabled>Inserir frase</button>
+        </div>
+      </div>
       <label style="display:block;margin-top:10px;">
         <span class="field-label">Complemento do turno (editável antes de gerar o PNG)</span>
         <textarea id="cockpitComplementoInput" class="control" rows="3" maxlength="600"
@@ -2016,15 +2026,46 @@ const Cockpit = (() => {
       <p id="cockpitComplementoAviso" class="muted-small" style="margin-top:4px;color:var(--danger-text);"></p>`;
     anchor.parentNode.insertBefore(card, anchor);
 
-    const frasesHost = card.querySelector('#cockpitComplementoFrases');
-    window.RelatorioPng.FRASES_PRONTAS.forEach((frase, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'button button-ghost';
-      btn.style.fontSize = '.78rem';
-      btn.textContent = frase.pt;
-      btn.addEventListener('click', () => insertFrasePronta(idx));
-      frasesHost.appendChild(btn);
+    // Lista suspensa agrupada por tema (Cockpit enxuto, 11/12/2026):
+    // substitui a grade de 69 botões; inserir usa o mesmo
+    // insertFrasePronta, com os slots {lote}/{n}/{frota} de sempre.
+    const fraseSelect = card.querySelector('#cockpitComplementoFraseSelect');
+    const fraseInsertBtn = card.querySelector('#cockpitComplementoFraseInsert');
+    const TEMAS_FRASES = [
+      ['Prioridade e meta', /prioriz|prioridade|meta|ritmo|urgente|aguardando material/i],
+      ['Passagem e encerramento', /passagem|pendência|encerrado|próximo turno/i],
+      ['Falta de material e equipe', /falta|faltou|faltaram|reforço|equipe|incompleto/i],
+      ['Atrasos, fila e doca', /atras|fila|doca|espera|chuva|pista molhada/i],
+      ['Frota, bateria e manutenção', /frota|rebocador|manuten|bateria|pneu|óleo|motorista/i],
+      ['Estoque e saldo', /estoque|saldo|inventário|cobrar|paletes/i],
+      ['Lote, etiqueta e qualidade', /lote|etiqueta|diverg|qualidade|danificad|conferência|separad/i],
+      ['Segurança e operação', /segurança|proteção|pedestres|velocidade|ocorrência|normal|limpa|organizada/i],
+      ['Sistema e sincronização', /sistema|internet|sincroniza|apontamentos/i]
+    ];
+    const grupos = new Map(TEMAS_FRASES.map(([nome]) => [nome, []]));
+    grupos.set('Outras', []);
+    (window.RelatorioPng.FRASES_PRONTAS || []).forEach((frase, idx) => {
+      const tema = TEMAS_FRASES.find(([, re]) => re.test(frase.pt));
+      grupos.get(tema ? tema[0] : 'Outras').push({ frase, idx });
+    });
+    grupos.forEach((itens, nome) => {
+      if (!itens.length) return;
+      const group = document.createElement('optgroup');
+      group.label = nome;
+      itens.forEach(({ frase, idx }) => {
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = frase.pt;
+        group.appendChild(opt);
+      });
+      fraseSelect.appendChild(group);
+    });
+    fraseSelect.addEventListener('change', () => {
+      fraseInsertBtn.disabled = fraseSelect.value === '';
+    });
+    fraseInsertBtn.addEventListener('click', () => {
+      if (fraseSelect.value === '') return;
+      insertFrasePronta(Number(fraseSelect.value));
     });
 
     card.querySelector('#cockpitComplementoInput')?.addEventListener('input', (e) => {
@@ -2249,6 +2290,12 @@ const Cockpit = (() => {
     maybeShowSkeleton(el('cockpitLotsGrid'), 'rows');
   }
 
+  // Resumo curto visível no bloco recolhível fechado (Cockpit enxuto).
+  function setFoldSummary(id, text) {
+    const elx = el(id);
+    if (elx) elx.textContent = text || '';
+  }
+
   function renderKpis(dayRecords, lots) {
     const grid = el('cockpitKpiGrid');
     if (!grid) return;
@@ -2292,10 +2339,17 @@ const Cockpit = (() => {
     if (!container) return;
 
     if (!lots.length) {
+      setFoldSummary('cockpitLotsSummary', 'nenhum lote');
       setContainerHtml(container, '<div class="empty-state"><strong class="empty-state-title">Nenhum lote no filtro</strong><p class="empty-state-text">Nenhum lote cadastrado ou movimentado para este filtro.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>');
       return;
     }
 
+    const doneCount = lots.filter((lot) => {
+      const meta = lot.totalMeta || lot.items.reduce((acc, c) => acc + c.meta, 0);
+      const sent = lot.items.reduce((acc, c) => acc + c.sent, 0);
+      return meta > 0 && sent >= meta;
+    }).length;
+    setFoldSummary('cockpitLotsSummary', `${lots.length} lote(s) · ${doneCount} concluído(s)`);
     setContainerHtml(container, lots.map((lot) => {
       const sentTotal = lot.items.reduce((s, c) => s + c.sent, 0);
       const recvTotal = lot.items.reduce((s, c) => s + c.received, 0);
@@ -2331,6 +2385,7 @@ const Cockpit = (() => {
     if (!container) return;
 
     if (!dayRecords.length) {
+      setFoldSummary('cockpitModelsSummary', 'sem movimentação');
       container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Sem movimentação</strong><p class="empty-state-text">Nenhuma movimentação registrada na data selecionada.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>';
       return;
     }
@@ -2345,6 +2400,7 @@ const Cockpit = (() => {
     });
 
     const sorted = [...byModel.entries()].sort((a, b) => b[1] - a[1]);
+    setFoldSummary('cockpitModelsSummary', `${sorted.length} modelo(s) · ${grandTotal} paletes`);
     container.innerHTML = sorted.map(([model, qty]) => {
       const pct = grandTotal > 0 ? Math.round((qty / grandTotal) * 100) : 0;
       return `
@@ -2363,6 +2419,7 @@ const Cockpit = (() => {
     if (!container) return;
 
     if (!dayRecords.length) {
+      setFoldSummary('cockpitDriversSummary', 'sem viagens');
       container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Sem viagens</strong><p class="empty-state-text">Sem viagens registradas para calcular produtividade.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>';
       return;
     }
@@ -2377,6 +2434,7 @@ const Cockpit = (() => {
     });
 
     const sorted = [...drivers.entries()].sort((a, b) => b[1].pallets - a[1].pallets);
+    setFoldSummary('cockpitDriversSummary', `${sorted.length} motorista(s)`);
     const topPallets = sorted[0][1].pallets || 1;
 
     container.innerHTML = sorted.map(([driver, info], idx) => {
@@ -2436,6 +2494,7 @@ const Cockpit = (() => {
       ...(lotLines.length ? ['📋 Status dos Lotes & Cobrança (批次进度及催料):', ...lotLines] : ['📋 Status dos Lotes & Cobrança (批次进度及催料): Nenhum lote ativo (无进行中批次)'])
     ].join('\n');
 
+    setFoldSummary('cockpitBilingualSummary', `${totalPallets} paletes · ${totalTrips} viagem(ns)`);
     if ('value' in box) box.value = text;
     else box.textContent = text;
   }
@@ -2445,11 +2504,13 @@ const Cockpit = (() => {
     if (!tbody) return;
 
     if (!allDayRecords.length) {
+      setFoldSummary('cockpitAuditSummary', 'nenhum lançamento');
       tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state"><strong class="empty-state-title">Nenhum lançamento</strong><p class="empty-state-text">Nenhum lançamento encontrado para os filtros selecionados.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div></td></tr>';
       return;
     }
 
     const sorted = allDayRecords.slice().sort((a, b) => String(b.DataHora || '').localeCompare(String(a.DataHora || '')));
+    setFoldSummary('cockpitAuditSummary', `${sorted.length} lançamento(s)`);
     tbody.innerHTML = sorted.map((r) => {
       const isVoid = String(r.Status || '').toUpperCase() === 'ESTORNADO';
       return `<tr>

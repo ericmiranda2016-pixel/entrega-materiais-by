@@ -3,7 +3,7 @@
  * © 2026 Eric Miranda — responsável pela criação do sistema,
  * desenvolvido para a operação da BYD Auto Brasil.
  */
-const CACHE_NAME = 'byd-entrega-v34';
+const CACHE_NAME = 'byd-entrega-v35';
 const ASSETS = [
   './',
   './index.html',
