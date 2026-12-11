@@ -2061,6 +2061,89 @@ const DB = (() => {
     return readArray(RELATORIOS_TURNO_CACHE_KEY, []);
   }
 
+  // A5 — progresso dos lotes a partir do banco. O snapshot online passa a
+  // carregar Progresso_Lotes calculado de apontamentos + estoque_saldo;
+  // o localStorage vira só cache (o app já usa snapshot.Progresso_Lotes
+  // quando ele existe — mergeSnapshotProgress — e o offlineSnapshot o
+  // devolve do cache quando sem rede). Sem tabela nova.
+  function progressLotKey(modelo, nomeLote) {
+    return `${String(modelo || '').trim().toUpperCase()}|${String(nomeLote || '').trim().toLocaleLowerCase('pt-BR')}`;
+  }
+
+  function recordDateStr(record) {
+    const match = String(record.Data_Ref || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (match) return `${match[1]}-${match[2]}-${match[3]}`;
+    const d = new Date(record.DataHora || '');
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (v) => String(v).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function buildProgressoLotes(models, lots, records, estoqueSaldo) {
+    const pad = (v) => String(v).padStart(2, '0');
+    const now = new Date();
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const modelByKey = new Map((models || []).map((m) => [String(m.Modelo_Base || '').trim().toUpperCase(), m]));
+    const saldoByKey = new Map();
+    (estoqueSaldo || []).forEach((s) => {
+      const key = `${String(s.Modelo_Base || '').trim().toUpperCase()}|${String(s.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}|${String(s.Componente || '').trim().toLocaleLowerCase('pt-BR')}`;
+      saldoByKey.set(key, s);
+    });
+    const sentByKey = new Map();
+    (records || []).forEach((r) => {
+      if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
+      const key = `${String(r.Modelo_Base || '').trim().toUpperCase()}|${String(r.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}|${String(r.Componente || '').trim().toLocaleLowerCase('pt-BR')}`;
+      sentByKey.set(key, (sentByKey.get(key) || 0) + (Number(r.Qtd_Enviada) || 0));
+    });
+    const groups = new Map();
+    function ensure(nome, modelo, lot) {
+      const key = progressLotKey(modelo, nome);
+      if (!groups.has(key)) {
+        const definition = modelByKey.get(String(modelo || '').trim().toUpperCase());
+        const components = Array.isArray(definition?.Componentes) ? definition.Componentes : [];
+        groups.set(key, {
+          ID_Lote: (lot && lot.ID_Lote) || '',
+          Nome_Lote: String(nome || '').trim(),
+          Modelo_Base: String(modelo || '').trim(),
+          Turno_Vinculado: (lot && lot.Turno_Vinculado) || '',
+          Data_Criacao: (lot && lot.Data_Criacao) || '',
+          Itens: components.map((c) => ({
+            Componente: String(c.Nome || '').trim(),
+            Meta: Number(c.Meta) || 0,
+            Enviado: 0,
+            Saldo: Number(c.Meta) || 0
+          })),
+          MovidoHoje: false
+        });
+      }
+      return groups.get(key);
+    }
+    (lots || []).forEach((lot) => ensure(lot.Nome_Lote, lot.Modelo_Base, lot));
+    (records || []).forEach((r) => {
+      const progress = ensure(r.Nome_Lote, r.Modelo_Base, null);
+      if (recordDateStr(r) === today) progress.MovidoHoje = true;
+    });
+    return [...groups.values()].map((progress) => {
+      progress.Itens.forEach((item) => {
+        const key = `${String(progress.Modelo_Base || '').trim().toUpperCase()}|${String(progress.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}|${String(item.Componente || '').trim().toLocaleLowerCase('pt-BR')}`;
+        const saldo = saldoByKey.get(key);
+        // Enviado_Total do saldo é cumulativo (o trigger recalcula do
+        // zero); a soma dos apontamentos do snapshot é só a janela
+        // (3 dias gestão / 2 dias motorista) e subcontaria lotes
+        // antigos. Sem linha de saldo, soma os apontamentos.
+        const fromSaldo = saldo ? (Number(saldo.Enviado_Total) || 0) : 0;
+        const fromRecords = sentByKey.get(key) || 0;
+        item.Enviado = Math.max(fromSaldo, fromRecords);
+        item.Saldo = Math.max(0, (Number(item.Meta) || 0) - item.Enviado);
+      });
+      progress.Total_Meta = progress.Itens.reduce((s, i) => s + (Number(i.Meta) || 0), 0);
+      progress.Total_Enviado = progress.Itens.reduce((s, i) => s + (Number(i.Enviado) || 0), 0);
+      progress.Total_Saldo = progress.Itens.reduce((s, i) => s + (Number(i.Saldo) || 0), 0);
+      progress.Concluido = progress.Total_Meta > 0 && progress.Total_Enviado >= progress.Total_Meta;
+      return progress;
+    });
+  }
+
   function offlineSnapshot() {
     return {
       Config_Usuarios: getCachedUsers(),
@@ -2172,6 +2255,8 @@ const DB = (() => {
         const estoqueSaldo = isDriver ? getCachedEstoqueSaldo() : (estoqueSaldoData || []).map(mapEstoqueSaldoRow);
         const passagensTurno = isDriver ? getCachedPassagens() : (passagensTurnoData || []).map(mapPassagemTurnoRow);
         const relatoriosTurno = isDriver ? getCachedRelatorios() : (relatoriosTurnoData || []).map(mapRelatorioTurnoRow);
+        // A5: progresso calculado no sync, do banco — vira a fonte no app.
+        const progressoLotes = buildProgressoLotes(models, lots, records, estoqueSaldo);
 
         if (!skipHeavyRecords) {
           localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
@@ -2207,6 +2292,7 @@ const DB = (() => {
           Estoque_Saldo: estoqueSaldo,
           Passagens_Turno: passagensTurno,
           Relatorios_Turno: relatoriosTurno,
+          Progresso_Lotes: progressoLotes,
           offline: false
         };
       } catch (err) {
