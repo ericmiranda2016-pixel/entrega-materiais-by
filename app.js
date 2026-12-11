@@ -471,6 +471,77 @@
     };
   }
 
+  // B9 (P9): splash de abertura — ponte até a primeira tela.
+  let splashReady = false;
+  let splashHidden = false;
+  let splashBrandTimer = null;
+
+  // B9 (P9): barra de progresso real do boot — só avança quando o trabalho acontece.
+  function setSplashStage(percent, status) {
+    const bar = document.getElementById('splashProgressBar');
+    const label = document.getElementById('splashStatus');
+    if (bar) bar.style.width = `${percent}%`;
+    if (label) label.textContent = status;
+  }
+
+  function hideSplash() {
+    const splash = document.getElementById('splash');
+    if (!splash || splashHidden) return;
+    splashHidden = true;
+    if (splashBrandTimer) { clearTimeout(splashBrandTimer); splashBrandTimer = null; }
+    // A primeira tela entra com o padrão P3 (fade + translateY 8 px, 240 ms).
+    const first = !el('loginView').hidden ? el('loginView') : el('appShell');
+    if (first) {
+      first.classList.add('splash-reveal');
+      setTimeout(() => first.classList.remove('splash-reveal'), 300);
+    }
+    if (prefersReducedMotion()) { splash.remove(); return; }
+    splash.classList.add('splash-hidden');
+    setTimeout(() => splash.remove(), 200);
+  }
+
+  // B9 (P9): teto de 900 ms para o momento de marca — se o boot demorar,
+  // a splash vira estado de carregamento real (a marca some, a barra fica).
+  // O teto conta a partir do início do app.js (a primeira pintura precede
+  // o parse por dezenas de ms num celular comum).
+  function armSplashBrandCeiling() {
+    if (splashBrandTimer || splashHidden) return;
+    splashBrandTimer = setTimeout(() => {
+      const splash = document.getElementById('splash');
+      const label = document.getElementById('splashStatus');
+      if (splash && !splashReady) {
+        splash.classList.add('splash-loading');
+        if (label) label.textContent = 'Carregando…';
+      }
+    }, 900);
+  }
+
+  // B9 (P9): validação visual do login — borda + shake no inválido, check verde no válido.
+  function setLoginFieldState(input, state) {
+    const label = input.closest('label');
+    if (!label) return;
+    label.classList.remove('field-valid', 'field-invalid');
+    if (!state) return;
+    // Força o reflow para o shake (ou o pop) re-disparar a cada validação.
+    void input.offsetWidth;
+    label.classList.add(state === 'valid' ? 'field-valid' : 'field-invalid');
+  }
+
+  function validateLoginField(input, { strict = false } = {}) {
+    const value = input.value.trim();
+    const isPin = input.id === 'loginPin';
+    const valid = isPin ? /^\d{4}$/.test(value) : value === '' || /^[A-Za-z0-9._-]{3,30}$/.test(value);
+    if (valid) {
+      // Matrícula vazia é neutra (motorista não precisa dela) — sem check verde.
+      setLoginFieldState(input, value === '' ? null : 'valid');
+      return true;
+    }
+    // Enquanto digita, campo incompleto fica neutro; só o blur/submit marca inválido.
+    if (strict && value !== '') setLoginFieldState(input, 'invalid');
+    else setLoginFieldState(input, null);
+    return false;
+  }
+
   function loginError(message) {
     el('loginFeedback').textContent = message;
   }
@@ -486,6 +557,13 @@
     el('loginView').hidden = false;
     el('loginPin').value = '';
     loginError(message);
+    // B9 (P9): primeira tela pronta — a splash some aqui; o estado dos
+    // campos volta a refletir os valores atuais (matrícula mantida, PIN limpo).
+    splashReady = true;
+    setSplashStage(100, 'Pronto');
+    hideSplash();
+    validateLoginField(el('loginMatricula'));
+    validateLoginField(el('loginPin'));
     setTimeout(() => el('loginPin').focus(), 0);
   }
 
@@ -561,6 +639,11 @@
   function showApp() {
     el('loginView').hidden = true;
     el('appShell').hidden = false;
+    // B9 (P9): primeira tela pronta — a splash some aqui, antes do sync
+    // (loadAuthenticatedData), que roda em segundo plano depois dela.
+    splashReady = true;
+    setSplashStage(100, 'Pronto');
+    hideSplash();
     renderAccess();
     if (isDriver()) {
       if (window.Frota && typeof Frota.init === 'function') {
@@ -594,14 +677,17 @@
 
     if (!/^\d{4}$/.test(pin)) {
       loginError('Informe o PIN de exatamente 4 dígitos.');
+      setLoginFieldState(el('loginPin'), 'invalid');
       return;
     }
     if (matricula && !/^[A-Za-z0-9._-]{3,30}$/.test(matricula)) {
       loginError('Informe uma matrícula válida ou deixe vazio se for motorista.');
+      setLoginFieldState(el('loginMatricula'), 'invalid');
       return;
     }
 
     button.disabled = true;
+    button.textContent = 'Entrando…';
     loginError('Validando acesso no banco...');
     try {
       const authenticated = await DB.authenticate({ Matricula: matricula, PIN: pin, Turno: turno });
@@ -618,11 +704,15 @@
       loadGovernanceConfig();
       await loadAuthenticatedData();
     } catch (error) {
-      loginError(error.code === 'INVALID_CREDENTIALS'
-        ? 'Matrícula, PIN ou status inválido.'
-        : error.message || 'Falha ao autenticar.');
+      if (error.code === 'INVALID_CREDENTIALS') {
+        loginError('Matrícula, PIN ou status inválido.');
+        setLoginFieldState(el('loginPin'), 'invalid');
+      } else {
+        loginError(error.message || 'Falha ao autenticar.');
+      }
     } finally {
       button.disabled = false;
+      button.textContent = 'Entrar no Sistema';
     }
   }
 
@@ -3340,6 +3430,15 @@
   function attachEvents() {
     el('loginForm').addEventListener('submit', handleLogin);
     el('loginMatricula').addEventListener('input', updateLoginShiftForUser);
+    // B9 (P9): validação visual ao vivo — check verde quando o campo fica
+    // válido; borda + shake só no blur (campo preenchido e inválido) e no submit.
+    el('loginMatricula').addEventListener('input', () => validateLoginField(el('loginMatricula')));
+    el('loginPin').addEventListener('input', () => validateLoginField(el('loginPin')));
+    el('loginMatricula').addEventListener('blur', () => validateLoginField(el('loginMatricula'), { strict: true }));
+    el('loginPin').addEventListener('blur', () => validateLoginField(el('loginPin'), { strict: true }));
+    // B9 (P9): toque na splash também a dispensa, se a primeira tela já estiver pronta.
+    const splash = document.getElementById('splash');
+    if (splash) splash.addEventListener('click', () => { if (splashReady) hideSplash(); });
     el('logoutButton').addEventListener('click', logout);
     el('syncButton').addEventListener('click', syncNow);
     el('generalShiftSelect').addEventListener('change', changeGeneralShift);
@@ -3499,6 +3598,8 @@
   }
 
   async function restoreSession() {
+    // B9 (P9): segundo estágio do boot — verificação da sessão.
+    setSplashStage(66, 'Verificando sessão…');
     const saved = DB.getSession();
     const valid = saved && saved.Matricula && saved.Nome &&
       ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'LIDER_TURNO', 'ADMIN_GERAL', 'MOTORISTA'].includes(saved.Perfil) &&
@@ -3520,6 +3621,9 @@
   }
 
   function initialize() {
+    // B9 (P9): primeiro estágio do boot — scripts parseados, app iniciando.
+    setSplashStage(33, 'Abrindo…');
+    armSplashBrandCeiling();
     loadGovernanceConfig();
     attachEvents();
     Object.keys(CATALOG).forEach((model) => el('newLotModel').add(new Option(model, model)));
