@@ -495,7 +495,7 @@ const Frota = (() => {
     const label = `Atenção agora · ${scopeLabel}`;
     if (!att || att.kind === 'clear') {
       const n = att ? att.trackedCount : 0;
-      return `<article class="card attention-strip attention-clear">
+      return `<article class="card card-hero attention-strip attention-clear">
         <div class="attention-strip-inner">
           <div>
             <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
@@ -506,7 +506,7 @@ const Frota = (() => {
     }
     const sub = `Saída ${att.transitoMin}m + Descarga ${att.descargaMin}m + Retorno ${att.retornoMin}m · Maior retenção: ${esc(att.bottleneckStage)}`;
     if (att.kind === 'critical') {
-      return `<article class="card attention-strip attention-critical">
+      return `<article class="card card-hero attention-strip attention-critical">
         <div class="attention-strip-inner">
           <div>
             <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${esc(label)}</div>
@@ -517,7 +517,7 @@ const Frota = (() => {
         </div>
       </article>`;
     }
-    return `<article class="card attention-strip attention-warn">
+    return `<article class="card card-hero attention-strip attention-warn">
       <div class="attention-strip-inner">
         <div>
           <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${esc(label)}</div>

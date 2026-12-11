@@ -772,7 +772,7 @@ const Cockpit = (() => {
     const label = `Atenção agora · ${scopeLabel}`;
     if (item.kind === 'clear') {
       const n = item.fleet ? item.fleet.trackedCount : 0;
-      return `<article class="card attention-strip attention-clear">
+      return `<article class="card card-hero attention-strip attention-clear">
         <div class="attention-strip-inner">
           <div>
             <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
@@ -783,7 +783,7 @@ const Cockpit = (() => {
     }
     if (item.kind === 'divergence') {
       const lot = item.lot;
-      return `<article class="card attention-strip attention-divergence">
+      return `<article class="card card-hero attention-strip attention-divergence">
         <div class="attention-strip-inner">
           <div>
             <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
@@ -797,7 +797,7 @@ const Cockpit = (() => {
     const att = item.fleet;
     const sub = `Saída ${att.transitoMin}m + Descarga ${att.descargaMin}m + Retorno ${att.retornoMin}m · Maior retenção: ${escapeHtml(att.bottleneckStage)}`;
     if (item.kind === 'critical') {
-      return `<article class="card attention-strip attention-critical">
+      return `<article class="card card-hero attention-strip attention-critical">
         <div class="attention-strip-inner">
           <div>
             <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
@@ -808,7 +808,7 @@ const Cockpit = (() => {
         </div>
       </article>`;
     }
-    return `<article class="card attention-strip attention-warn">
+    return `<article class="card card-hero attention-strip attention-warn">
       <div class="attention-strip-inner">
         <div>
           <div style="font-size:.72rem;font-weight:800;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>

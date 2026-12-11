@@ -546,6 +546,21 @@
       box-shadow: var(--shadow-card);
     }
 
+    /* B6 (P7): hierarquia de cards — herói e contexto; trabalho é o .card atual.
+       Herói: borda ciano mais presente + sombra maior. A cor de severidade da
+       faixa de atenção vence a borda ciano por especificidade
+       (.card.attention-* tem 2 classes), então o herói nunca apaga o
+       vermelho/âmbar/roxo do alerta. Contexto: borda mais fraca + sem sombra. */
+    .card-hero {
+      border-color: var(--byd-cyan);
+      border-width: 2px;
+      box-shadow: var(--shadow-card), 0 12px 28px rgba(0, 0, 0, 0.18);
+    }
+    .card-quiet {
+      border-color: var(--surface-2);
+      box-shadow: none;
+    }
+
     .card-title {
       margin: 0;
       font-size: 15.5px;
@@ -1240,7 +1255,7 @@
       <section id="operationView" class="screen active">
         <div id="shiftControlBar"></div>
 
-        <article class="card">
+        <article class="card card-hero">
           <div class="card-header">
             <h2 class="card-title">1. Lote Ativo</h2>
             <div class="action-row">
@@ -1330,7 +1345,7 @@
           <div id="pendingLotsList" class="stack"></div>
         </article>
 
-        <article class="card">
+        <article class="card card-quiet">
           <div class="card-header">
             <h2 class="card-title">Histórico do Turno (Hoje)</h2>
           </div>
@@ -1374,12 +1389,12 @@
           <div id="cockpitDriversList" class="stack"></div>
         </article>
 
-        <article class="card">
+        <article class="card card-quiet">
           <h3 class="card-title">Resumo Bilíngue (Português / 中文)</h3>
           <pre id="cockpitBilingualCard" class="bilingual-box"></pre>
         </article>
 
-        <article class="card">
+        <article class="card card-quiet">
           <h3 class="card-title">Auditoria de Lançamentos</h3>
           <div class="table-wrap">
             <table class="audit-table">
