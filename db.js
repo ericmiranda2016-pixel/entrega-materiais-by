@@ -35,6 +35,7 @@ const DB = (() => {
   const CONFIG_FROTA_CACHE_KEY = 'Config_Frota';
   const ENTRADAS_ESTOQUE_CACHE_KEY = 'Entradas_Estoque';
   const ESTOQUE_SALDO_CACHE_KEY = 'Estoque_Saldo';
+  const PASSAGENS_TURNO_CACHE_KEY = 'Passagens_Turno';
 
   const ALLOWED_ROLES = ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA', 'ESTOQUISTA'];
 
@@ -1771,6 +1772,83 @@ const DB = (() => {
         return { ok: true, resources: mapped };
       }
 
+      // ---------------------------------------------------------------------
+      // A3 — PASSAGEM DE TURNO REGISTRADA NO BANCO (passagens_turno)
+      // A passagem sai do localStorage do aparelho e passa a viver no banco,
+      // com confirmação da liderança do turno destino. Status derivado:
+      // confirmado_em vazio = pendente; preenchido = concluída.
+      // ---------------------------------------------------------------------
+      if (payload.action === 'gerar_passagem_turno') {
+        assertPermission(
+          session,
+          () => isEstoquista || isAdmin || isLeader || isSupport,
+          'Apenas Estoquista, Liderança, Suporte ou Admin Geral podem gerar a passagem de turno.'
+        );
+        const dataOperacional = String(payload.Data_Operacional || '').trim();
+        const turnoOrigem = normalizeShiftForSql(payload.Turno_Origem || session.Turno);
+        const turnoDestino = normalizeShiftForSql(payload.Turno_Destino || '');
+        const lotes = Array.isArray(payload.Lotes) ? payload.Lotes : [];
+        const pendencias = Array.isArray(payload.Pendencias) ? payload.Pendencias : [];
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataOperacional)) {
+          throw apiError('Data operacional inválida para a passagem.', 'INVALID_INPUT');
+        }
+        if (turnKey(turnoOrigem) === turnKey(turnoDestino)) {
+          throw apiError('O turno destino deve ser diferente do turno de origem.', 'INVALID_INPUT');
+        }
+        // Uma passagem ativa por (data_operacional, turno_origem): gerar de
+        // novo enquanto há uma pendente não duplica — devolve erro e o
+        // destino continua vendo a passagem original.
+        const existing = await restRequest(
+          `passagens_turno?select=id,gerado_em&data_operacional=eq.${encodeURIComponent(dataOperacional)}&turno_origem=eq.${encodeURIComponent(turnoOrigem)}&confirmado_em=is.null&order=gerado_em.desc&limit=1`
+        );
+        if (Array.isArray(existing) && existing.length) {
+          throw apiError('Já existe uma passagem pendente para este turno e data operacional.', 'DUPLICATE_PASSAGEM');
+        }
+        const actor = `${session.Nome} (${session.Matricula})`;
+        const created = await restRequest('passagens_turno', {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: {
+            data_operacional: dataOperacional,
+            turno_origem: turnoOrigem,
+            turno_destino: turnoDestino,
+            lotes,
+            pendencias,
+            gerado_por: actor
+          }
+        });
+        const row = Array.isArray(created) && created.length ? created[0] : null;
+        return { ok: true, mensagem: 'Passagem registrada no banco.', passagem: row ? mapPassagemTurnoRow(row) : null };
+      }
+
+      if (payload.action === 'confirmar_passagem_turno') {
+        assertPermission(
+          session,
+          () => isAdmin || isLeader || isSupport,
+          'Apenas a liderança do turno destino pode confirmar o recebimento.'
+        );
+        const passagemId = Number(payload.ID_Passagem || payload.id);
+        if (!Number.isInteger(passagemId) || passagemId <= 0) {
+          throw apiError('Passagem inválida para confirmação.', 'INVALID_INPUT');
+        }
+        const found = await restRequest(`passagens_turno?select=*&id=eq.${passagemId}&limit=1`);
+        const current = Array.isArray(found) && found.length ? found[0] : null;
+        if (!current) throw apiError('Passagem não encontrada.', 'NOT_FOUND');
+        if (current.confirmado_em) {
+          throw apiError('Esta passagem já foi confirmada.', 'INVALID_INPUT');
+        }
+        if (!isAdmin && turnKey(current.turno_destino) !== turnKey(session.Turno_Vinculado)) {
+          throw apiError('Você só pode confirmar passagens do seu próprio turno.', 'FORBIDDEN');
+        }
+        const actor = `${session.Nome} (${session.Matricula})`;
+        await restRequest(`passagens_turno?id=eq.${passagemId}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: { confirmado_por: actor, confirmado_em: new Date().toISOString() }
+        });
+        return { ok: true, mensagem: 'Recebimento confirmado.', passagem_id: passagemId };
+      }
+
       throw apiError(`Ação desconhecida: ${payload.action}`, 'INVALID_ACTION');
     } catch (error) {
       if (isAuthorizationError(error)) throw error;
@@ -1842,7 +1920,7 @@ const DB = (() => {
         sent++;
       } catch (error) {
         const isStockAction = ['registrar_entrada', 'estornar_entrada'].includes(payload.action);
-        if (['INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA', 'SHIFT_CLOSED', 'FORBIDDEN'].includes(error.code)) {
+        if (['INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA', 'DUPLICATE_PASSAGEM', 'SHIFT_CLOSED', 'FORBIDDEN'].includes(error.code)) {
           if (isStockAction) {
             // Não descarta silenciosamente ações de estoque: marca com erro visível
             remaining.push({ ...payload, _queueError: error.message || 'Erro de validação na fila.' });
@@ -1899,6 +1977,28 @@ const DB = (() => {
     }));
   }
 
+  // A3 — passagem de turno registrada no banco (passagens_turno).
+  // Status derivado: Confirmado_Em vazio = pendente; preenchido = concluída.
+  function mapPassagemTurnoRow(row) {
+    const r = row || {};
+    return {
+      id: r.id ?? r.ID ?? null,
+      Data_Operacional: r.data_operacional || r.Data_Operacional || '',
+      Turno_Origem: r.turno_origem || r.Turno_Origem || '',
+      Turno_Destino: r.turno_destino || r.Turno_Destino || '',
+      Lotes: Array.isArray(r.lotes) ? r.lotes : (Array.isArray(r.Lotes) ? r.Lotes : []),
+      Pendencias: Array.isArray(r.pendencias) ? r.pendencias : (Array.isArray(r.Pendencias) ? r.Pendencias : []),
+      Gerado_Por: r.gerado_por || r.Gerado_Por || '',
+      Gerado_Em: r.gerado_em || r.Gerado_Em || '',
+      Confirmado_Por: r.confirmado_por || r.Confirmado_Por || '',
+      Confirmado_Em: r.confirmado_em || r.Confirmado_Em || ''
+    };
+  }
+
+  function getCachedPassagens() {
+    return readArray(PASSAGENS_TURNO_CACHE_KEY, []);
+  }
+
   function offlineSnapshot() {
     return {
       Config_Usuarios: getCachedUsers(),
@@ -1913,6 +2013,7 @@ const DB = (() => {
       Config_Frota: getCachedConfigFrota(),
       Entradas_Estoque: getCachedEntradas(),
       Estoque_Saldo: getCachedEstoqueSaldo(),
+      Passagens_Turno: getCachedPassagens(),
       offline: true
     };
   }
@@ -1954,7 +2055,8 @@ const DB = (() => {
           ciclosViagensData,
           configFrotaData,
           entradasEstoqueData,
-          estoqueSaldoData
+          estoqueSaldoData,
+          passagensTurnoData
         ] = await Promise.all([
           skipHeavyRecords
             ? Promise.resolve(getCachedUsers())
@@ -1985,7 +2087,10 @@ const DB = (() => {
             : restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200').catch(() => []),
           isDriver
             ? Promise.resolve([])
-            : restRequest('estoque_saldo?select=*&order=nome_lote.asc').catch(() => [])
+            : restRequest('estoque_saldo?select=*&order=nome_lote.asc').catch(() => []),
+          isDriver
+            ? Promise.resolve([])
+            : restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20').catch(() => [])
         ]);
 
         const users = skipHeavyRecords ? getCachedUsers() : (usersData || []).map(mapUserRow);
@@ -1998,6 +2103,7 @@ const DB = (() => {
         const configFrota = isEstoquista ? getCachedConfigFrota() : parseConfigFrotaRows(configFrotaData);
         const entradasEstoque = isDriver ? getCachedEntradas() : (entradasEstoqueData || []).map(mapEntradaEstoqueRow);
         const estoqueSaldo = isDriver ? getCachedEstoqueSaldo() : (estoqueSaldoData || []).map(mapEstoqueSaldoRow);
+        const passagensTurno = isDriver ? getCachedPassagens() : (passagensTurnoData || []).map(mapPassagemTurnoRow);
 
         if (!skipHeavyRecords) {
           localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
@@ -2009,6 +2115,7 @@ const DB = (() => {
           localStorage.setItem(LOCAL_LOTS_KEY, JSON.stringify(lots));
           localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(entradasEstoque));
           localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(estoqueSaldo));
+          localStorage.setItem(PASSAGENS_TURNO_CACHE_KEY, JSON.stringify(passagensTurno));
         }
         if (!isEstoquista) {
           localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(resources));
@@ -2029,6 +2136,7 @@ const DB = (() => {
           Config_Frota: configFrota,
           Entradas_Estoque: entradasEstoque,
           Estoque_Saldo: estoqueSaldo,
+          Passagens_Turno: passagensTurno,
           offline: false
         };
       } catch (err) {
@@ -2134,6 +2242,7 @@ const DB = (() => {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'ciclos_viagens' }, triggerFastSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'config_frota' }, triggerFastSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'estoque_saldo' }, triggerFastSync)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'passagens_turno' }, triggerFastSync)
         .subscribe((status) => {
           realtimeConnected = status === 'SUBSCRIBED';
           if (realtimeConnected) {
@@ -2200,6 +2309,7 @@ const DB = (() => {
     isShiftClosedForOperator,
     getCachedEntradas,
     getCachedEstoqueSaldo,
+    getCachedPassagens,
     sincronizarLeitura,
     subscribeRealtime,
     stopRealtime,

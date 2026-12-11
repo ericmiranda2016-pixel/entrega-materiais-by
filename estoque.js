@@ -455,9 +455,73 @@ window.Estoque = (() => {
     return items;
   }
 
+  // A3 — passagem registrada no banco (passagens_turno).
+  // O turno destino vem da escala confirmada (A2): A→B, B→C, C→A —
+  // exceto o B de sábado, que entrega para o A de segunda (~31h depois,
+  // sem C no domingo). A data operacional é a do turno de origem.
+  function nextTurno(origem, dataOperacional) {
+    const key = normTurn(origem);
+    if (key === 'Turno B' && dataOperacional) {
+      const d = new Date(`${dataOperacional}T12:00:00`);
+      if (!Number.isNaN(d.getTime()) && d.getDay() === 6) return 'Turno A';
+    }
+    if (key === 'Turno A') return 'Turno B';
+    if (key === 'Turno B') return 'Turno C';
+    return 'Turno A';
+  }
+
+  function getPassagens() {
+    return Array.isArray(state.snapshot?.Passagens_Turno) ? state.snapshot.Passagens_Turno : [];
+  }
+
+  // Passagem pendente endereçada ao turno logado (qualquer data
+  // operacional — a do B de sábado fica ~31h no banco até o A de segunda).
+  function getPendingHandoverForCurrentShift() {
+    const currentShift = getActiveShift();
+    return getPassagens()
+      .filter((p) => !p.Confirmado_Em && normTurn(p.Turno_Destino) === currentShift)
+      .sort((a, b) => String(b.Gerado_Em || '').localeCompare(String(a.Gerado_Em || '')))[0] || null;
+  }
+
+  function canConfirmHandover() {
+    const role = String(state.session?.Perfil || '').toUpperCase();
+    return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO'].includes(role);
+  }
+
+  // Texto do WhatsApp gerado A PARTIR DO REGISTRO no banco (não do
+  // localStorage): mesmos números da passagem gravada, com o nº dela.
+  function buildHandoverTextFromRecord(p) {
+    const lotLines = (Array.isArray(p.Lotes) ? p.Lotes : []).map(
+      (h) =>
+        `• ${h.lote} (${h.modelo}): Estoque ${h.em_estoque} | Falta sair piso: ${h.falta_sair} | Falta receber: ${h.falta_receber} [${h.veredito}]`
+    );
+    const pendLines = (Array.isArray(p.Pendencias) ? p.Pendencias : [])
+      .filter((x) => x.lote)
+      .map((x) => `• ${x.lote} (${x.modelo} · ${x.componente}): furo de ${x.furo} palete(s)`);
+    const obs = (Array.isArray(p.Pendencias) ? p.Pendencias : []).find((x) => x.observacao);
+    const lines = [
+      `🔄 PASSAGEM DE TURNO — ESTOQUE (${p.Turno_Origem} → ${p.Turno_Destino})`,
+      `📅 Data Operacional: ${p.Data_Operacional} | 👷 Responsável: ${p.Gerado_Por}`,
+      `🆔 Passagem #${p.id} registrada no banco${p.Confirmado_Em ? ` · ✅ Confirmada por ${p.Confirmado_Por}` : ' · ⏳ Aguardando confirmação do turno destino'}`,
+      '',
+      ...(lotLines.length
+        ? ['📋 Lotes com saldo pendente para o próximo turno:', ...lotLines]
+        : ['✅ Saldo do piso zerado em todos os lotes — nada pendente para o próximo turno.']),
+      ...(pendLines.length ? ['', '🚨 Divergências (saída > entrada):', ...pendLines] : []),
+      ...(obs ? ['', `📝 Observação: ${obs.observacao}`] : [])
+    ];
+    return lines.join('\n');
+  }
+
   function buildShiftHandoverReportText() {
     const currentShift = getActiveShift();
     const todayStr = operationalDateStr(currentShift);
+    // Se a passagem de hoje já foi registrada no banco, o texto sai do
+    // registro — nunca de uma cópia local divergente.
+    const recorded = getPassagens().find(
+      (p) => normTurn(p.Turno_Origem) === currentShift && String(p.Data_Operacional || '') === todayStr
+    );
+    if (recorded) return buildHandoverTextFromRecord(recorded);
     const handoverLots = getHandoverSummary();
     const divergences = getDivergences();
     const avulsoPool = getAvulsoPool();
@@ -490,25 +554,96 @@ window.Estoque = (() => {
     return lines.join('\n');
   }
 
-  function handleConfirmShiftHandover() {
+  async function handleConfirmShiftHandover() {
     if (state.submitting) return;
     const currentShift = getActiveShift();
     const todayStr = operationalDateStr(currentShift);
     const now = new Date();
     const note = state.handoverNote.trim();
+    const destino = nextTurno(currentShift, todayStr);
+    const lotes = getHandoverSummary().map((h) => ({
+      lote: h.lote,
+      modelo: h.modelo,
+      componente: '',
+      em_estoque: h.emEstoque,
+      falta_sair: h.saldoConcluir,
+      falta_receber: h.faltaReceber,
+      veredito: h.veredito
+    }));
+    const pendencias = getDivergences().map((d) => ({
+      lote: d.Nome_Lote,
+      modelo: d.Modelo_Base,
+      componente: d.Componente,
+      furo: d.Em_Estoque
+    }));
+    if (note) pendencias.push({ observacao: note });
 
-    saveLocalHandover({
-      turno: currentShift,
-      data_ref: todayStr,
-      data_hora: now.toISOString(),
-      responsavel: state.session?.Nome || '',
-      matricula: state.session?.Matricula || '',
-      observacao: note
-    });
+    state.submitting = true;
+    render();
+    try {
+      const res = await DB.sendOrQueue({
+        action: 'gerar_passagem_turno',
+        Data_Operacional: todayStr,
+        Turno_Origem: currentShift,
+        Turno_Destino: destino,
+        Lotes: lotes,
+        Pendencias: pendencias
+      });
+      const passagemId = res?.passagem?.id || null;
+      saveLocalHandover({
+        turno: currentShift,
+        data_ref: todayStr,
+        data_hora: now.toISOString(),
+        responsavel: state.session?.Nome || '',
+        matricula: state.session?.Matricula || '',
+        observacao: note,
+        passagem_id: passagemId,
+        turno_destino: destino
+      });
+      const msg = passagemId
+        ? `🔄 Passagem #${passagemId} registrada no banco (${currentShift} → ${destino})! Informe o PIN para o próximo turno.`
+        : '🔄 Passagem de turno do estoque concluída! Informe o PIN para o próximo turno.';
+      notify(msg);
+      returnToInitialScreen(msg);
+    } catch (err) {
+      state.submitting = false;
+      if (err && err.code === 'NETWORK_ERROR') {
+        // Sem internet: a fila offline do DB guarda a passagem para enviar
+        // ao reconectar; o registro local fica como prova no aparelho.
+        saveLocalHandover({
+          turno: currentShift,
+          data_ref: todayStr,
+          data_hora: now.toISOString(),
+          responsavel: state.session?.Nome || '',
+          matricula: state.session?.Matricula || '',
+          observacao: note,
+          turno_destino: destino
+        });
+        const msg = '🔄 Passagem salva no aparelho (sem internet) — será enviada ao banco ao reconectar. Informe o PIN para o próximo turno.';
+        notify(msg);
+        returnToInitialScreen(msg);
+        return;
+      }
+      notify(err?.message || 'Falha ao registrar a passagem no banco.', true);
+      render();
+    }
+  }
 
-    const msg = `🔄 Passagem de turno do estoque (${currentShift}) concluída! Informe o PIN para o próximo turno.`;
-    notify(msg);
-    returnToInitialScreen(msg);
+  async function handleConfirmReceipt() {
+    const pending = getPendingHandoverForCurrentShift();
+    if (!pending || state.submitting) return;
+    state.submitting = true;
+    render();
+    try {
+      await DB.sendOrQueue({ action: 'confirmar_passagem_turno', ID_Passagem: pending.id });
+      notify(`✅ Recebimento da passagem #${pending.id} confirmado!`);
+      await refreshFromBackend();
+    } catch (err) {
+      notify(err?.message || 'Falha ao confirmar o recebimento.', true);
+    } finally {
+      state.submitting = false;
+      render();
+    }
   }
 
   async function refreshFromBackend() {
@@ -762,6 +897,7 @@ window.Estoque = (() => {
     const divergences = getDivergences();
     const avulsoPool = getAvulsoPool();
     const handoverLots = getHandoverSummary();
+    const pendingHandover = getPendingHandoverForCurrentShift();
     const currentShift = getActiveShift();
     const lock = getLockedShiftInfo();
     const todayStr = operationalDateStr(currentShift);
@@ -835,6 +971,25 @@ window.Estoque = (() => {
           </div>
         ` : ''}
       </article>
+
+      ${pendingHandover ? `
+        <article class="card" style="border-color: var(--byd-cyan);">
+          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+            <h3 class="card-title">🔄 Passagem recebida — ${esc(pendingHandover.Turno_Origem)} → ${esc(pendingHandover.Turno_Destino)}</h3>
+            <span class="meta-badge">Passagem #${pendingHandover.id}</span>
+          </div>
+          <p class="muted-small" style="margin-top:6px;">
+            ${esc(pendingHandover.Data_Operacional)} · por ${esc(pendingHandover.Gerado_Por)} · ${(pendingHandover.Lotes || []).length} lote(s) pendente(s) · ⏳ Aguardando confirmação
+          </p>
+          ${canConfirmHandover() ? `
+            <button type="button" id="estConfirmReceiptBtn" class="button button-success" style="width:100%; margin-top:8px;" ${state.submitting ? 'disabled' : ''}>
+              ✅ Confirmar recebimento
+            </button>
+          ` : `
+            <p class="muted-small" style="margin-top:8px;">Aguardando confirmação da liderança do ${esc(pendingHandover.Turno_Destino)}.</p>
+          `}
+        </article>
+      ` : ''}
 
       <!-- RESUMO RÁPIDO DO PÁTIO -->
       <div class="kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
@@ -1081,6 +1236,8 @@ window.Estoque = (() => {
     });
 
     document.getElementById('estConfirmHandoverBtn')?.addEventListener('click', handleConfirmShiftHandover);
+
+    document.getElementById('estConfirmReceiptBtn')?.addEventListener('click', handleConfirmReceipt);
 
     // Bind de eventos locais
     container.querySelectorAll('[data-est-mode]').forEach((btn) => {
