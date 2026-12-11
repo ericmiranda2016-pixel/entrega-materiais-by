@@ -44,7 +44,7 @@ const DB = (() => {
   const RELATORIOS_TURNO_CACHE_KEY = 'Relatorios_Turno';
   const MOTORISTA_EVENTOS_CACHE_KEY = 'Motorista_Turno_Eventos';
 
-  const ALLOWED_ROLES = ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA', 'ESTOQUISTA'];
+  const ALLOWED_ROLES = ['ADMIN_GERAL', 'COORDENADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA', 'ESTOQUISTA'];
 
   const FALLBACK_SHIFT_CONTROLS = [
     { Turno: 'Turno A', Status: 'ABERTO', Atualizado_Por: 'Sistema', Atualizado_Em: '' },
@@ -601,8 +601,12 @@ const DB = (() => {
       if (/^[ABC]$/i.test(turnValue)) return `Turno ${turnValue.toUpperCase()}`;
       return turnValue || 'Turno B';
     };
-    const linkedTurn = normalizeTurn(source.Turno_Vinculado || user.Turno_Vinculado || source.Turno);
-    const turn = normalizeTurn(source.Turno || (perfil === 'ADMIN_GERAL' ? 'Turno B' : linkedTurn));
+    // COORDENADOR (somente leitura): sem turno vinculado, enxerga A/B/C
+    // e Geral — vínculo forçado TODOS mesmo se o cadastro vier com turno.
+    const linkedTurn = perfil === 'COORDENADOR'
+      ? 'TODOS'
+      : normalizeTurn(source.Turno_Vinculado || user.Turno_Vinculado || source.Turno);
+    const turn = normalizeTurn(source.Turno || (perfil === 'ADMIN_GERAL' ? 'Turno B' : perfil === 'COORDENADOR' ? 'Geral' : linkedTurn));
     return {
       ...source,
       Matricula: matricula,
@@ -705,7 +709,7 @@ const DB = (() => {
     if (!ALLOWED_ROLES.includes(local.Perfil)) {
       throw apiError('Perfil sem permissão de acesso.', 'FORBIDDEN');
     }
-    const selectedTurn = local.Perfil === 'ADMIN_GERAL' ? turno : local.Turno_Vinculado;
+    const selectedTurn = ['ADMIN_GERAL', 'COORDENADOR'].includes(local.Perfil) ? turno : local.Turno_Vinculado;
     return {
       token: `offline-${local.Matricula}-${Date.now()}`,
       localFallback: true,
@@ -783,7 +787,7 @@ const DB = (() => {
       if (!ALLOWED_ROLES.includes(user.Perfil)) {
         throw apiError('Perfil sem permissão de acesso.', 'FORBIDDEN');
       }
-      const selectedTurn = user.Perfil === 'ADMIN_GERAL' ? turno : user.Turno_Vinculado;
+      const selectedTurn = ['ADMIN_GERAL', 'COORDENADOR'].includes(user.Perfil) ? turno : user.Turno_Vinculado;
       if (getApiUrl()) {
         refreshGasTokenSilently(user.Matricula, pin, selectedTurn);
       }
@@ -953,6 +957,12 @@ const DB = (() => {
     const isLeader = role === 'LIDER_TURNO';
     const isSupport = role === 'SUPORTE_TURNO';
     const isEstoquista = role === 'ESTOQUISTA';
+
+    // COORDENADOR é somente leitura de verdade: nenhuma ação de escrita
+    // passa pela camada de dados, mesmo chamada direto (sem botão na UI).
+    if (role === 'COORDENADOR') {
+      throw apiError('Perfil Coordenador é somente leitura: Cockpit, Relatórios e Frotas para acompanhar, sem alterar a operação.', 'FORBIDDEN');
+    }
 
     try {
       if (payload.action === 'test_connection') {
@@ -1796,16 +1806,28 @@ const DB = (() => {
         const original = String(payload.Matricula_Original || '').trim();
         const targetMatricula = String(payload.Matricula || '').trim();
         const targetPerfil = String(payload.Perfil || 'OPERADOR').toUpperCase();
-        const targetTurno = targetPerfil === 'ADMIN_GERAL' ? 'TODOS' : normalizeShiftForSql(payload.Turno_Vinculado);
+        const targetTurno = ['ADMIN_GERAL', 'COORDENADOR'].includes(targetPerfil) ? 'TODOS' : normalizeShiftForSql(payload.Turno_Vinculado);
         const targetAtivo = String(payload.Ativo || 'SIM').toUpperCase();
 
         if (!ALLOWED_ROLES.includes(targetPerfil)) {
           throw apiError('Perfil de acesso inválido.', 'INVALID_INPUT');
         }
 
+        // Só ADMIN_GERAL cadastra/edita COORDENADOR (e ADMIN_GERAL).
+        if (['COORDENADOR', 'ADMIN_GERAL'].includes(targetPerfil) && !isAdmin) {
+          throw apiError('Somente ADMIN_GERAL pode cadastrar ou editar Coordenador.', 'FORBIDDEN');
+        }
         if (isLeader) {
           if (!['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA', 'ESTOQUISTA'].includes(targetPerfil) || turnKey(targetTurno) !== turnKey(session.Turno_Vinculado)) {
             throw apiError('Líder de turno só pode cadastrar ou editar OPERADOR, SUPORTE_TURNO, MOTORISTA ou ESTOQUISTA do seu próprio turno.', 'FORBIDDEN');
+          }
+          // Não pode sequestrar cadastro existente de perfil de gestão
+          // (ex.: transformar um COORDENADOR em OPERADOR do seu turno).
+          const existingMatricula = original || targetMatricula;
+          const existingRows = await restRequest(`usuarios?select=matricula,perfil&matricula=eq.${encodeURIComponent(existingMatricula)}&limit=1`);
+          const existingUser = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
+          if (existingUser && !['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA', 'ESTOQUISTA'].includes(String(existingUser.perfil || '').toUpperCase())) {
+            throw apiError('Líder de turno não pode editar cadastro de Coordenador, Liderança ou Admin Geral.', 'FORBIDDEN');
           }
         }
 
@@ -1867,6 +1889,9 @@ const DB = (() => {
           throw apiError('Cadastro não encontrado.', 'NOT_FOUND');
         }
 
+        if (String(targetUser.perfil || '').toUpperCase() === 'COORDENADOR' && !isAdmin) {
+          throw apiError('Somente ADMIN_GERAL pode excluir cadastro de Coordenador.', 'FORBIDDEN');
+        }
         if (String(targetUser.perfil || '').toUpperCase() === 'ADMIN_GERAL') {
           throw apiError(
             'Usuários com perfil ADMIN_GERAL não podem ser excluídos pelo sistema. Remoção permitida apenas direto no banco de dados.',
@@ -2144,6 +2169,10 @@ const DB = (() => {
   async function sendOrQueue(payload) {
     const activeSession = getSession();
     if (!activeSession) throw apiError('Faça login para continuar.', 'AUTH_REQUIRED');
+    // COORDENADOR somente leitura: nega antes da fila offline também.
+    if (String(activeSession.Perfil || '').toUpperCase() === 'COORDENADOR') {
+      throw apiError('Perfil Coordenador é somente leitura: Cockpit, Relatórios e Frotas para acompanhar, sem alterar a operação.', 'FORBIDDEN');
+    }
     stampDriverEvent(payload, activeSession);
 
     // Nota D7: registrar_entrada e estornar_entrada NÃO entram na trava de turno fechado

@@ -526,7 +526,13 @@ const Frota = (() => {
   // B3 (P2): faixa "Atenção agora" — só liderança, suporte e admin geral (Q3).
   function canSeeAttentionStrip() {
     const perfil = String((state.session && state.session.Perfil) || '').toUpperCase();
-    return ['LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(perfil);
+    return ['LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL', 'COORDENADOR'].includes(perfil);
+  }
+
+  // COORDENADOR: gestão somente leitura — sem metas, cobrança, liberar
+  // frota nem forçar passagem (a camada de dados também nega a escrita).
+  function isReadOnlyCoordinator() {
+    return String((state.session && state.session.Perfil) || '').toUpperCase() === 'COORDENADOR';
   }
 
   // B3 (P2): o item de atenção das frotas a partir de cards já calculados.
@@ -1819,7 +1825,7 @@ const Frota = (() => {
     if (lock.isLocked && lock.lockedTurn) {
       state.manageShift = lock.lockedTurn;
     } else if (!state.manageShift) {
-      state.manageShift = String(s.Perfil || '').toUpperCase() === 'ADMIN_GERAL'
+      state.manageShift = ['ADMIN_GERAL', 'COORDENADOR'].includes(String(s.Perfil || '').toUpperCase())
         ? 'ALL'
         : normTurn(s.Turno || s.Turno_Vinculado || 'Turno B');
     }
@@ -1907,7 +1913,7 @@ const Frota = (() => {
         </div>
       </article>` : '';
 
-    const delayModalHtml = state.delayModalTarget ? `
+    const delayModalHtml = (state.delayModalTarget && !isReadOnlyCoordinator()) ? `
       <article class="card" style="border:2px solid #EF4444;background:var(--surface);">
         <div class="card-header">
           <div>
@@ -1972,7 +1978,7 @@ const Frota = (() => {
         </div>
       </article>
 
-      <details class="card cockpit-fold" data-fold-id="gestao-metas"${state.openFolds.has('gestao-metas') ? ' open' : ''}>
+      <details class="card cockpit-fold" data-fold-id="gestao-metas"${state.openFolds.has('gestao-metas') ? ' open' : ''}${isReadOnlyCoordinator() ? ' hidden style="display:none"' : ''}>
         <summary>
           <span class="cockpit-fold-title">${iconSvg('target', 18)} Configurações de Metas · ${esc(metaLabelTurn)}</span>
           <span class="cockpit-fold-summary">${getMetaForShift(metaLabelTurn)}/motorista · ${getMetaDiaForShift(metaLabelTurn)}/dia</span>
@@ -2107,7 +2113,7 @@ const Frota = (() => {
                      <strong style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:.95rem;" data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong>`}
               </div>`;
 
-            const canCharge = cycle.isTrackedCycle && (cycle.severity === 'CRITICAL' || cycle.severity === 'WARN');
+            const canCharge = !isReadOnlyCoordinator() && cycle.isTrackedCycle && (cycle.severity === 'CRITICAL' || cycle.severity === 'WARN');
 
             return `
               <div style="padding:14px;border-radius:14px;border:2px solid ${cardBorder};background:${cardBg};display:flex;flex-direction:column;justify-content:space-between;gap:8px;box-shadow:var(--shadow-card);">
@@ -2162,7 +2168,7 @@ const Frota = (() => {
                       class="button button-danger" style="flex:1;min-height:40px;font-size:.8rem;">
                       ${iconSvg('siren', 16)} Cobrar Atraso
                     </button>` : ''}
-                  ${isMaint ? `
+                  ${isReadOnlyCoordinator() ? '' : isMaint ? `
                     <button type="button" data-liberar-frota="${esc(f.frota)}" class="button button-cyan" style="flex:1;min-height:40px;font-size:.8rem;">
                       ${iconSvg('wrench', 16)} Liberar Frota
                     </button>` : (!isWaiting ? `
@@ -2171,7 +2177,7 @@ const Frota = (() => {
                     </button>` : '')}
                 </div>
               </div>`;
-          }).join('') : '<div class="empty-state"><strong class="empty-state-title">Nenhuma frota</strong><p class="empty-state-text">Nenhuma frota cadastrada para este turno em Cadastros.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="goto-settings">Ir para Cadastros</button></div>'}
+          }).join('') : `<div class="empty-state"><strong class="empty-state-title">Nenhuma frota</strong><p class="empty-state-text">Nenhuma frota cadastrada para este turno em Cadastros.</p>${isReadOnlyCoordinator() ? '' : '<button type="button" class="button button-cyan empty-state-action" data-empty-action="goto-settings">Ir para Cadastros</button>'}</div>`}
         </div>
       </article>
 

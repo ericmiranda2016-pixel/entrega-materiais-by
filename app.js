@@ -248,6 +248,12 @@
     return profile() === 'SUPORTE_TURNO';
   }
 
+  // COORDENADOR: gestão somente leitura (Cockpit, Relatórios e Frotas),
+  // sem turno vinculado — enxerga A/B/C e Geral, não opera nada.
+  function isCoordinator() {
+    return profile() === 'COORDENADOR';
+  }
+
   function isSingleShiftProfile() {
     return SINGLE_SHIFT_PROFILES.includes(profile());
   }
@@ -261,7 +267,7 @@
   }
 
   function canOpenCockpit() {
-    return isGeneralAdmin() || isLeader() || isSupport();
+    return isGeneralAdmin() || isLeader() || isSupport() || isCoordinator();
   }
 
   function canOpenAdminViews() {
@@ -580,8 +586,8 @@
 
   function renderSessionHeader() {
     el('operatorSummary').innerHTML = `<span title="${escapeHtml(currentOperator())}">${escapeHtml(currentOperator())}</span>
-      <span class="user-role">${escapeHtml(profile())}</span>`;
-    const general = isGeneralAdmin();
+      <span class="user-role">${escapeHtml(isCoordinator() ? 'COORDENADOR (somente leitura)' : profile())}</span>`;
+    const general = isGeneralAdmin() || isCoordinator();
     el('shiftSummary').hidden = general;
     el('generalShiftSelect').hidden = !general;
     el('generalShiftSelect').value = currentShift();
@@ -620,8 +626,14 @@
       item.setAttribute('aria-hidden', String(!admin));
       item.tabIndex = admin ? 0 : -1;
     });
+    // COORDENADOR não tem Operação: aba some da navegação.
+    document.querySelectorAll('[data-view="operation"]').forEach((item) => {
+      item.hidden = isCoordinator();
+      item.setAttribute('aria-hidden', String(isCoordinator()));
+      item.tabIndex = isCoordinator() ? -1 : 0;
+    });
 
-    const visibleTabs = 1 + (estoqueAllowed ? 1 : 0) + (cockpitAllowed ? 2 : 0) + (admin ? 1 : 0);
+    const visibleTabs = (isCoordinator() ? 0 : 1) + (estoqueAllowed ? 1 : 0) + (cockpitAllowed ? 2 : 0) + (admin ? 1 : 0);
     el('navInner').style.gridTemplateColumns = `repeat(${visibleTabs}, minmax(0, 1fr))`;
 
     renderSessionHeader();
@@ -637,11 +649,13 @@
 
     if ((!estoqueAllowed && el('estoqueView')?.classList.contains('active')) ||
         (!cockpitAllowed && (el('cockpitView').classList.contains('active') || el('frotasView')?.classList.contains('active'))) ||
-        (!admin && el('settingsView').classList.contains('active'))) {
+        (!admin && el('settingsView').classList.contains('active')) ||
+        (isCoordinator() && el('operationView').classList.contains('active'))) {
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
-      el('operationView').classList.add('active');
+      const fallbackView = isCoordinator() ? 'cockpit' : 'operation';
+      el(isCoordinator() ? 'cockpitView' : 'operationView').classList.add('active');
       document.querySelectorAll('.nav-button').forEach((button) =>
-        button.classList.toggle('active', button.dataset.view === 'operation')
+        button.classList.toggle('active', button.dataset.view === fallbackView)
       );
     }
     moveNavPill();
@@ -664,7 +678,7 @@
     }
     resetUserForm();
     resetResourceForm();
-    mudarAba(isEstoquista() ? 'estoque' : 'operation');
+    mudarAba(isCoordinator() ? 'cockpit' : isEstoquista() ? 'estoque' : 'operation');
   }
 
   function goToLoginIfUnauthorized(error) {
@@ -2539,7 +2553,8 @@
       const isGeneralAdminUser = role === 'ADMIN_GERAL';
       const isAdminRole = !['OPERADOR', 'ESTOQUISTA', 'MOTORISTA'].includes(role);
       const canEditRow = isGeneralAdmin() || (isLeader() && ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(role));
-      const canDeleteRow = canDeleteAny && !isGeneralAdminUser && !self;
+      const canDeleteRow = canDeleteAny && !isGeneralAdminUser && !self &&
+        (isGeneralAdmin() || ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(role));
 
       const editButton = canEditRow
         ? `<button class="button edit-user" type="button" data-id="${escapeHtml(user.Matricula)}">${iconSvg('pencil', 16)} Editar</button>`
@@ -2554,7 +2569,7 @@
           <div class="user-detail">Matrícula ${escapeHtml(user.Matricula)}</div>
         </div>
         <div class="user-badges">
-          <span class="role-tag${isAdminRole ? ' admin' : ''}">${escapeHtml(role)}</span>
+          <span class="role-tag${isAdminRole ? ' admin' : ''}">${escapeHtml(role === 'COORDENADOR' ? 'Coordenador (somente leitura)' : role)}</span>
           <span class="user-detail">${escapeHtml(user.Turno_Vinculado || 'Sem turno')}</span>
           <span class="user-status${active ? '' : ' inactive'}">${active ? 'ATIVO' : 'BLOQUEADO'}</span>
         </div>
@@ -2580,17 +2595,20 @@
     } else {
       [...role.options].forEach((opt) => { opt.hidden = false; });
       role.disabled = !isGeneralAdmin();
-      turn.disabled = !isGeneralAdmin();
+      // Coordenador/Admin Geral não têm turno vinculado: TODOS, travado.
+      if (['COORDENADOR', 'ADMIN_GERAL'].includes(role.value)) turn.value = 'TODOS';
+      turn.disabled = !isGeneralAdmin() || ['COORDENADOR', 'ADMIN_GERAL'].includes(role.value);
     }
   }
 
   function handleUserRoleChange() {
     if (!isGeneralAdmin()) return;
-    if (el('newUserRole').value === 'ADMIN_GERAL') {
+    if (['ADMIN_GERAL', 'COORDENADOR'].includes(el('newUserRole').value)) {
       el('newUserShift').value = 'TODOS';
     } else if (el('newUserShift').value === 'TODOS') {
       el('newUserShift').value = currentShift() === 'Geral' ? 'Turno A' : currentShift();
     }
+    applyUserFormPermissions();
   }
 
   function resetUserForm() {
@@ -2654,7 +2672,7 @@
       showLogin('A matrícula desta sessão foi bloqueada.');
       return true;
     }
-    const newTurn = payload.Perfil === 'ADMIN_GERAL'
+    const newTurn = ['ADMIN_GERAL', 'COORDENADOR'].includes(payload.Perfil)
       ? currentShift()
       : payload.Turno_Vinculado;
     session = DB.setSession({
@@ -2748,11 +2766,11 @@
       alert('Matrícula já cadastrada para outro funcionário.');
       return;
     }
-    if (!['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'].includes(payload.Perfil)) {
+    if (!['ADMIN_GERAL', 'COORDENADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'].includes(payload.Perfil)) {
       showToast('Perfil inválido.');
       return;
     }
-    if (payload.Perfil === 'ADMIN_GERAL') payload.Turno_Vinculado = 'TODOS';
+    if (['ADMIN_GERAL', 'COORDENADOR'].includes(payload.Perfil)) payload.Turno_Vinculado = 'TODOS';
     if (isLeader()) {
       payload.Turno_Vinculado = linkedShift();
     }
@@ -2768,6 +2786,10 @@
     if (!user) return;
     if (String(user.Perfil).toUpperCase() === 'ADMIN_GERAL') {
       showToast('Admin Geral não pode ser excluído pelo sistema. Remoção permitida somente no banco de dados.', 5000);
+      return;
+    }
+    if (String(user.Perfil).toUpperCase() === 'COORDENADOR' && !isGeneralAdmin()) {
+      showToast('Somente Admin Geral pode excluir cadastro de Coordenador.', 5000);
       return;
     }
     if (String(user.Matricula) === String(session.Matricula)) {
@@ -3216,6 +3238,14 @@
       window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
       return true;
     }
+    if (isCoordinator() && !['cockpit', 'frotas'].includes(view)) {
+      document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
+      el('cockpitView').classList.add('active');
+      document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === 'cockpit'));
+      moveNavPill();
+      showToast('Perfil Coordenador é somente leitura: Cockpit, Relatórios e Frotas.', 4500);
+      return false;
+    }
     if (view === 'estoque' && !canOpenEstoque()) {
       document.querySelectorAll('.screen').forEach((screen) => screen.classList.remove('active'));
       el('operationView').classList.add('active');
@@ -3229,7 +3259,7 @@
       el('operationView').classList.add('active');
       document.querySelectorAll('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === 'operation'));
       moveNavPill();
-      showToast('Acesso restrito a Liderança, Suporte ou Admin Geral.', 4500);
+      showToast('Acesso restrito a Liderança, Suporte, Coordenador ou Admin Geral.', 4500);
       return false;
     }
     if (view === 'settings' && !canOpenAdminViews()) {
@@ -3306,7 +3336,7 @@
   }
 
   function changeGeneralShift() {
-    if (!isGeneralAdmin()) return;
+    if (!isGeneralAdmin() && !isCoordinator()) return;
     const turn = el('generalShiftSelect').value;
     if (!['Turno A', 'Turno B', 'Turno C', 'Geral'].includes(turn)) return;
     session = DB.setSession({ ...session, Turno: turn });
@@ -3324,7 +3354,7 @@
     const user = DB.getCachedUsers().find((item) => String(item.Matricula) === matricula);
     const select = el('loginShift');
     const generalOption = select.querySelector('[data-admin-general="true"]');
-    const isGeneral = user && String(user.Perfil).toUpperCase() === 'ADMIN_GERAL';
+    const isGeneral = user && ['ADMIN_GERAL', 'COORDENADOR'].includes(String(user.Perfil).toUpperCase());
     generalOption.hidden = !isGeneral;
     if (isGeneral) {
       select.disabled = false;
@@ -3812,8 +3842,8 @@
     setSplashStage(66, 'Verificando sessão…');
     const saved = DB.getSession();
     const valid = saved && saved.Matricula && saved.Nome &&
-      ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'LIDER_TURNO', 'ADMIN_GERAL', 'MOTORISTA'].includes(saved.Perfil) &&
-      (saved.Perfil === 'ADMIN_GERAL'
+      ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'LIDER_TURNO', 'ADMIN_GERAL', 'COORDENADOR', 'MOTORISTA'].includes(saved.Perfil) &&
+      (['ADMIN_GERAL', 'COORDENADOR'].includes(saved.Perfil)
         ? ['Turno A', 'Turno B', 'Turno C', 'Geral'].includes(saved.Turno)
         : ['Turno A', 'Turno B', 'Turno C'].includes(saved.Turno_Vinculado)) &&
       (!saved.expiresAt || saved.expiresAt > Date.now());
