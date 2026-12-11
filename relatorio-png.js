@@ -172,18 +172,18 @@ const RelatorioPng = (() => {
   function header(c, data) {
     const p = c.p;
     let y = 36;
-    // Placa do turno (identidade de pátio, não card genérico).
-    c.rrect(MX, y, 96, 96, 10, p.surface, p.border, 2);
-    c.text(MX + 48, y + 10, data.turnoLetra || '—', fSans(54, 700), p.cyan, 'ma');
-    c.text(MX + 48, y + 70, '班次', fSans(17), p.muted, 'ma');
-    const x = MX + 118;
+    // Placa do turno destacada (identidade de pátio).
+    c.rrect(MX, y, 116, 116, 12, p.chip, p.cyan, 3);
+    c.text(MX + 58, y + 12, data.turnoLetra || '—', fSans(66, 700), p.cyan, 'ma');
+    c.text(MX + 58, y + 86, '班次', fSans(19, 700), p.text, 'ma');
+    const x = MX + 140;
     c.text(x, y + 2, 'BYD · ENTREGA DE MATERIAIS', fMono(18, 600), p.muted);
     c.text(x + c.tw('BYD · ENTREGA DE MATERIAIS ', fMono(18, 600)), y, '物料配送', fSans(18), p.muted);
     const titulo = data.titulo || 'Relatório do Turno';
     const tituloZh = data.tituloZh || '班次报告';
-    c.text(x, y + 28, titulo, fSans(40, 700));
-    c.text(x + c.tw(titulo, fSans(40, 700)) + 16, y + 40, tituloZh, fSans(28, 700), p.muted);
-    c.text(x, y + 84, c.truncate(data.lideranca || '', fSans(16), 680), fSans(16), p.muted);
+    c.text(x, y + 30, titulo, fSans(46, 700));
+    c.text(x + c.tw(titulo, fSans(46, 700)) + 16, y + 44, tituloZh, fSans(28, 700), p.muted);
+    c.text(x, y + 88, data.dataLinha || '', fSans(19), p.muted);
     // Carimbo de estado.
     const stamp = data.carimbo || ['', ''];
     const stampColor = data.carimboCor || p.cyan;
@@ -192,8 +192,30 @@ const RelatorioPng = (() => {
     c.rrect(sx, y + 6, bw, 62, 8, null, stampColor, 3);
     c.text(sx + bw / 2, y + 13, stamp[0], fSans(21, 700), stampColor, 'ma');
     c.text(sx + bw / 2, y + 40, stamp[1], fSans(18, 700), stampColor, 'ma');
-    c.text(W - MX, y + 80, data.dataLinha || '', fSans(18), p.muted, 'ra');
-    y += 112;
+    y += 134;
+    // Faixa de responsáveis: quem responde pelo turno, em destaque
+    // (aprovado pelo Eric em 11/12/2026, template v7).
+    const papeis = Array.isArray(data.responsaveis) ? data.responsaveis : [];
+    if (papeis.length) {
+      c.rrect(MX, y, CW, 92, 12, p.surface, p.border, 2);
+      c.rrect(MX, y, 6, 92, 3, p.cyan);
+      const col = CW / papeis.length;
+      papeis.forEach(([papel, papelZh, nome], i) => {
+        const cx = MX + 28 + i * col;
+        if (i && c.ctx) {
+          c.ctx.strokeStyle = p.border;
+          c.ctx.lineWidth = 1;
+          c.ctx.beginPath();
+          c.ctx.moveTo(cx - 20, y + 16);
+          c.ctx.lineTo(cx - 20, y + 76);
+          c.ctx.stroke();
+        }
+        c.text(cx, y + 14, papel, fMono(16, 600), p.cyan);
+        c.text(cx + c.tw(papel + ' ', fMono(16, 600)), y + 12, papelZh, fSans(16), p.muted);
+        c.text(cx, y + 40, c.truncate(nome || '—', fSans(27, 700), col - 48), fSans(27, 700));
+      });
+      y += 92 + 22;
+    }
     // Rota da operação + selo de preenchimento automático.
     c.text(MX, y, 'TENDA 10', fMono(16, 600), p.muted);
     const rx = MX + c.tw('TENDA 10 ', fMono(16, 600));

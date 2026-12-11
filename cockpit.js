@@ -1310,7 +1310,11 @@ const Cockpit = (() => {
       turnoLetra: shiftLetter(m.shiftDisplay),
       titulo,
       tituloZh,
-      lideranca: `Coord. 协调员 ${m.coordinator} · Líder 班长 ${m.leadership} · Resp. 负责人 ${m.responsible}`,
+      responsaveis: [
+        ['COORDENADOR', '协调员', m.coordinator],
+        ['LIDERANÇA', '班长', m.leadership],
+        ['RESPONSÁVEL', '负责人', m.responsible]
+      ],
       carimbo: [carimbo, carimboZh],
       carimboCor,
       dataLinha: `${formatBrDate(m.targetDate)} · ${m.shiftDisplay} ${shiftHoursLabel(m.shiftDisplay)}`,
@@ -1679,7 +1683,7 @@ const Cockpit = (() => {
 
     return {
       ...reportHeaderData(
-        m, 'Relatório do Turno', '班次报告',
+        m, m.shiftDisplay === 'Geral' ? 'Relatório do Turno' : `Relatório do ${m.shiftDisplay}`, '班次报告',
         proof.fechado ? 'FECHADO' : 'EM ANDAMENTO',
         proof.fechado ? '已关闭' : '进行中',
         proof.fechado ? pal.green : pal.cyan,
