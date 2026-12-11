@@ -2950,7 +2950,7 @@
     el('editFleetInput').value = record.Frota || '';
 
     renderEditComponents(record.Componente);
-    el('editModal').showModal();
+    openSheet('editModal', 'full');
   }
 
   function renderEditComponents(selected = '') {
@@ -3015,7 +3015,7 @@
       if (lot) lot.model = record.Modelo_Base;
       persistLots();
       DB.setCache(records);
-      el('editModal').close();
+      closeSheet('editModal');
       renderLots();
       refreshViews();
     } catch (error) {
@@ -3044,7 +3044,7 @@
     if (!record || record.Status === 'ESTORNADO') return;
     el('reverseRecordId').value = record.ID_Apontamento;
     el('reverseReasonInput').value = '';
-    el('reverseModal').showModal();
+    openSheet('reverseModal', 'peek');
   }
 
   async function submitReverse(event) {
@@ -3075,7 +3075,7 @@
       record.Motivo_Estorno = reason;
       upsertProgressForRecord(record, -Number(record.Qtd_Enviada));
       DB.setCache(records);
-      el('reverseModal').close();
+      closeSheet('reverseModal');
       refreshViews();
     } catch (error) {
       showToast(error.message || 'Não foi possível estornar o lançamento.', 5000);
@@ -3286,7 +3286,7 @@
     quantity = 0;
     persistLots();
     persistTripDraft();
-    el('batchModal').close();
+    closeSheet('batchModal');
     el('batchForm').reset();
     renderLots();
     refreshViews();
@@ -3406,8 +3406,9 @@
     el('newLotModel').replaceChildren(...Object.keys(CATALOG).map((model) => new Option(model, model)));
     el('newLotModel').value = 'EQE';
     el('newLotName').value = '';
-    el('batchModal').showModal();
-    setTimeout(() => el('newLotName').focus(), 50);
+    openSheet('batchModal', 'peek');
+    // Foco após a entrada da sheet (300 ms), para não brigar com a animação.
+    setTimeout(() => el('newLotName').focus(), 320);
   }
 
   function updateSyncStatusOnOnline() {
@@ -3557,8 +3558,18 @@
     el('governanceForm').addEventListener('submit', saveGovernance);
     el('testConnectionButton').addEventListener('click', testConnection);
     document.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', () => {
-      el(button.dataset.close).close();
+      closeSheet(button.dataset.close);
     }));
+    // B10 (P6): tocar no backdrop fecha a sheet; Esc fecha a sheet aberta.
+    document.querySelectorAll('[data-sheet-close]').forEach((backdrop) => backdrop.addEventListener('click', () => {
+      closeSheet(backdrop.dataset.sheetClose);
+    }));
+    document.querySelectorAll('.sheet-root').forEach(attachSheetDrag);
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const open = document.querySelector('.sheet-root.sheet-open');
+      if (open) closeSheet(open.id);
+    });
     document.querySelectorAll('.nav-button').forEach((button) =>
       button.addEventListener('click', () => mudarAba(button.dataset.view))
     );
@@ -3595,6 +3606,106 @@
     if (!target) return;
     target.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
     if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+  }
+
+  // B10 (P6): bottom sheet — substitui os 3 modais <dialog>.
+  // Detents: resumo (45vh, conteúdo curto) e completo (88vh, formulário longo).
+  const SHEET_CLOSE_MS = 200;
+  const sheetCloseTimers = {};
+
+  function setSheetBackgroundInert(inert) {
+    for (const id of ['appShell', 'loginView']) {
+      const node = document.getElementById(id);
+      if (!node) continue;
+      if (inert) node.setAttribute('inert', '');
+      else node.removeAttribute('inert');
+    }
+  }
+
+  function openSheet(id, detent = 'peek') {
+    const root = el(id);
+    if (!root) return;
+    if (sheetCloseTimers[id]) { clearTimeout(sheetCloseTimers[id]); delete sheetCloseTimers[id]; }
+    root.classList.remove('sheet-closing');
+    root.classList.toggle('sheet-detent-full', detent === 'full');
+    root.hidden = false;
+    setSheetBackgroundInert(true);
+    void root.offsetWidth; // reflow para a entrada animar a partir de translateY(102%)
+    root.classList.add('sheet-open');
+  }
+
+  function closeSheet(id) {
+    const root = el(id);
+    if (!root || root.hidden || !root.classList.contains('sheet-open')) return;
+    root.classList.add('sheet-closing');
+    root.classList.remove('sheet-open');
+    sheetCloseTimers[id] = setTimeout(() => {
+      root.hidden = true;
+      root.classList.remove('sheet-closing');
+      setSheetBackgroundInert(false);
+      delete sheetCloseTimers[id];
+    }, SHEET_CLOSE_MS);
+  }
+
+  function setSheetDetent(id, detent) {
+    const root = el(id);
+    if (!root) return;
+    root.classList.toggle('sheet-detent-full', detent === 'full');
+  }
+
+  // B10 (P6): arrastar pelo handle — segue o dedo 1:1, resolve por velocidade.
+  // Para baixo: a sheet desce junto (fechar ou voltar ao resumo). Para cima:
+  // a altura máxima cresce junto (resumo → completo). Interrompível: um novo
+  // toque durante a entrada/saída cancela a transição e o gesto assume.
+  function attachSheetDrag(root) {
+    const handle = root.querySelector('[data-sheet-drag]');
+    const sheet = root.querySelector('.sheet');
+    if (!handle || !sheet) return;
+    let startY = 0;
+    let startTime = 0;
+    let dragging = false;
+    handle.addEventListener('pointerdown', (event) => {
+      if (!root.classList.contains('sheet-open')) return;
+      dragging = true;
+      startY = event.clientY;
+      startTime = Date.now();
+      sheet.style.transition = 'none';
+      try { handle.setPointerCapture(event.pointerId); } catch (_) { /* sem captura: o gesto segue pelo handle */ }
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (!dragging) return;
+      const dy = event.clientY - startY;
+      if (dy > 0) {
+        sheet.style.transform = `translateY(${dy}px)`;
+      } else if (!root.classList.contains('sheet-detent-full')) {
+        const peekPx = window.innerHeight * 0.45;
+        const fullPx = window.innerHeight * 0.88;
+        sheet.style.maxHeight = `${Math.min(fullPx, peekPx + (-dy))}px`;
+      }
+    });
+    const endDrag = (event) => {
+      if (!dragging) return;
+      dragging = false;
+      const dy = event.clientY - startY;
+      const dt = Math.max(1, Date.now() - startTime);
+      const velocity = dy / dt; // px/ms — positivo = para baixo
+      sheet.style.transition = '';
+      sheet.style.transform = '';
+      sheet.style.maxHeight = '';
+      if (dy > 100 || velocity > 0.6) { closeSheet(root.id); return; }
+      if (root.classList.contains('sheet-detent-full') && dy > 60) { setSheetDetent(root.id, 'peek'); return; }
+      if (!root.classList.contains('sheet-detent-full') && (dy < -60 || velocity < -0.6)) { setSheetDetent(root.id, 'full'); return; }
+      // Soltou sem atravessar o limiar: volta ao lugar (a transição cuida do snap).
+    };
+    handle.addEventListener('pointerup', endDrag);
+    // Cancelamento (ex.: ligação entrando): só solta, sem resolver detent nem fechar.
+    handle.addEventListener('pointercancel', () => {
+      if (!dragging) return;
+      dragging = false;
+      sheet.style.transition = '';
+      sheet.style.transform = '';
+      sheet.style.maxHeight = '';
+    });
   }
 
   async function restoreSession() {

@@ -1105,6 +1105,8 @@
       .splash-reveal { animation: none; }
       .login-field.field-invalid .control { animation: none; }
       .login-field.field-valid .field-check { animation: none; }
+      /* B10 (P6): sheet aparece na hora, sem entrada/saída animada. */
+      .sheet, .sheet-backdrop { transition: none; }
     }
 
     /* B2 (P1): anel de SLA no card de frota. B7 (P10): anel maior (104 px)
@@ -1152,20 +1154,19 @@
     .skeleton::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(128, 128, 128, .14), transparent); transform: translateX(-100%); animation: skeleton-shimmer 1.5s infinite; }
     @keyframes skeleton-shimmer { 100% { transform: translateX(100%); } }
 
-    .modal {
-      width: min(92vw, 440px);
-      border: 1px solid var(--border);
-      border-top: 3px solid var(--byd-cyan);
-      border-radius: 16px;
-      background: var(--surface);
-      color: var(--text);
-      padding: 20px;
-      box-shadow: var(--shadow-card);
-    }
-
-    .modal::backdrop {
-      background: rgba(0, 0, 0, 0.72);
-    }
+    /* B10 (P6): bottom sheet — substitui os 3 modais <dialog>. */
+    .sheet-root { position: fixed; inset: 0; z-index: 40; }
+    .sheet-root[hidden] { display: none; }
+    .sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45); opacity: 0; transition: opacity 200ms ease; }
+    .sheet { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; max-height: 45vh; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-bottom: none; border-top: 3px solid var(--byd-cyan); border-radius: 16px 16px 0 0; box-shadow: var(--shadow-card); transform: translateY(102%); transition: transform 300ms cubic-bezier(0.2, 0, 0, 1), max-height 300ms cubic-bezier(0.2, 0, 0, 1); }
+    .sheet-root.sheet-open .sheet-backdrop { opacity: 1; }
+    .sheet-root.sheet-open .sheet { transform: translateY(0); }
+    .sheet-root.sheet-detent-full .sheet { max-height: 88vh; }
+    .sheet-root.sheet-closing .sheet, .sheet-root.sheet-closing .sheet-backdrop { transition-duration: 200ms; }
+    .sheet-handle { flex: none; display: flex; justify-content: center; padding: 10px 0 6px; cursor: grab; touch-action: none; }
+    .sheet-handle span { width: 36px; height: 4px; border-radius: 2px; background: var(--border); }
+    .sheet-handle:active { cursor: grabbing; }
+    .sheet-body { flex: 1; overflow-y: auto; padding: 4px 20px calc(20px + env(safe-area-inset-bottom, 0px)); }
 
     .toast {
       position: fixed;
@@ -1655,76 +1656,88 @@
     </nav>
   </div>
 
-  <!-- MODAL: NOVO LOTE -->
-  <dialog id="batchModal" class="modal">
-    <form id="batchForm" class="stack">
-      <h3 class="card-title">Criar Novo Lote</h3>
-      <label>
-        <span class="field-label">Modelo Base</span>
-        <select id="newLotModel" class="control"></select>
-      </label>
-      <label>
-        <span class="field-label">Identificação do Lote</span>
-        <input id="newLotName" class="control" type="text" maxlength="60" placeholder="Ex: LOTE 01 - HA2" required>
-      </label>
-      <div class="action-row">
-        <button class="button button-primary" type="submit">Criar Lote</button>
-        <button class="button button-ghost" type="button" data-close="batchModal">Cancelar</button>
-      </div>
-    </form>
-  </dialog>
+  <!-- SHEET: NOVO LOTE (B10/P6) -->
+  <div id="batchModal" class="sheet-root" hidden>
+    <div class="sheet-backdrop" data-sheet-close="batchModal"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="batchModalTitle">
+      <div class="sheet-handle" data-sheet-drag><span></span></div>
+      <form id="batchForm" class="stack sheet-body">
+        <h3 id="batchModalTitle" class="card-title">Criar Novo Lote</h3>
+        <label>
+          <span class="field-label">Modelo Base</span>
+          <select id="newLotModel" class="control"></select>
+        </label>
+        <label>
+          <span class="field-label">Identificação do Lote</span>
+          <input id="newLotName" class="control" type="text" maxlength="60" placeholder="Ex: LOTE 01 - HA2" required>
+        </label>
+        <div class="action-row">
+          <button class="button button-primary" type="submit">Criar Lote</button>
+          <button class="button button-ghost" type="button" data-close="batchModal">Cancelar</button>
+        </div>
+      </form>
+    </section>
+  </div>
 
-  <!-- MODAL: ESTORNAR LANÇAMENTO -->
-  <dialog id="reverseModal" class="modal">
-    <form id="reverseForm" class="stack">
-      <h3 class="card-title">Estornar Lançamento</h3>
-      <input id="reverseRecordId" type="hidden">
-      <label>
-        <span class="field-label">Motivo do Estorno</span>
-        <input id="reverseReasonInput" class="control" type="text" maxlength="140" placeholder="Informe o motivo" required>
-      </label>
-      <div class="action-row">
-        <button id="confirmReverseButton" class="button button-danger" type="submit">Confirmar Estorno</button>
-        <button class="button button-ghost" type="button" data-close="reverseModal">Cancelar</button>
-      </div>
-    </form>
-  </dialog>
+  <!-- SHEET: ESTORNAR LANÇAMENTO (B10/P6) -->
+  <div id="reverseModal" class="sheet-root" hidden>
+    <div class="sheet-backdrop" data-sheet-close="reverseModal"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="reverseModalTitle">
+      <div class="sheet-handle" data-sheet-drag><span></span></div>
+      <form id="reverseForm" class="stack sheet-body">
+        <h3 id="reverseModalTitle" class="card-title">Estornar Lançamento</h3>
+        <input id="reverseRecordId" type="hidden">
+        <label>
+          <span class="field-label">Motivo do Estorno</span>
+          <input id="reverseReasonInput" class="control" type="text" maxlength="140" placeholder="Informe o motivo" required>
+        </label>
+        <div class="action-row">
+          <button id="confirmReverseButton" class="button button-danger" type="submit">Confirmar Estorno</button>
+          <button class="button button-ghost" type="button" data-close="reverseModal">Cancelar</button>
+        </div>
+      </form>
+    </section>
+  </div>
 
-  <!-- MODAL: EDITAR LANÇAMENTO -->
-  <dialog id="editModal" class="modal">
-    <form id="editForm" class="stack">
-      <h3 class="card-title">Editar Lançamento</h3>
-      <input id="editRecordId" type="hidden">
-      <label>
-        <span class="field-label">Lote</span>
-        <input id="editLotName" class="control" type="text" maxlength="60" required>
-      </label>
-      <label>
-        <span class="field-label">Modelo Base</span>
-        <select id="editModelSelect" class="control"></select>
-      </label>
-      <label>
-        <span class="field-label">Componente</span>
-        <select id="editComponentSelect" class="control"></select>
-      </label>
-      <label>
-        <span class="field-label">Quantidade de Paletes</span>
-        <input id="editQuantityInput" class="control" type="number" min="1" step="1" required>
-      </label>
-      <label>
-        <span class="field-label">Motorista</span>
-        <select id="editDriverInput" class="control"></select>
-      </label>
-      <label>
-        <span class="field-label">Frota</span>
-        <select id="editFleetInput" class="control"></select>
-      </label>
-      <div class="action-row">
-        <button id="saveEditButton" class="button button-primary" type="submit">Salvar Alteração</button>
-        <button class="button button-ghost" type="button" data-close="editModal">Cancelar</button>
-      </div>
-    </form>
-  </dialog>
+  <!-- SHEET: EDITAR LANÇAMENTO (B10/P6) -->
+  <div id="editModal" class="sheet-root" hidden>
+    <div class="sheet-backdrop" data-sheet-close="editModal"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+      <div class="sheet-handle" data-sheet-drag><span></span></div>
+      <form id="editForm" class="stack sheet-body">
+        <h3 id="editModalTitle" class="card-title">Editar Lançamento</h3>
+        <input id="editRecordId" type="hidden">
+        <label>
+          <span class="field-label">Lote</span>
+          <input id="editLotName" class="control" type="text" maxlength="60" required>
+        </label>
+        <label>
+          <span class="field-label">Modelo Base</span>
+          <select id="editModelSelect" class="control"></select>
+        </label>
+        <label>
+          <span class="field-label">Componente</span>
+          <select id="editComponentSelect" class="control"></select>
+        </label>
+        <label>
+          <span class="field-label">Quantidade de Paletes</span>
+          <input id="editQuantityInput" class="control" type="number" min="1" step="1" required>
+        </label>
+        <label>
+          <span class="field-label">Motorista</span>
+          <select id="editDriverInput" class="control"></select>
+        </label>
+        <label>
+          <span class="field-label">Frota</span>
+          <select id="editFleetInput" class="control"></select>
+        </label>
+        <div class="action-row">
+          <button id="saveEditButton" class="button button-primary" type="submit">Salvar Alteração</button>
+          <button class="button button-ghost" type="button" data-close="editModal">Cancelar</button>
+        </div>
+      </form>
+    </section>
+  </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
