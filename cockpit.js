@@ -2139,6 +2139,70 @@ const Cockpit = (() => {
     metaEl.textContent = `Data: ${formatBrDate(targetDate)} · ${turnText} · Coordenador: ${coord} · Liderança: ${lead} · ${lots.length} lote(s) · ${dayRecords.length} lançamento(s)`;
   }
 
+  // B5 (P4): esqueleto de carregamento — mesmo padrão do app.js (módulos
+  // separados não compartilham funções; o CSS é o mesmo, em index.html).
+  function skeletonRowsHtml(count = 3) {
+    let rows = '';
+    for (let i = 0; i < count; i++) {
+      rows += `<div class="skeleton-row">
+        <div class="skeleton" style="height:14px;width:58%;"></div>
+        <div class="skeleton" style="height:11px;width:84%;"></div>
+        <div class="skeleton" style="height:8px;width:100%;"></div>
+      </div>`;
+    }
+    return `<div class="skeleton-wrap">${rows}</div>`;
+  }
+
+  function skeletonKpisHtml() {
+    let cards = '';
+    for (let i = 0; i < 4; i++) {
+      cards += `<div class="skeleton-kpi">
+        <div class="skeleton" style="height:11px;width:55%;"></div>
+        <div class="skeleton" style="height:22px;width:42%;margin-top:8px;"></div>
+      </div>`;
+    }
+    return `<div class="skeleton-wrap skeleton-kpis">${cards}</div>`;
+  }
+
+  // Mostra o esqueleto após 100 ms, só se o container ainda estiver vazio.
+  function maybeShowSkeleton(container, variant = 'rows') {
+    if (!container || container.childElementCount > 0 || container._skeletonTimer) return;
+    container._skeletonTimer = window.setTimeout(() => {
+      container._skeletonTimer = null;
+      if (!container || container.childElementCount > 0) return;
+      container.dataset.skeletonShownAt = String(Date.now());
+      container.innerHTML = variant === 'kpis' ? skeletonKpisHtml() : skeletonRowsHtml(3);
+    }, 100);
+  }
+
+  // Troca o esqueleto pelo conteúdo real com fade (mínimo visível 300 ms).
+  function setContainerHtml(container, html) {
+    if (!container) return;
+    if (container._skeletonTimer) {
+      window.clearTimeout(container._skeletonTimer);
+      container._skeletonTimer = null;
+    }
+    const hasSkeleton = !!container.querySelector('.skeleton-wrap');
+    if (!hasSkeleton) { container.innerHTML = html; return; }
+    const shownAt = Number(container.dataset.skeletonShownAt || 0);
+    const wait = Math.max(0, 300 - (Date.now() - shownAt));
+    const swap = () => {
+      container.classList.add('content-fading');
+      window.setTimeout(() => {
+        container.innerHTML = html;
+        container.classList.remove('content-fading');
+      }, 180);
+    };
+    if (wait > 0) window.setTimeout(swap, wait);
+    else swap();
+  }
+
+  // B5 (P4): chamado pelo app.js quando um sync começa.
+  function showLoading() {
+    maybeShowSkeleton(el('cockpitKpiGrid'), 'kpis');
+    maybeShowSkeleton(el('cockpitLotsGrid'), 'rows');
+  }
+
   function renderKpis(dayRecords, lots) {
     const grid = el('cockpitKpiGrid');
     if (!grid) return;
@@ -2159,7 +2223,7 @@ const Cockpit = (() => {
     const missingReceive = Math.max(0, totalMeta - totalReceived);
     const stockPhysical = totalReceived - totalSent;
 
-    grid.innerHTML = `
+    setContainerHtml(grid, `
       <article class="kpi-card">
         <div class="kpi-label">Paletes no Dia</div>
         <div class="kpi-value">${totalPallets}</div>
@@ -2174,7 +2238,7 @@ const Cockpit = (() => {
         <div class="kpi-label">Estoque Físico / Cobrar</div>
         <div class="kpi-value" style="${stockPhysical < 0 ? 'color:var(--danger-text)' : ''}">${stockPhysical}</div>
         <div class="kpi-sub">Falta receber: <strong>${missingReceive}</strong> paletes</div>
-      </article>`;
+      </article>`);
   }
 
   function renderLotProgress(lots) {
@@ -2182,11 +2246,11 @@ const Cockpit = (() => {
     if (!container) return;
 
     if (!lots.length) {
-      container.innerHTML = '<div class="empty-state">Nenhum lote cadastrado ou movimentado para este filtro.</div>';
+      setContainerHtml(container, '<div class="empty-state">Nenhum lote cadastrado ou movimentado para este filtro.</div>');
       return;
     }
 
-    container.innerHTML = lots.map((lot) => {
+    setContainerHtml(container, lots.map((lot) => {
       const sentTotal = lot.items.reduce((s, c) => s + c.sent, 0);
       const recvTotal = lot.items.reduce((s, c) => s + c.received, 0);
       const metaTotal = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
@@ -2213,7 +2277,7 @@ const Cockpit = (() => {
             }).join('')}
           </div>
         </article>`;
-    }).join('');
+    }).join(''));
   }
 
   function renderModelVolume(dayRecords) {
@@ -2398,6 +2462,7 @@ const Cockpit = (() => {
   return {
     update,
     render,
+    showLoading,
     generateImage: () => generateCockpitImage(true, true),
     generateReportImage
   };

@@ -1047,6 +1047,8 @@
       .attention-strip-host { transition: none; }
       .attention-strip { animation: none; }
       .step-btn.step-pop, .button-success-state { animation: none; }
+      .skeleton::after { animation: none; }
+      #pendingLotsList, #historyList, #cockpitLotsGrid, #cockpitKpiGrid { transition: none; }
     }
 
     /* B2 (P1): anel de SLA no card de frota. */
@@ -1077,6 +1079,17 @@
     .button.button-success-state { background: #22C55E; border-color: #22C55E; color: #FFFFFF; animation: success-pop 450ms cubic-bezier(0.34, 1.56, 0.64, 1); }
     @keyframes success-pop { 0% { transform: scale(1); } 40% { transform: scale(1.05); } 100% { transform: scale(1); } }
     .button-success-state svg { flex: none; }
+
+    /* B5 (P4): esqueleto de carregamento. */
+    #pendingLotsList, #historyList, #cockpitLotsGrid, #cockpitKpiGrid { transition: opacity 180ms ease; }
+    #pendingLotsList.content-fading, #historyList.content-fading, #cockpitLotsGrid.content-fading, #cockpitKpiGrid.content-fading { opacity: 0; }
+    .skeleton-wrap { display: grid; gap: 10px; }
+    .skeleton-wrap.skeleton-kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    .skeleton-row, .skeleton-kpi { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+    .skeleton-row { display: grid; gap: 8px; }
+    .skeleton { position: relative; overflow: hidden; border-radius: 6px; background: var(--border); }
+    .skeleton::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(128, 128, 128, .14), transparent); transform: translateX(-100%); animation: skeleton-shimmer 1.5s infinite; }
+    @keyframes skeleton-shimmer { 100% { transform: translateX(100%); } }
 
     .modal {
       width: min(92vw, 440px);

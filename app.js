@@ -629,6 +629,8 @@
   async function loadAuthenticatedData() {
     renderAccess();
     try {
+      // B5 (P4): esqueleto nas listas enquanto o primeiro sync busca os dados.
+      beginListSkeletons();
       const snapshot = await DB.sincronizarLeitura();
       applySnapshot(snapshot);
       if (!snapshot.offline) setLastRefreshTime();
@@ -1257,14 +1259,67 @@
     el('addTripItemButton').disabled = locked || !lot || !component || quantity <= 0 || exceedsMeta;
   }
 
+  // B5 (P4): esqueleto de carregamento — só na primeira carga, nunca cobre conteúdo real.
+  function skeletonRowsHtml(count = 3) {
+    let rows = '';
+    for (let i = 0; i < count; i++) {
+      rows += `<div class="skeleton-row">
+        <div class="skeleton" style="height:14px;width:58%;"></div>
+        <div class="skeleton" style="height:11px;width:84%;"></div>
+        <div class="skeleton" style="height:8px;width:100%;"></div>
+      </div>`;
+    }
+    return `<div class="skeleton-wrap">${rows}</div>`;
+  }
+
+  // Mostra o esqueleto após 100 ms, só se o container ainda estiver vazio.
+  function maybeShowSkeleton(container) {
+    if (!container || container.childElementCount > 0 || container._skeletonTimer) return;
+    container._skeletonTimer = window.setTimeout(() => {
+      container._skeletonTimer = null;
+      if (!container || container.childElementCount > 0) return;
+      container.dataset.skeletonShownAt = String(Date.now());
+      container.innerHTML = skeletonRowsHtml(3);
+    }, 100);
+  }
+
+  // Troca o esqueleto pelo conteúdo real com fade (mínimo visível 300 ms).
+  function setContainerHtml(container, html) {
+    if (!container) return;
+    if (container._skeletonTimer) {
+      window.clearTimeout(container._skeletonTimer);
+      container._skeletonTimer = null;
+    }
+    const hasSkeleton = !!container.querySelector('.skeleton-wrap');
+    if (!hasSkeleton) { container.innerHTML = html; return; }
+    const shownAt = Number(container.dataset.skeletonShownAt || 0);
+    const wait = Math.max(0, 300 - (Date.now() - shownAt));
+    const swap = () => {
+      container.classList.add('content-fading');
+      window.setTimeout(() => {
+        container.innerHTML = html;
+        container.classList.remove('content-fading');
+      }, 180);
+    };
+    if (wait > 0) window.setTimeout(swap, wait);
+    else swap();
+  }
+
+  function beginListSkeletons() {
+    if (isDriver()) return;
+    maybeShowSkeleton(el('pendingLotsList'));
+    maybeShowSkeleton(el('historyList'));
+    if (window.Cockpit && typeof Cockpit.showLoading === 'function') Cockpit.showLoading();
+  }
+
   function renderPendingLots() {
     const container = el('pendingLotsList');
     const pending = lotProgress.filter((progress) => !progressIsComplete(progress));
     if (!pending.length) {
-      container.innerHTML = '<div class="empty-state">Nenhum lote pendente no pátio. Os lotes concluídos foram baixados automaticamente.</div>';
+      setContainerHtml(container, '<div class="empty-state">Nenhum lote pendente no pátio. Os lotes concluídos foram baixados automaticamente.</div>');
       return;
     }
-    container.innerHTML = pending.map((progress, progressIndex) => {
+    setContainerHtml(container, pending.map((progress, progressIndex) => {
       const lot = activeLots.find((candidate) =>
         candidate.name.toLocaleLowerCase('pt-BR') === String(progress.Nome_Lote || '').toLocaleLowerCase('pt-BR') &&
         normalizeModelKey(candidate.model) === normalizeModelKey(progress.Modelo_Base)
@@ -1293,7 +1348,7 @@
           </button>`;
         }).join('')}
       </article>`;
-    }).join('');
+    }).join(''));
   }
 
   function renderTripItems() {
@@ -1536,14 +1591,14 @@
     ).sort((a, b) => String(b.DataHora || '').localeCompare(String(a.DataHora || '')));
     const container = el('historyList');
     if (!history.length) {
-      container.innerHTML = '<div class="empty-state">Nenhum lançamento registrado neste turno hoje.</div>';
+      setContainerHtml(container, '<div class="empty-state">Nenhum lançamento registrado neste turno hoje.</div>');
       return;
     }
     const tripCounts = new Map();
     history.forEach((record) => {
       if (record.ID_Viagem) tripCounts.set(record.ID_Viagem, (tripCounts.get(record.ID_Viagem) || 0) + 1);
     });
-    container.innerHTML = history.map((record) => {
+    setContainerHtml(container, history.map((record) => {
       const voided = record.Status === 'ESTORNADO';
       const tripLabel = record.ID_Viagem
         ? `<p class="history-sub"><span class="status-tag" style="background:rgba(56,189,248,.12);color:#7DD3FC">VIAGEM ${escapeHtml(String(record.ID_Viagem).slice(-8))} · ${tripCounts.get(record.ID_Viagem)} item(ns)</span></p>`
@@ -1567,7 +1622,7 @@
           <button class="button edit-record-button" type="button" data-id="${escapeHtml(record.ID_Apontamento)}">✏️ Editar</button>
         </div>
       </article>`;
-    }).join('');
+    }).join(''));
   }
 
   function updateSyncStatus() {
@@ -1597,6 +1652,8 @@
     if (!session || silentSyncPending || !navigator.onLine || document.visibilityState === 'hidden') return;
     silentSyncPending = true;
     try {
+      // B5 (P4): esqueleto só aparece se as listas ainda estiverem vazias.
+      beginListSkeletons();
       const snapshot = await DB.sincronizarLeitura();
       if (snapshot && !snapshot.offline) {
         applySnapshot(snapshot);
@@ -1989,6 +2046,8 @@
     const button = el('syncButton');
     button.disabled = true;
     try {
+      // B5 (P4): esqueleto só aparece se as listas ainda estiverem vazias.
+      beginListSkeletons();
       const result = await DB.syncAll();
       if (result.snapshot) applySnapshot(result.snapshot);
       else if (Array.isArray(result.records)) records = result.records;
