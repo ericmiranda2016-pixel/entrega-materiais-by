@@ -1197,9 +1197,9 @@ const Cockpit = (() => {
     return {
       targetDate,
       shiftDisplay: targetShift === 'ALL' ? 'Geral' : targetShift,
-      coordinator: latestContext.coordinator || 'Anderson Andrade',
-      leadership: latestContext.leadership || 'Daniela Menezes',
-      responsible: latestContext.operator || 'Eric Miranda',
+      coordinator: latestContext.coordinator || '—',
+      leadership: latestContext.leadership || '—',
+      responsible: latestContext.operator || '—',
       totalMeta,
       totalSent,
       totalReceived,
@@ -2177,8 +2177,8 @@ const Cockpit = (() => {
     if (!metaEl) return;
     const { targetDate, targetShift } = getFilters();
     const { isLocked, lockedTurn } = getLockedShiftInfo();
-    const coord = latestContext.coordinator || 'Anderson Andrade';
-    const lead = latestContext.leadership || 'Daniela Menezes';
+    const coord = latestContext.coordinator || '—';
+    const lead = latestContext.leadership || '—';
     const turnText = (isLocked && lockedTurn)
       ? `${lockedTurn} (Turno Vinculado)`
       : (targetShift === 'ALL' ? 'Todos os Turnos' : targetShift);
@@ -2398,9 +2398,9 @@ const Cockpit = (() => {
 
     const { targetDate, targetShift } = getFilters();
     const shiftLabel = targetShift !== 'ALL' ? targetShift : 'Todos os Turnos (全班次)';
-    const coordinator = latestContext.coordinator || 'Anderson Andrade';
-    const leadership = latestContext.leadership || 'Daniela Menezes';
-    const responsible = latestContext.operator || 'Eric Miranda';
+    const coordinator = latestContext.coordinator || '—';
+    const leadership = latestContext.leadership || '—';
+    const responsible = latestContext.operator || '—';
 
     const totalPallets = dayRecords.reduce((s, r) => s + (Number(r.Qtd_Enviada) || 0), 0);
     const totalTrips = new Set(dayRecords.map((r) => r.ID_Viagem || r.ID_Apontamento)).size;
