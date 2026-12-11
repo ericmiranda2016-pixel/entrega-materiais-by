@@ -103,6 +103,7 @@ const Frota = (() => {
     soundEnabled: localStorage.getItem('byd_frota_sound') !== 'off',
     alertedTripKeys: new Set(),
     delayModalTarget: null,
+    openFolds: new Set(),
     selectedDelayReason: DELAY_REASONS[0],
     customDelayReason: '',
     busy: false
@@ -113,6 +114,53 @@ const Frota = (() => {
 
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+
+  // Frotas enxuto (11/12/2026): seções recolhíveis no padrão do Cockpit
+  // (details.cockpit-fold). O render recria o DOM, então o estado
+  // aberto/fechado vive em state.openFolds e é capturado antes de cada
+  // re-render — bloco aberto não fecha no meio do preenchimento.
+  const FOLD_CHEVRON = '<span class="cockpit-fold-chevron" aria-hidden="true"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg></span>';
+
+  function foldHtml(id, titleHtml, summary, bodyHtml, opts = {}) {
+    const open = state.openFolds.has(id) ? ' open' : '';
+    const style = opts.style ? ` style="${opts.style}"` : '';
+    const sumClass = opts.summaryClass ? ` ${opts.summaryClass}` : '';
+    return `
+      <details class="card cockpit-fold" data-fold-id="${id}"${open}${style}>
+        <summary>
+          <span class="cockpit-fold-title">${titleHtml}</span>
+          <span class="cockpit-fold-summary${sumClass}">${esc(summary)}</span>
+          ${FOLD_CHEVRON}
+        </summary>
+        <div class="cockpit-fold-body">${bodyHtml}</div>
+      </details>`;
+  }
+
+  function captureFoldState(container) {
+    if (!container) return;
+    // Folds-modais do motorista só capturam com o modal ativo: ao fechar
+    // pelo botão, o DOM antigo ainda está aberto e não pode ressuscitar.
+    const modalAtivo = {
+      'driver-ocorrencia': state.showOccurrenceModal,
+      'driver-passagem': state.showHandoverModal,
+      'driver-manutencao': state.showMaintenanceModal
+    };
+    container.querySelectorAll('details[data-fold-id]').forEach((d) => {
+      const id = d.dataset.foldId;
+      if (id in modalAtivo && !modalAtivo[id]) return;
+      if (d.open) state.openFolds.add(id);
+      else state.openFolds.delete(id);
+    });
+  }
+
+  function bindFoldToggles() {
+    document.querySelectorAll('details[data-fold-id]').forEach((d) => {
+      d.addEventListener('toggle', () => {
+        if (d.open) state.openFolds.add(d.dataset.foldId);
+        else state.openFolds.delete(d.dataset.foldId);
+      });
+    });
+  }
 
   function todayStr(date = new Date()) {
     const p = (n) => String(n).padStart(2, '0');
@@ -639,6 +687,9 @@ const Frota = (() => {
     state.showHandoverModal = false;
     state.showOccurrenceModal = false;
     state.showMaintenanceModal = false;
+    state.openFolds.delete('driver-ocorrencia');
+    state.openFolds.delete('driver-passagem');
+    state.openFolds.delete('driver-manutencao');
     state.showPostDeliveryChoice = false;
     state.delayModalTarget = null;
 
@@ -959,6 +1010,7 @@ const Frota = (() => {
   // RENDERIZAÇÃO 1: TELA EXCLUSIVA DO MOTORISTA (MOBILE-FIRST)
   // =========================================================================
   function renderDriverPortal(container) {
+    captureFoldState(container);
     const s = normalizeSessionTurn(state.session);
     if (!s) return;
     state.session = s;
@@ -1196,13 +1248,13 @@ const Frota = (() => {
       state.selectedOccurrence = ctxOcc.all[0] || OCCURRENCES_BY_STAGE.GERAL[0];
     }
 
-    const occurrenceModalHtml = state.showOccurrenceModal ? `
-      <article class="card" style="border:1px solid #F59E0B;">
+    const occurrenceModalHtml = state.showOccurrenceModal ? foldHtml(
+      'driver-ocorrencia',
+      `${iconSvg('triangle-alert', 18)} Reportar Ocorrência`,
+      `${myStats.ocorrencias || 0} registrada(s) no turno`,
+      `
         <div class="card-header">
-          <div>
-            <h3 class="card-title">${iconSvg('triangle-alert', 18)} Reportar Ocorrência</h3>
-            <p class="card-sub">Acumula no histórico da viagem atual (${myStats.ocorrencias} registrada(s) por você no turno).</p>
-          </div>
+          <p class="card-sub">Acumula no histórico da viagem atual (${myStats.ocorrencias} registrada(s) por você no turno).</p>
           <button type="button" id="btnCloseOcorrencia" class="button">Fechar</button>
         </div>
 
@@ -1235,15 +1287,19 @@ const Frota = (() => {
           <input type="text" id="frotaCustomOccInput" placeholder="Ex.: Doca 3 ocupada / Aguardando conferente" value="${esc(state.customOccurrence)}">
         </label>
 
-        <button type="button" id="btnConfirmOcorrencia" class="button button-primary" style="width:100%;margin-top:12px;" ${state.busy ? 'disabled' : ''}>
+        <button type="button" id="btnConfirmOcorrencia" class="button button-primary" style="width:100%;margin-top:12px;min-height:52px;" ${state.busy ? 'disabled' : ''}>
           Registrar Ocorrência
-        </button>
-      </article>` : '';
+        </button>`,
+      { style: 'border:1px solid #F59E0B;' }
+    ) : '';
 
-    const handoverModalHtml = (state.showHandoverModal && currentFrota) ? `
-      <article class="card" style="border:1px solid var(--border-strong);">
+    const handoverModalHtml = (state.showHandoverModal && currentFrota) ? foldHtml(
+      'driver-passagem',
+      `${iconSvg('arrow-right-left', 18)} Passagem de Turno (${esc(currentFrota.frota)})`,
+      currentFrota.local_atual,
+      `
         <div class="card-header">
-          <h3 class="card-title">${iconSvg('arrow-right-left', 18)} Passagem de Turno (${esc(currentFrota.frota)})</h3>
+          <span></span>
           <button type="button" id="btnClosePassarTurno" class="button">Cancelar</button>
         </div>
         <p class="card-sub" style="margin-top:4px;">Ao confirmar, a frota será destravada para o próximo motorista assumir.</p>
@@ -1277,15 +1333,19 @@ const Frota = (() => {
             <input type="text" id="frotaHandoverRef" placeholder="Ex.: Doca 2 / Próximo ao carregador" value="${esc(state.pontoRef)}">
           </label>
         </div>
-        <button type="button" id="btnConfirmPassarTurno" class="button button-primary" style="width:100%;margin-top:12px;" ${state.busy ? 'disabled' : ''}>
+        <button type="button" id="btnConfirmPassarTurno" class="button button-primary" style="width:100%;margin-top:12px;min-height:52px;" ${state.busy ? 'disabled' : ''}>
           Confirmar Estacionamento & Encerrar Turno
-        </button>
-      </article>` : '';
+        </button>`,
+      { style: 'border:1px solid var(--border-strong);' }
+    ) : '';
 
-    const maintenanceModalHtml = (state.showMaintenanceModal && currentFrota) ? `
-      <article class="card" style="border:1px solid #EF4444;">
+    const maintenanceModalHtml = (state.showMaintenanceModal && currentFrota) ? foldHtml(
+      'driver-manutencao',
+      `${iconSvg('wrench', 18)} Sinalizar Manutenção (${esc(currentFrota.frota)})`,
+      currentFrota.local_atual,
+      `
         <div class="card-header">
-          <h3 class="card-title">${iconSvg('wrench', 18)} Sinalizar Manutenção (${esc(currentFrota.frota)})</h3>
+          <span></span>
           <button type="button" id="btnCloseManutencao" class="button">Cancelar</button>
         </div>
         <div class="field-grid" style="margin-top:10px;">
@@ -1298,15 +1358,18 @@ const Frota = (() => {
             <input type="text" id="frotaMaintReason" value="${esc(state.maintenanceReason)}">
           </label>
         </div>
-        <button type="button" id="btnConfirmManutencao" class="button button-danger" style="width:100%;margin-top:12px;" ${state.busy ? 'disabled' : ''}>
+        <button type="button" id="btnConfirmManutencao" class="button button-danger" style="width:100%;margin-top:12px;min-height:52px;" ${state.busy ? 'disabled' : ''}>
           Confirmar Parada para Manutenção
-        </button>
-      </article>` : '';
+        </button>`,
+      { style: 'border:1px solid #EF4444;' }
+    ) : '';
 
-    const progressAndRankingHtml = `
-      <article class="card">
+    const progressAndRankingHtml = foldHtml(
+      'driver-meta',
+      `${iconSvg('target', 18)} Minha Meta (${esc(myTurn)})`,
+      `${myStats.concluidas}/${myMeta} concluídas`,
+      `
         <div class="card-header">
-          <h3 class="card-title">${iconSvg('target', 18)} Minha Meta (${esc(myTurn)})</h3>
           <span class="status-tag ${myStats.concluidas >= myMeta ? 'ok' : ''}">
             ${myStats.concluidas} de ${myMeta} concluídas${myStats.emCurso > 0 ? ` (+${myStats.emCurso} em curso)` : ''}
           </span>
@@ -1316,12 +1379,13 @@ const Frota = (() => {
           <span>Ranking: <strong>${myRankPos > 0 ? `${myRankPos}º lugar` : '--'}</strong></span>
           <span>Média: <strong>${myStats.avgTotal !== null ? `${myStats.avgTotal} min` : '--'}</strong></span>
           <span>Ocorrências: <strong>${myStats.ocorrencias || 0}</strong></span>
-        </div>
-      </article>
-
-      <article class="card">
+        </div>`
+    ) + foldHtml(
+      'driver-ranking',
+      `${iconSvg('trophy', 18)} Ranking do Turno (${esc(myTurn)})`,
+      `${stats.ranking.length} motorista(s)${myRankPos > 0 ? ` · você em ${myRankPos}º` : ''}`,
+      `
         <div class="card-header">
-          <h3 class="card-title">${iconSvg('trophy', 18)} Ranking do Turno (${esc(myTurn)})</h3>
           <span style="font-size:.78rem;opacity:.75;">Meta: ${myMeta} viagens</span>
         </div>
         <div style="display:grid;gap:8px;margin-top:10px;">
@@ -1347,8 +1411,8 @@ const Frota = (() => {
                 </div>
               </div>`;
           }).join('') : '<div class="empty-state"><strong class="empty-state-title">Nenhum motorista</strong><p class="empty-state-text">Nenhum motorista cadastrado para este turno.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="goto-settings">Ir para Cadastros</button></div>'}
-        </div>
-      </article>`;
+        </div>`
+    );
 
     container.innerHTML = mainActionHtml + occurrenceModalHtml + handoverModalHtml + maintenanceModalHtml + progressAndRankingHtml;
     bindDriverEvents(currentFrota, myStats, myMeta, myTurn);
@@ -1576,10 +1640,14 @@ const Frota = (() => {
       state.showOccurrenceModal = true;
       state.showHandoverModal = false;
       state.showMaintenanceModal = false;
+      state.openFolds.add('driver-ocorrencia');
+      state.openFolds.delete('driver-passagem');
+      state.openFolds.delete('driver-manutencao');
       render();
     });
     document.getElementById('btnCloseOcorrencia')?.addEventListener('click', () => {
       state.showOccurrenceModal = false;
+      state.openFolds.delete('driver-ocorrencia');
       render();
     });
     document.querySelectorAll('[data-pick-occ]').forEach((btn) => {
@@ -1607,6 +1675,7 @@ const Frota = (() => {
       const accumulatedOcc = [...prevEntries, newEntry].join(' | ');
 
       state.showOccurrenceModal = false;
+      state.openFolds.delete('driver-ocorrencia');
       state.customOccurrence = '';
       runAction({
         action: 'reportar_ocorrencia_frota',
@@ -1626,10 +1695,14 @@ const Frota = (() => {
       state.showHandoverModal = true;
       state.showOccurrenceModal = false;
       state.showMaintenanceModal = false;
+      state.openFolds.add('driver-passagem');
+      state.openFolds.delete('driver-ocorrencia');
+      state.openFolds.delete('driver-manutencao');
       render();
     });
     document.getElementById('btnClosePassarTurno')?.addEventListener('click', () => {
       state.showHandoverModal = false;
+      state.openFolds.delete('driver-passagem');
       render();
     });
     document.getElementById('frotaHandoverLocal')?.addEventListener('change', (e) => {
@@ -1666,6 +1739,7 @@ const Frota = (() => {
       const fullRef = [state.handoverCondition, cargoTag, rawRef].filter(Boolean).join(' · ');
       state.pontoRef = rawRef;
       state.showHandoverModal = false;
+      state.openFolds.delete('driver-passagem');
       state.showPostDeliveryChoice = false;
 
       const viagensFeitas = myStats?.concluidas ?? 0;
@@ -1693,10 +1767,14 @@ const Frota = (() => {
       state.showMaintenanceModal = true;
       state.showOccurrenceModal = false;
       state.showHandoverModal = false;
+      state.openFolds.add('driver-manutencao');
+      state.openFolds.delete('driver-ocorrencia');
+      state.openFolds.delete('driver-passagem');
       render();
     });
     document.getElementById('btnCloseManutencao')?.addEventListener('click', () => {
       state.showMaintenanceModal = false;
+      state.openFolds.delete('driver-manutencao');
       render();
     });
     document.getElementById('frotaMaintLocal')?.addEventListener('change', (e) => {
@@ -1713,6 +1791,7 @@ const Frota = (() => {
       const reason = document.getElementById('frotaMaintReason')?.value || 'Problemas técnicos com a frota.';
       state.maintenanceReason = reason;
       state.showMaintenanceModal = false;
+      state.openFolds.delete('driver-manutencao');
       runAction({
         action: 'manutencao_frota',
         ativo: true,
@@ -1723,12 +1802,15 @@ const Frota = (() => {
         turno: myTurn
       });
     });
+
+    bindFoldToggles();
   }
 
   // =========================================================================
   // RENDERIZAÇÃO 2: PAINEL DA GESTÃO (ABA 🚛 FROTAS - CARDS MOBILE-FIRST)
   // =========================================================================
   function renderManagementPanel(container) {
+    captureFoldState(container);
     const s = normalizeSessionTurn(state.session);
     if (!s) return;
     state.session = s;
@@ -1887,22 +1969,34 @@ const Frota = (() => {
               ${shiftSelectOptionsHtml}
             </select>
           </label>
-          <label class="field">
-            <span>Meta/Motorista · ${esc(metaLabelTurn)}</span>
-            <div class="meta-edit-row">
-              <input type="number" id="frotaMetaInput" class="control" min="1" max="30" value="${getMetaForShift(metaLabelTurn)}">
-              <button type="button" id="btnSalvarMetaFrota" class="button button-primary">Salvar</button>
-            </div>
-          </label>
-          <label class="field">
-            <span>Meta do Dia · ${esc(metaLabelTurn)}</span>
-            <div class="meta-edit-row">
-              <input type="number" id="frotaMetaDiaInput" class="control" min="1" max="300" value="${getMetaDiaForShift(metaLabelTurn)}">
-              <button type="button" id="btnSalvarMetaDiaFrota" class="button button-primary">Salvar</button>
-            </div>
-          </label>
         </div>
       </article>
+
+      <details class="card cockpit-fold" data-fold-id="gestao-metas"${state.openFolds.has('gestao-metas') ? ' open' : ''}>
+        <summary>
+          <span class="cockpit-fold-title">${iconSvg('target', 18)} Configurações de Metas · ${esc(metaLabelTurn)}</span>
+          <span class="cockpit-fold-summary">${getMetaForShift(metaLabelTurn)}/motorista · ${getMetaDiaForShift(metaLabelTurn)}/dia</span>
+          ${FOLD_CHEVRON}
+        </summary>
+        <div class="cockpit-fold-body">
+          <div class="field-grid frota-filter-grid">
+            <label class="field">
+              <span>Meta/Motorista · ${esc(metaLabelTurn)}</span>
+              <div class="meta-edit-row">
+                <input type="number" id="frotaMetaInput" class="control" min="1" max="30" value="${getMetaForShift(metaLabelTurn)}">
+                <button type="button" id="btnSalvarMetaFrota" class="button button-primary">Salvar</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Meta do Dia · ${esc(metaLabelTurn)}</span>
+              <div class="meta-edit-row">
+                <input type="number" id="frotaMetaDiaInput" class="control" min="1" max="300" value="${getMetaDiaForShift(metaLabelTurn)}">
+                <button type="button" id="btnSalvarMetaDiaFrota" class="button button-primary">Salvar</button>
+              </div>
+            </label>
+          </div>
+        </div>
+      </details>
 
       <div class="kpi-grid">
         <article class="kpi-card kpi-hero" style="border-top-color:${criticalFrotas.length ? '#EF4444' : '#22C55E'};">
@@ -2081,15 +2175,16 @@ const Frota = (() => {
         </div>
       </article>
 
-      ${stats.delayedTrips.length ? `
-        <article class="card" style="border:1px solid rgba(239,68,68,.45);">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">${iconSvg('siren', 18)} Viagens Encerradas Acima de ${CYCLE_SLA_LIMIT_MIN} min (${stats.delayedTrips.length})</h3>
-              <p class="card-sub">Histórico de gargalos e motivos cobrados no turno.</p>
-            </div>
-          </div>
+      <details class="card cockpit-fold" data-fold-id="gestao-atrasadas"${state.openFolds.has('gestao-atrasadas') ? ' open' : ''} style="border:1px solid rgba(239,68,68,.45);">
+        <summary>
+          <span class="cockpit-fold-title">${iconSvg('siren', 18)} Viagens Encerradas Acima de ${CYCLE_SLA_LIMIT_MIN} min</span>
+          <span class="cockpit-fold-summary${stats.delayedTrips.length ? ' fold-summary-danger' : ''}">${stats.delayedTrips.length} viagem(ns)</span>
+          ${FOLD_CHEVRON}
+        </summary>
+        <div class="cockpit-fold-body">
+          <p class="card-sub">Histórico de gargalos e motivos cobrados no turno.</p>
           <div style="display:grid;gap:8px;margin-top:10px;">
+            ${stats.delayedTrips.length ? '' : '<div class="empty-state"><strong class="empty-state-title">Nenhuma viagem acima do SLA</strong><p class="empty-state-text">Todas as viagens encerradas dentro do limite neste filtro.</p></div>'}
             ${stats.delayedTrips.slice().reverse().map((dt) => `
               <div style="padding:11px 12px;border-radius:12px;border:1px solid rgba(239,68,68,.38);background:rgba(239,68,68,.07);font-size:.84rem;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -2107,12 +2202,16 @@ const Frota = (() => {
                 </div>
               </div>`).join('')}
           </div>
-        </article>` : ''}
-
-      <article class="card">
-        <div class="card-header">
-          <h3 class="card-title">${iconSvg('trophy', 18)} Desempenho Individual & Lead Time por Motorista</h3>
         </div>
+      </details>
+
+      <details class="card cockpit-fold" data-fold-id="gestao-desempenho"${state.openFolds.has('gestao-desempenho') ? ' open' : ''}>
+        <summary>
+          <span class="cockpit-fold-title">${iconSvg('trophy', 18)} Desempenho Individual & Lead Time por Motorista</span>
+          <span class="cockpit-fold-summary">${stats.ranking.length} motorista(s)</span>
+          ${FOLD_CHEVRON}
+        </summary>
+        <div class="cockpit-fold-body">
         <div class="table-wrap" style="margin-top:10px;">
           <table class="data-table">
             <thead>
@@ -2153,12 +2252,16 @@ const Frota = (() => {
             </tbody>
           </table>
         </div>
-      </article>
-
-      <article class="card">
-        <div class="card-header">
-          <h3 class="card-title">${iconSvg('triangle-alert', 18)} Ocorrências & Justificativas Registradas no Turno (${stats.totalOccurrences})</h3>
         </div>
+      </details>
+
+      <details class="card cockpit-fold" data-fold-id="gestao-ocorrencias"${state.openFolds.has('gestao-ocorrencias') ? ' open' : ''}>
+        <summary>
+          <span class="cockpit-fold-title">${iconSvg('triangle-alert', 18)} Ocorrências & Justificativas Registradas no Turno</span>
+          <span class="cockpit-fold-summary${stats.totalOccurrences ? ' fold-summary-warn' : ''}">${stats.totalOccurrences} ocorrência(s)</span>
+          ${FOLD_CHEVRON}
+        </summary>
+        <div class="cockpit-fold-body">
         <div style="display:grid;gap:8px;margin-top:10px;">
           ${stats.occurrenceLogs.length ? stats.occurrenceLogs.slice().reverse().map((log) => `
             <div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.06);font-size:.84rem;">
@@ -2169,7 +2272,8 @@ const Frota = (() => {
               <div style="margin-top:4px;color:#F59E0B;">${esc(log.texto)}</div>
             </div>`).join('') : '<div class="empty-state"><strong class="empty-state-title">Nenhuma ocorrência</strong><p class="empty-state-text">Nenhuma ocorrência registrada neste turno/data.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>'}
         </div>
-      </article>`;
+        </div>
+      </details>`;
 
     bindManagementEvents(metaLabelTurn);
   }
@@ -2325,6 +2429,8 @@ const Frota = (() => {
         });
       });
     });
+
+    bindFoldToggles();
   }
 
   function render() {
