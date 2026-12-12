@@ -1,7 +1,7 @@
 /*
  * Entrega de Materiais — sistema de operação do pátio.
- * © 2026 Eric Miranda — responsável pela criação do sistema,
- * desenvolvido para a operação da BYD Auto Brasil.
+ * © 2026 Eric Miranda — responsável pela criação do sistema, desenvolvido para a operação de Transferência de Materiais - BYD Auto Brasil
+ * Responsável: Eric Miranda · Liderança: Daniela Menezes · Time: Entrega de Materiais — Turno B
  */
 // Relatório do Turno / Pendências / Cobrança — PNG do Cockpit (11/12/2026).
 // Reproduz os templates aprovados pelo Eric (1240px lógicos, HD 3x no
