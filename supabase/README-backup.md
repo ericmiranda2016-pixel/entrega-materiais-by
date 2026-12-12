@@ -3,24 +3,24 @@
 > **Pendente de aprovação do Eric (11/12/2026).** Nada aqui foi executado
 > contra produção na criação. O plano **Free não tem backup nem PITR**:
 > se uma tabela for apagada ou corrompida, não existe "voltar atrás"
-> pelo painel. Este kit é o seguro: exportação semanal das 16 tabelas
+> pelo painel. Este kit é o seguro: exportação semanal das 17 tabelas
 > + estrutura versionada.
 
 ## Arquivos desta pasta
 
 | Arquivo | O que é |
 |---|---|
-| `export-backup.mjs` | Exporta as 16 tabelas (JSON + CSV) via REST com a chave anon |
+| `export-backup.mjs` | Exporta as 17 tabelas (JSON + CSV) via REST com a chave anon |
 | `schema.sql` | Estrutura reconstruída (tabelas, RLS, realtime, função de limpeza) com marcação confirmado/inferido |
 | `backfill-data-ref-turno-c.sql` | Correção pontual da `data_ref` do Turno C (item 2) — **rodar backup antes** |
 | `motorista_turno_eventos.sql` | DDL já existente da tabela de marcos do motorista (não alterado) |
 | `README-backup.md` | Este guia |
 
-As 16 tabelas: `usuarios`, `recursos_turno`, `modelos`, `lotes`,
+As 17 tabelas: `usuarios`, `recursos_turno`, `modelos`, `lotes`,
 `apontamentos`, `entradas_estoque`, `estoque_saldo`, `frotas_patio`,
 `ciclos_viagens`, `config_frota`, `controle_turnos`, `escala_turnos`,
 `passagens_turno`, `relatorios_turno`, `log_limpeza`,
-`motorista_turno_eventos`.
+`motorista_turno_eventos`, `avarias`.
 
 ## Como rodar o backup
 
@@ -75,7 +75,7 @@ SHA-256 de cada arquivo, erros se houver). Opções: `--out <pasta>`,
 | | REST + anon (este script) | `pg_dump` com connection string |
 |---|---|---|
 | Credencial | Chave anon, já pública no app | Senha do banco (Settings → Database) — segredo de verdade |
-| O que traz | Dados das 16 tabelas (JSON/CSV) | Dados + schema + funções + triggers, fiel |
+| O que traz | Dados das 17 tabelas (JSON/CSV) | Dados + schema + funções + triggers, fiel |
 | Pré-requisito | Node no PC | Instalar PostgreSQL client; liberar acesso direto |
 | Limite | Só enxerga o que a policy deixa (hoje: tudo, policy permissiva) | Nenhum — é o dono do banco |
 | Risco | Baixo; leitura apenas | Connection string vazada = banco inteiro |

@@ -11,7 +11,7 @@ aqui toca a operação atual.
 
 | Arquivo | O que é |
 |---|---|
-| `standby-schema.sql` | Estrutura completa (16 tabelas, RLS/policies, GRANTs, realtime 12 tabelas, seed da escala, função de limpeza) para projeto novo |
+| `standby-schema.sql` | Estrutura completa (17 tabelas, RLS/policies, GRANTs, realtime 13 tabelas, seed da escala, função de limpeza) para projeto novo |
 | `restaurar-backup.mjs` | Carrega uma pasta de backup no standby via REST, ordem segura, upsert idempotente, conferência de contagem, `--dry-run` |
 | `export-backup.mjs` + `README-backup.md` | Backup semanal da produção (já agendado, segundas ~08:32) |
 
@@ -20,7 +20,7 @@ aqui toca a operação atual.
 1. Painel Supabase → **New project** (ex.: `byd-entrega-standby`),
    mesma organização, plano Free, região próxima da atual.
 2. **SQL Editor** do projeto novo → colar `standby-schema.sql` inteiro
-   → Run. Conferir: 16 tabelas, realtime com 12, escala com 6 linhas.
+   → Run. Conferir: 17 tabelas, realtime com 13, escala com 6 linhas.
 3. **Pendente conhecido:** triggers de saldo e de frota ocupada só
    existem no painel de produção (corpo não versionado). Copiar o DDL
    real (consulta 3 do `README-backup.md`) e rodar no standby; colar

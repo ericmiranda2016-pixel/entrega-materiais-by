@@ -491,3 +491,37 @@ $function$;
 --     [nome confirmado nos docs]
 -- Índices além de PK/unique: desconhecidos — VERIFICAR NO PAINEL.
 -- =====================================================================
+
+-- =====================================================================
+-- 17. avarias — registro de avaria (11/12/2026, nos dois projetos)
+-- DDL canônico em supabase/avarias.sql. Foto NÃO grava (só WhatsApp);
+-- aqui só a descrição que entra no relatório do turno.
+-- =====================================================================
+create table if not exists public.avarias (
+  id text primary key,
+  data_ref date not null,
+  turno text not null,
+  nome_lote text not null,
+  modelo_base text not null default '',
+  componente text not null,
+  quantidade integer not null check (quantidade > 0),
+  descricao text not null check (char_length(descricao) <= 300),
+  operador text not null default '',
+  matricula text not null default '',
+  criado_em timestamptz not null default now()
+);
+create index if not exists idx_avarias_data_turno
+  on public.avarias (data_ref, turno);
+alter table public.avarias enable row level security;
+drop policy if exists "avarias_acesso_total" on public.avarias;
+create policy "avarias_acesso_total" on public.avarias
+  for all to anon, authenticated using (true) with check (true);
+grant select, insert, update, delete on public.avarias to anon, authenticated;
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime'
+                   and schemaname = 'public' and tablename = 'avarias') then
+    execute 'alter publication supabase_realtime add table public.avarias';
+  end if;
+end $$;

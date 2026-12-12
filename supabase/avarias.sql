@@ -1,9 +1,8 @@
 -- =====================================================================
 -- avarias — registro de material com avaria (descrição no relatório)
 -- =====================================================================
--- PENDENTE DE APROVAÇÃO DO ERIC (11/12/2026). NÃO executado.
--- Rodar manualmente no SQL Editor do Supabase, projeto byd-logistica,
--- e depois o mesmo no standby (byd-logistica-standby).
+-- Executado em 11/12/2026 nos dois projetos (byd-logistica e
+-- byd-logistica-standby), conferido com count = 0 nos dois.
 --
 -- Decisão do Eric: a FOTO da avaria só serve para compartilhar no
 -- WhatsApp — não grava no Supabase nem no celular do operador.
