@@ -1060,6 +1060,18 @@ const Cockpit = (() => {
     }, 2600);
   }
 
+  // Avarias do filtro atual (data/turno do Cockpit). Só descrição
+  // gravada; foto foi só para o WhatsApp. Coordenador vê, não registra.
+  function avariasDoFiltro() {
+    const { targetDate, targetShift } = getFilters();
+    const rows = Array.isArray(latestContext.avarias) ? latestContext.avarias : [];
+    return rows
+      .filter((r) => String(r.data_ref || '').slice(0, 10) === targetDate)
+      .filter((r) => targetShift === 'ALL' || normTurn(r.turno) === targetShift)
+      .slice()
+      .sort((a, b) => String(a.criado_em || '').localeCompare(String(b.criado_em || '')));
+  }
+
   function cockpitAttentionItem(lots) {
     const { targetShift } = getFilters();
     let fleetAtt = null;
@@ -1088,6 +1100,10 @@ const Cockpit = (() => {
   }
 
   function cockpitAttentionStripHtml(item, scopeLabel, pulseDivergence) {
+    const avarias = avariasDoFiltro();
+    const avariaLine = avarias.length
+      ? `<div style="font-size:.82rem;opacity:.9;">${iconSvg('triangle-alert', 14)} ${avarias.length} avaria(s) registrada(s) neste turno — descrição no relatório do turno.</div>`
+      : '';
     const label = `Atenção agora · ${scopeLabel}`;
     if (item.kind === 'clear') {
       const n = item.fleet ? item.fleet.trackedCount : 0;
@@ -1096,6 +1112,7 @@ const Cockpit = (() => {
           <div>
             <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
             <strong style="font-size:1rem;">${iconSvg('circle-check', 18)} Tudo no trilho — nenhuma frota perto do limite e nenhum lote com divergência${n ? ` (${n} em ciclo)` : ''}.</strong>
+            ${avariaLine}
           </div>
         </div>
       </article>`;
@@ -1108,6 +1125,7 @@ const Cockpit = (() => {
             <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
             <strong style="font-size:1rem;">${iconSvg('triangle-alert', 18)} Lote ${escapeHtml(lot.name)} · ${escapeHtml(lot.model)} com divergência — ${escapeHtml(lot.item)}: enviado ${lot.sent}, recebido ${lot.received}.</strong>
             <div style="font-size:.82rem;opacity:.85;">Conferir o lançamento antes de fechar o turno.</div>
+            ${avariaLine}
           </div>
           <button type="button" class="button" data-attention-action="lote" data-lot-name="${escapeHtml(lot.name)}" data-lot-model="${escapeHtml(lot.model)}">Ver lote</button>
         </div>
@@ -1122,6 +1140,7 @@ const Cockpit = (() => {
             <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
             <strong style="font-size:1rem;">${iconSvg('siren', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${escapeHtml(att.motorista)}</strong>
             <div style="font-size:.82rem;opacity:.85;">${sub}</div>
+            ${avariaLine}
           </div>
           <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
         </div>
@@ -1168,11 +1187,12 @@ const Cockpit = (() => {
     const { targetShift } = getFilters();
     const scopeLabel = targetShift === 'ALL' ? 'Todos os Turnos' : targetShift;
     const item = cockpitAttentionItem(lots);
+    const avariaCount = avariasDoFiltro().length;
     const key = item.kind === 'clear'
-      ? `clear|${item.fleet ? item.fleet.trackedCount : 0}|${scopeLabel}`
+      ? `clear|${item.fleet ? item.fleet.trackedCount : 0}|${scopeLabel}|av${avariaCount}`
       : item.kind === 'divergence'
-        ? `divergence|${item.lot.name}|${item.lot.model}|${item.lot.gap}|${scopeLabel}`
-        : `${item.kind}|${item.fleet.frota}|${item.fleet.totalMin}|${scopeLabel}`;
+        ? `divergence|${item.lot.name}|${item.lot.model}|${item.lot.gap}|${scopeLabel}|av${avariaCount}`
+        : `${item.kind}|${item.fleet.frota}|${item.fleet.totalMin}|${scopeLabel}|av${avariaCount}`;
     if (host.dataset.attentionKey === key) return;
     host.dataset.attentionKey = key;
     // Pulso único só quando um lote divergente NOVO entra na faixa
@@ -1888,6 +1908,14 @@ const Cockpit = (() => {
         faltaReceber: r.missingReceive,
         pct: r.pctNum / 100,
         pctTxt: r.pctText
+      })),
+      avarias: avariasDoFiltro().map((r) => ({
+        ...r,
+        componenteZh: translateComponentZh(r.componente),
+        descricaoZh: window.RelatorioPng && typeof window.RelatorioPng.traduzirComplemento === 'function'
+          ? window.RelatorioPng.traduzirComplemento(r.descricao || '').zh
+          : '',
+        hora: r.criado_em ? timeHM(r.criado_em) : ''
       })),
       observations: buildAutoObservations(m, dayRecords),
       editable: complementoForReport(),

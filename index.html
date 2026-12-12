@@ -1690,7 +1690,9 @@
             <input id="photoInput" type="file" accept="image/*" capture="environment" hidden>
             <span id="photoHint" class="muted-small">Foto comprimida até 1024 px</span>
             <button id="removePhotoButton" class="button button-danger" type="button" hidden>Remover</button>
+            <button id="openAvariaButton" class="button button-ghost" type="button">Registrar avaria</button>
           </div>
+          <p class="muted-small">Material com avaria: foto só para compartilhar no WhatsApp (não fica no banco nem no celular); a descrição entra no relatório do turno.</p>
           <img id="photoPreview" class="photo-preview" alt="Pré-visualização da evidência">
 
           <div class="submit-grid">
@@ -2075,6 +2077,50 @@
         <div class="action-row">
           <button id="saveEditButton" class="button button-primary" type="submit">Salvar Alteração</button>
           <button class="button button-ghost" type="button" data-close="editModal">Cancelar</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <!-- SHEET: REGISTRAR AVARIA (foto só WhatsApp, descrição no relatório) -->
+  <div id="avariaModal" class="sheet-root" hidden>
+    <div class="sheet-backdrop" data-sheet-close="avariaModal"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="avariaModalTitle">
+      <div class="sheet-handle" data-sheet-drag><span></span></div>
+      <form id="avariaForm" class="stack sheet-body">
+        <h3 id="avariaModalTitle" class="card-title">Registrar avaria</h3>
+        <p class="muted-small">A foto vai só para o WhatsApp e é descartada depois — não fica no banco nem no celular. A descrição é gravada e entra no relatório do turno.</p>
+        <div class="photo-box">
+          <label class="button button-ghost" for="avariaPhotoInput">Fotografar avaria</label>
+          <input id="avariaPhotoInput" type="file" accept="image/*" capture="environment" hidden>
+          <span id="avariaPhotoHint" class="muted-small">Foto obrigatória para o cartão</span>
+          <button id="removeAvariaPhotoButton" class="button button-danger" type="button" hidden>Remover</button>
+        </div>
+        <img id="avariaPhotoPreview" class="photo-preview" alt="Pré-visualização da avaria">
+        <label>
+          <span class="field-label">Lote</span>
+          <input id="avariaLotInput" class="control" type="text" maxlength="60" required>
+        </label>
+        <label>
+          <span class="field-label">Modelo Base</span>
+          <input id="avariaModelInput" class="control" type="text" maxlength="20" required>
+        </label>
+        <label>
+          <span class="field-label">Componente</span>
+          <input id="avariaComponentInput" class="control" type="text" maxlength="80" required>
+        </label>
+        <label>
+          <span class="field-label">Quantidade avariada</span>
+          <input id="avariaQtyInput" class="control" type="number" inputmode="numeric" min="1" step="1" value="1" required>
+        </label>
+        <label>
+          <span class="field-label">Descrição da avaria</span>
+          <textarea id="avariaDescInput" class="control" maxlength="300" rows="3" placeholder="Ex.: aramado amassado na lateral, sem condição de uso" required></textarea>
+        </label>
+        <p id="avariaError" class="warning-text" role="alert"></p>
+        <div class="action-row">
+          <button id="shareAvariaButton" class="button button-primary" type="submit">Compartilhar no WhatsApp</button>
+          <button class="button button-ghost" type="button" data-close="avariaModal">Cancelar</button>
         </div>
       </form>
     </section>

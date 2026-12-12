@@ -55,6 +55,7 @@ const DB = (() => {
   const PASSAGENS_TURNO_CACHE_KEY = 'Passagens_Turno';
   const RELATORIOS_TURNO_CACHE_KEY = 'Relatorios_Turno';
   const MOTORISTA_EVENTOS_CACHE_KEY = 'Motorista_Turno_Eventos';
+  const AVARIAS_CACHE_KEY = 'Avarias_Turno';
 
   const ALLOWED_ROLES = ['ADMIN_GERAL', 'COORDENADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA', 'ESTOQUISTA'];
 
@@ -454,6 +455,30 @@ const DB = (() => {
 
   function getCachedMotoristaEventos() {
     return readArray(MOTORISTA_EVENTOS_CACHE_KEY, []);
+  }
+
+  // Avarias (11/12/2026): só a descrição (texto leve) grava na tabela
+  // `avarias` e entra no relatório. A FOTO nunca passa por aqui — ela
+  // vive em memória no app.js, vai para o WhatsApp e é descartada.
+  function mapAvariaRow(row) {
+    const r = row || {};
+    return {
+      id: String(r.id || r.ID_Avaria || ''),
+      data_ref: String(r.data_ref || r.Data_Ref || '').slice(0, 10),
+      turno: String(r.turno || r.Turno || ''),
+      nome_lote: String(r.nome_lote || r.Nome_Lote || '').trim(),
+      modelo_base: String(r.modelo_base || r.Modelo_Base || '').trim().toUpperCase(),
+      componente: String(r.componente || r.Componente || '').trim(),
+      quantidade: Number(r.quantidade ?? r.Quantidade) || 0,
+      descricao: String(r.descricao || r.Descricao || '').trim(),
+      operador: String(r.operador || r.Operador || '').trim(),
+      matricula: String(r.matricula || r.Matricula || ''),
+      criado_em: String(r.criado_em || r.Criado_Em || '')
+    };
+  }
+
+  function getCachedAvarias() {
+    return readArray(AVARIAS_CACHE_KEY, []);
   }
 
   function cacheMotoristaEvento(evento) {
@@ -1999,6 +2024,55 @@ const DB = (() => {
         return { ok: true };
       }
 
+      if (payload.action === 'registrar_avaria') {
+        assertPermission(
+          session,
+          () => isAdmin || isLeader || isSupport || isOperador || isEstoquista,
+          'Apenas Operador, Estoquista, Liderança, Suporte ou Admin Geral podem registrar avaria.'
+        );
+        const quantidade = assertQuantidadeInteiraPositiva(payload.Quantidade, 'A quantidade avariada');
+        const descricao = assertTextoObrigatorio(payload.Descricao, 'A descrição da avaria');
+        if (descricao.length > 300) {
+          throw apiError('A descrição da avaria deve ter no máximo 300 caracteres.', 'INVALID_INPUT');
+        }
+        const nomeLote = assertTextoObrigatorio(payload.Nome_Lote, 'O lote');
+        const modeloBase = assertTextoObrigatorio(payload.Modelo_Base, 'O modelo').toUpperCase();
+        const componente = assertTextoObrigatorio(payload.Componente, 'O componente');
+        const turno = assertTurnoDaSessao(session, payload.Turno);
+        const dataRef = assertTextoObrigatorio(payload.Data_Ref, 'A data operacional');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRef)) {
+          throw apiError('Data operacional da avaria inválida.', 'INVALID_INPUT');
+        }
+        const row = {
+          id: assertTextoObrigatorio(payload.ID_Avaria, 'O ID da avaria'),
+          data_ref: dataRef,
+          turno,
+          nome_lote: nomeLote,
+          modelo_base: modeloBase,
+          componente,
+          quantidade,
+          descricao,
+          operador: String(session.Nome || '').trim(),
+          matricula: String(session.Matricula || ''),
+          criado_em: payload.Criado_Em || new Date().toISOString()
+        };
+        try {
+          await restRequest('avarias?on_conflict=id', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+            body: row
+          });
+        } catch (err) {
+          // Tabela ainda não criada (SQL pendente de aprovação): erro
+          // visível e definitivo — a UI mantém a descrição digitada.
+          if (/avarias|relation|does not exist|schema cache/i.test(String(err.message || ''))) {
+            throw apiError('Tabela de avarias ainda não criada no banco. A descrição ficou na tela — avise a liderança e tente de novo depois.', 'NOT_FOUND');
+          }
+          throw err;
+        }
+        return { ok: true, ID_Avaria: row.id, avaria: mapAvariaRow(row), mensagem: 'Avaria registrada.' };
+      }
+
       if (payload.action === 'salvar_config_frota') {
         assertPermission(session, () => isAdmin || isLeader, 'Apenas Liderança ou Admin podem editar a meta de viagens.');
         const targetTurn = normalizeShiftForSql(payload.turno || session.Turno || session.Turno_Vinculado);
@@ -2791,7 +2865,7 @@ const DB = (() => {
     return String(
       item.ID_Apontamento || primeiroItem.ID_Apontamento || item.ID_Lote || item.ID_Viagem
       || primeiroItem.ID_Viagem || item.ID_Recurso || item.id_viagem
-      || item.ID_Entrada || item.Matricula || ''
+      || item.ID_Entrada || item.ID_Avaria || item.Matricula || ''
     );
   }
 
@@ -3210,6 +3284,7 @@ const DB = (() => {
       Passagens_Turno: getCachedPassagens(),
       Relatorios_Turno: getCachedRelatorios(),
       Motorista_Turno_Eventos: getCachedMotoristaEventos(),
+      Avarias_Turno: getCachedAvarias(),
       offline: true
     };
   }
@@ -3254,7 +3329,8 @@ const DB = (() => {
           estoqueSaldoData,
           passagensTurnoData,
           relatoriosTurnoData,
-          motoristaEventosData
+          motoristaEventosData,
+          avariasData
         ] = await Promise.all([
           skipHeavyRecords
             ? Promise.resolve(getCachedUsers())
@@ -3295,7 +3371,12 @@ const DB = (() => {
           // Tabela ainda pendente de aprovação: ausência = só cache local.
           isEstoquista
             ? Promise.resolve(null)
-            : restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(minDate)}&order=registrado_em.asc&limit=500`).catch(() => null)
+            : restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(minDate)}&order=registrado_em.asc&limit=500`).catch(() => null),
+          // Avarias: tabela pode ainda não existir (SQL pendente) —
+          // ausência = cache local, nunca quebra o sync.
+          isDriver
+            ? Promise.resolve(null)
+            : restRequest(`avarias?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=criado_em.desc&limit=200`).catch(() => null)
         ]);
 
         const users = skipHeavyRecords ? getCachedUsers() : (usersData || []).map((row) => mapUserRow(row));
@@ -3311,6 +3392,9 @@ const DB = (() => {
         const passagensTurno = isDriver ? getCachedPassagens() : (passagensTurnoData || []).map(mapPassagemTurnoRow);
         const relatoriosTurno = isDriver ? getCachedRelatorios() : (relatoriosTurnoData || []).map(mapRelatorioTurnoRow);
         const motoristaEventos = mergeMotoristaEventos(motoristaEventosData);
+        const avarias = Array.isArray(avariasData)
+          ? avariasData.map(mapAvariaRow)
+          : getCachedAvarias();
         // A5: progresso calculado no sync, do banco — vira a fonte no app.
         const progressoLotes = buildProgressoLotes(models, lots, records, estoqueSaldo);
 
@@ -3326,6 +3410,7 @@ const DB = (() => {
           localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(estoqueSaldo));
           localStorage.setItem(PASSAGENS_TURNO_CACHE_KEY, JSON.stringify(passagensTurno));
           localStorage.setItem(RELATORIOS_TURNO_CACHE_KEY, JSON.stringify(relatoriosTurno));
+          localStorage.setItem(AVARIAS_CACHE_KEY, JSON.stringify(avarias));
         }
         if (!isEstoquista) {
           localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(resources));
@@ -3350,6 +3435,7 @@ const DB = (() => {
           Passagens_Turno: passagensTurno,
           Relatorios_Turno: relatoriosTurno,
           Motorista_Turno_Eventos: motoristaEventos,
+          Avarias_Turno: avarias,
           Progresso_Lotes: progressoLotes,
           offline: false
         };
@@ -3697,6 +3783,23 @@ const DB = (() => {
         next = withReplacedSlice(snap, 'Motorista_Turno_Eventos', rows);
         break;
       }
+      case 'avarias': {
+        if (ctx.isDriver) return snap;
+        let rows = applyPayloadsToList(snap.Avarias_Turno || [], payloads, {
+          mapRow: mapAvariaRow,
+          keyOf: (r) => r.id,
+          compare: (a, b) => cmpStr(b.criado_em, a.criado_em),
+          limit: 200,
+          inWindow: (r) => Boolean(r.data_ref) && r.data_ref >= ctx.minDate
+        });
+        if (!rows) {
+          const data = await restRequest(`avarias?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=criado_em.desc&limit=200`).catch(() => null);
+          rows = Array.isArray(data) ? data.map(mapAvariaRow) : getCachedAvarias();
+        }
+        localStorage.setItem(AVARIAS_CACHE_KEY, JSON.stringify(rows));
+        next = withReplacedSlice(snap, 'Avarias_Turno', rows);
+        break;
+      }
       default:
         throw new Error('A6: tabela sem sync por tabela: ' + table);
     }
@@ -3816,6 +3919,7 @@ const DB = (() => {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'motorista_turno_eventos' }, handleRealtimeEvent)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'passagens_turno' }, handleRealtimeEvent)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'relatorios_turno' }, handleRealtimeEvent)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'avarias' }, handleRealtimeEvent)
         .subscribe((status) => {
           realtimeConnected = status === 'SUBSCRIBED';
           if (realtimeConnected) {
@@ -3896,6 +4000,7 @@ const DB = (() => {
     getCachedFrotasPatio: () => readArray(FROTAS_PATIO_CACHE_KEY, []),
     getCachedCiclosViagens: () => readArray(CICLOS_VIAGENS_CACHE_KEY, []),
     getCachedConfigFrota,
-    getCachedMotoristaEventos
+    getCachedMotoristaEventos,
+    getCachedAvarias
   };
 })();

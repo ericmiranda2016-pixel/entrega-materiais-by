@@ -459,9 +459,39 @@ const RelatorioPng = (() => {
     return y + 30;
   }
 
+  // Avarias do turno: só descrição gravada (foto foi só para o
+  // WhatsApp). Sem avaria, a seção some — relatório limpo não ganha
+  // bloco vazio; com avaria, ela aparece antes das observações.
+  function avariasSection(c, y, rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    if (!list.length) return y;
+    const p = c.p;
+    const totalQtd = list.reduce((s, r) => s + (Number(r.quantidade) || 0), 0);
+    y = c.section(y, '04 · Avarias do turno', '本班损坏记录',
+      `${list.length} registro(s) · ${totalQtd} unidade(s) avariada(s) · ${list.length}条记录 · 损坏${totalQtd}件`);
+    list.forEach((r) => {
+      const titulo = `${r.nome_lote} · ${r.modelo_base} — ${r.componente} · ${r.quantidade} un.`;
+      const tituloZh = `${r.nome_lote}批次 · ${r.modelo_base} — ${r.componenteZh || ''} · ${r.quantidade}件`;
+      const descLines = c.wrap(r.descricao || '', fSans(20), CW - 250);
+      const descZhLines = r.descricaoZh ? c.wrap(r.descricaoZh, fSans(18), CW - 250) : [];
+      const h = Math.max(76, 40 + descLines.length * 27 + descZhLines.length * 25);
+      c.rrect(MX, y, 6, h - 14, 3, p.red);
+      c.text(MX + 22, y + 2, r.hora || '', fMono(19, 600), p.muted);
+      c.text(MX + 110, y, c.truncate(titulo, fSans(21, 700), CW - 110), fSans(21, 700));
+      let ty = y + 34;
+      descLines.forEach((ln) => { c.text(MX + 110, ty, ln, fSans(20)); ty += 27; });
+      descZhLines.forEach((ln) => { c.text(MX + 110, ty, ln, fSans(18), p.muted); ty += 25; });
+      if (r.operador) c.text(W - MX, y + 2, c.truncate(r.operador, fSans(17), 300), fSans(17), p.faint, 'ra');
+      y += h;
+      c.line(MX, y, W - MX);
+      y += 14;
+    });
+    return y + 16;
+  }
+
   function observationsSection(c, y, items, editable) {
     const p = c.p;
-    y = c.section(y, '04 · Observações automáticas da operação', '自动运行备注',
+    y = c.section(y, '05 · Observações automáticas da operação', '自动运行备注',
       items.length ? `${items.length} registro(s) automático(s) · ${items.length}条自动记录` : 'automáticas · 自动');
     if (!items.length) {
       c.rrect(MX, y, CW, 76, 12, p.surface, p.border);
@@ -492,9 +522,9 @@ const RelatorioPng = (() => {
       });
       y += 6;
     }
-    // 05 · complemento editável (liderança/suporte escreve antes de gerar).
-    c.text(MX, y, '05 · Observações da operação — complemento', fSans(23, 700));
-    const wt = c.tw('05 · Observações da operação — complemento', fSans(23, 700));
+    // 06 · complemento editável (liderança/suporte escreve antes de gerar).
+    c.text(MX, y, '06 · Observações da operação — complemento', fSans(23, 700));
+    const wt = c.tw('06 · Observações da operação — complemento', fSans(23, 700));
     c.text(MX + wt + 14, y + 3, '运行备注补充', fSans(20), p.muted);
     c.text(W - MX, y + 4, 'EDITÁVEL ANTES DE GERAR · 生成前可编辑', fSans(16, 700), p.blue, 'ra');
     y += 42;
@@ -554,6 +584,7 @@ const RelatorioPng = (() => {
     y = modelsAndHours(c, y, d.models, d.hours, d.liveIdx);
     y = driversSection(c, y, d.drivers, d.parcial);
     y = lotsSection(c, y, d.lots);
+    y = avariasSection(c, y, d.avarias);
     y = observationsSection(c, y, d.observations, d.editable);
     y = footer(c, y, d.footer);
     return y;

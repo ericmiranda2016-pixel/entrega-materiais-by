@@ -140,6 +140,11 @@
   let quantity = 0;
   let evidenceFile = null;
   let evidenceObjectUrl = '';
+  // Avaria: foto SÓ em memória (WhatsApp), nunca upload/localStorage.
+  let avariaPhotoFile = null;
+  let avariaPhotoObjectUrl = '';
+  let avariasTurno = typeof DB.getCachedAvarias === 'function' ? DB.getCachedAvarias() : [];
+  if (!Array.isArray(avariasTurno)) avariasTurno = [];
   let currentToastTimer;
   let pollingTimer = null;
   // Polling de reserva com freio (otimização de egress, 11/12/2026):
@@ -918,6 +923,9 @@
     }
     if (Array.isArray(snapshot.Entradas_Estoque)) {
       stockEntries = snapshot.Entradas_Estoque;
+    }
+    if (Array.isArray(snapshot.Avarias_Turno)) {
+      avariasTurno = snapshot.Avarias_Turno;
     }
     const hasAuthoritativeLots = !snapshot.offline && Array.isArray(snapshot.Cadastro_Lista_Lotes);
     if (Array.isArray(snapshot.Cadastro_Lista_Lotes)) {
@@ -1863,6 +1871,7 @@
       stockBalances,
       stockSaldos: stockBalances,
       stockEntries,
+      avarias: avariasTurno,
       shiftControls: scopedShiftControls
     };
   }
@@ -1963,6 +1972,194 @@
     el('photoHint').textContent = 'Foto leve até 960 px (economia de RAM)';
     if (evidenceObjectUrl) URL.revokeObjectURL(evidenceObjectUrl);
     evidenceObjectUrl = '';
+  }
+
+  // ---- Avaria: foto só WhatsApp, descrição no relatório ----
+  function clearAvariaPhoto() {
+    avariaPhotoFile = null;
+    const input = el('avariaPhotoInput');
+    if (input) input.value = '';
+    const preview = el('avariaPhotoPreview');
+    if (preview) { preview.removeAttribute('src'); preview.classList.remove('visible'); }
+    const removeBtn = el('removeAvariaPhotoButton');
+    if (removeBtn) removeBtn.hidden = true;
+    const hint = el('avariaPhotoHint');
+    if (hint) hint.textContent = 'Foto obrigatória para o cartão';
+    if (avariaPhotoObjectUrl) URL.revokeObjectURL(avariaPhotoObjectUrl);
+    avariaPhotoObjectUrl = '';
+  }
+
+  function openAvariaSheet() {
+    if (isCoordinator()) {
+      showToast('Perfil Coordenador é somente leitura: avarias aparecem no relatório, sem registrar.', 4500);
+      return;
+    }
+    const lot = currentLot();
+    el('avariaLotInput').value = lot ? lot.name : '';
+    el('avariaModelInput').value = lot ? lot.model : '';
+    el('avariaComponentInput').value = selectedComponent || '';
+    el('avariaQtyInput').value = '1';
+    el('avariaError').textContent = '';
+    openSheet('avariaModal', 'full');
+  }
+
+  function avariaCardText(d) {
+    return [
+      'AVARIA DE MATERIAL · 物料损坏',
+      `Lote 批次: ${d.nomeLote} · ${d.modeloBase}`,
+      `Componente 物料: ${d.componente}`,
+      `Quantidade avariada 损坏数量: ${d.quantidade}`,
+      `Descrição 描述: ${d.descricao}`,
+      `${d.turno} · ${d.dataHoraTxt}`,
+      `Operador 操作员: ${d.operador}`
+    ].join('\n');
+  }
+
+  // Cartão PNG 1080x1350 no tema BYD, bilíngue. A foto entra só aqui,
+  // em memória; o arquivo gerado vai para o compartilhamento e some.
+  async function buildAvariaCardFile(d) {
+    const W = 1080; const H = 1350;
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#060A13'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#F87171'; ctx.fillRect(0, 0, W, 14);
+    ctx.fillStyle = '#E6EDF7';
+    ctx.font = '700 54px "IBM Plex Sans", Arial, sans-serif';
+    ctx.fillText('AVARIA DE MATERIAL', 56, 96);
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '400 38px "IBM Plex Sans", Arial, sans-serif';
+    ctx.fillText('物料损坏 · Entrega de Materiais BYD', 56, 148);
+    // Foto (cover) em memória
+    const img = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = reject;
+      element.src = avariaPhotoObjectUrl;
+    });
+    const fx = 56; const fy = 190; const fw = W - 112; const fh = 620;
+    const scale = Math.max(fw / img.width, fh / img.height);
+    const dw = img.width * scale; const dh = img.height * scale;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(fx, fy, fw, fh); ctx.clip();
+    ctx.drawImage(img, fx + (fw - dw) / 2, fy + (fh - dh) / 2, dw, dh);
+    ctx.restore();
+    ctx.strokeStyle = '#1E2A44'; ctx.lineWidth = 2; ctx.strokeRect(fx, fy, fw, fh);
+    let y = fy + fh + 64;
+    const line = (label, value, bold = false) => {
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '600 30px "IBM Plex Sans", Arial, sans-serif';
+      ctx.fillText(label, 56, y);
+      ctx.fillStyle = '#E6EDF7';
+      ctx.font = `${bold ? '700' : '400'} 40px "IBM Plex Sans", Arial, sans-serif`;
+      const words = String(value || '').split(/\s+/);
+      let cur = ''; let first = true;
+      const flush = () => { ctx.fillText(cur, first ? 430 : 56, y); y += 52; first = false; cur = ''; };
+      words.forEach((wd) => {
+        const t = cur ? `${cur} ${wd}` : wd;
+        if (ctx.measureText(t).width > (first ? W - 486 : W - 112) && cur) flush();
+        cur = cur ? `${cur} ${wd}` : wd;
+      });
+      if (cur) flush();
+      y += 14;
+    };
+    line('LOTE 批次', `${d.nomeLote} · ${d.modeloBase}`, true);
+    line('COMPONENTE 物料', d.componente);
+    line('QTD. AVARIADA 损坏数量', String(d.quantidade), true);
+    line('DESCRIÇÃO 描述', d.descricao);
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '400 32px "IBM Plex Sans", Arial, sans-serif';
+    ctx.fillText(`${d.turno} · ${d.dataHoraTxt} · ${d.operador}`, 56, H - 56);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    canvas.width = 0; canvas.height = 0;
+    if (!blob) throw new Error('Falha ao gerar o cartão de avaria.');
+    return new File([blob], `avaria-${Date.now()}.png`, { type: 'image/png' });
+  }
+
+  async function submitAvaria(event) {
+    event.preventDefault();
+    const errBox = el('avariaError');
+    errBox.textContent = '';
+    const nomeLote = el('avariaLotInput').value.trim();
+    const modeloBase = el('avariaModelInput').value.trim().toUpperCase();
+    const componente = el('avariaComponentInput').value.trim();
+    const quantidade = Number(el('avariaQtyInput').value);
+    const descricao = el('avariaDescInput').value.trim();
+    const fail = (msg) => { errBox.textContent = msg; showToast(msg, 4500); };
+    if (!avariaPhotoFile) return fail('Fotografe a avaria para montar o cartão.');
+    if (!nomeLote || !modeloBase || !componente) return fail('Informe lote, modelo e componente.');
+    if (!Number.isInteger(quantidade) || quantidade <= 0) return fail('Quantidade avariada deve ser um número inteiro maior que zero.');
+    if (!descricao) return fail('Descreva a avaria — a descrição entra no relatório do turno.');
+    if (currentShift() === 'Geral') return fail('Selecione um turno específico antes de registrar a avaria.');
+    const now = new Date();
+    const pad = (v) => String(v).padStart(2, '0');
+    const dados = {
+      nomeLote, modeloBase, componente, quantidade, descricao,
+      turno: currentShift(),
+      operador: currentOperator(),
+      dataHoraTxt: `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`
+    };
+    const btn = el('shareAvariaButton');
+    btn.disabled = true;
+    let descricaoGravada = false;
+    try {
+      // 1) Descrição (texto) grava / fila offline. Foto NÃO vai junto.
+      try {
+        await DB.sendOrQueue({
+          action: 'registrar_avaria',
+          ID_Avaria: `AV-${now.getTime()}-${Math.floor(Math.random() * 900 + 100)}`,
+          Data_Ref: dateRef(now),
+          Turno: dados.turno,
+          Nome_Lote: nomeLote,
+          Modelo_Base: modeloBase,
+          Componente: componente,
+          Quantidade: quantidade,
+          Descricao: descricao,
+          Criado_Em: now.toISOString()
+        });
+        descricaoGravada = true;
+      } catch (err) {
+        if (err && err.code === 'NETWORK_ERROR') {
+          descricaoGravada = true; // fila offline: sobe ao reconectar
+          showToast('Sem internet: descrição na fila offline, sobe ao reconectar.', 4500);
+        } else {
+          // Erro visível, descrição continua na tela para tentar de novo.
+          errBox.textContent = err.message || 'Não foi possível gravar a descrição.';
+          showToast(errBox.textContent, 6000);
+        }
+      }
+      // 2) Cartão com a foto -> WhatsApp (Web Share), fallback baixar.
+      const cardFile = await buildAvariaCardFile(dados);
+      const text = avariaCardText(dados);
+      await copyText(text).catch(() => {});
+      let compartilhado = false;
+      if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [cardFile] }))) {
+        try {
+          await navigator.share({ files: [cardFile], text });
+          compartilhado = true;
+        } catch (err) {
+          if (err && err.name === 'AbortError') compartilhado = true; // cancelou: descarta igual
+        }
+      }
+      if (!compartilhado) {
+        downloadFile(cardFile, cardFile.name);
+        openWhatsAppWithText(text);
+        showToast('Cartão baixado para anexar no WhatsApp; texto copiado.', 4500);
+      } else {
+        showToast(descricaoGravada ? 'Avaria compartilhada e descrição registrada.' : 'Cartão compartilhado. Descrição NÃO gravada — confira o aviso e tente de novo.', 5000);
+      }
+      // 3) Foto descartada sempre; campos só limpam se a descrição gravou.
+      clearAvariaPhoto();
+      if (descricaoGravada) {
+        el('avariaDescInput').value = '';
+        closeSheet('avariaModal');
+        silentSync();
+      }
+    } catch (err) {
+      fail(err.message || 'Falha ao registrar a avaria.');
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   function addTripItem() {
@@ -3681,6 +3878,27 @@
       }
     });
     el('removePhotoButton').addEventListener('click', clearEvidence);
+    el('openAvariaButton').addEventListener('click', openAvariaSheet);
+    el('avariaForm').addEventListener('submit', submitAvaria);
+    el('removeAvariaPhotoButton').addEventListener('click', clearAvariaPhoto);
+    el('avariaPhotoInput').addEventListener('change', async () => {
+      const source = el('avariaPhotoInput').files[0];
+      if (!source) return;
+      el('avariaPhotoHint').textContent = 'Comprimindo foto (modo leve)…';
+      try {
+        avariaPhotoFile = await compressPhoto(source);
+        el('avariaPhotoInput').value = '';
+        if (avariaPhotoObjectUrl) URL.revokeObjectURL(avariaPhotoObjectUrl);
+        avariaPhotoObjectUrl = URL.createObjectURL(avariaPhotoFile);
+        el('avariaPhotoPreview').src = avariaPhotoObjectUrl;
+        el('avariaPhotoPreview').classList.add('visible');
+        el('removeAvariaPhotoButton').hidden = false;
+        el('avariaPhotoHint').textContent = 'Foto pronta — só para o WhatsApp, não fica guardada';
+      } catch (error) {
+        clearAvariaPhoto();
+        showToast(error.message || 'Falha ao processar a foto da avaria.', 5000);
+      }
+    });
     el('historyList').addEventListener('click', handleHistoryClick);
     el('reverseForm').addEventListener('submit', submitReverse);
     el('editForm').addEventListener('submit', submitEdit);
