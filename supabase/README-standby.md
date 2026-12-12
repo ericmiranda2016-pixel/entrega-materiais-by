@@ -95,3 +95,12 @@ ciclo de egress resetou, avaliar se vale voltar ou ficar.
   reativar pelo painel antes de sincronizar/virar.
 - Standby **não** resolve estouro de egress do app em uso normal —
   quem cuida disso é a otimização + monitor semanal (gatilho 3,5 GB).
+
+## Standby montado em 11/12/2026
+
+- Projeto: `byd-logistica-standby` (ref `yrlbsihuoprtejvihvig`), us-west-2, Free.
+- URL: https://yrlbsihuoprtejvihvig.supabase.co
+- Chave publishable (pública, mesmo papel da chave do app): `sb_publishable_d-iDwZqjSGgAqrvh_4BgQw_JerKWAEs`
+- Schema aplicado (16 tabelas, escala com 6 linhas) e cópia de 11/12 restaurada e conferida tabela a tabela.
+- Sincronização: toda segunda, junto com o backup semanal (cron `backup-semanal-entrega`).
+- Pendente antes de virar principal: copiar do painel de produção o DDL dos triggers de saldo e de frota ocupada (corpo não versionado).
