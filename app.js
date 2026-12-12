@@ -3554,7 +3554,7 @@
     if (!['Turno A', 'Turno B', 'Turno C', 'Geral'].includes(turn)) return;
     session = DB.setSession({ ...session, Turno: turn });
     SESSAO = session;
-    localStorage.setItem('byd_shift', turn);
+    if (!DB.isGuestSession()) localStorage.setItem('byd_shift', turn);
     renderAccess();
     fillGovernanceForm(turn);
     renderOperationResources();
@@ -3761,7 +3761,18 @@
   function logout() {
     if (pollingTimer) clearTimeout(pollingTimer);
     pollingTimer = null;
-    localStorage.removeItem(TRIP_DRAFT_KEY);
+    const guest = typeof DB.isGuestSession === 'function' && DB.isGuestSession();
+    // Na visão convidada, sair não apaga rascunho nem sessão de quem
+    // usa o aparelho de verdade — e o parâmetro sai da URL para um
+    // recarregamento não reabrir a visão do Coordenador sozinho.
+    if (!guest) localStorage.removeItem(TRIP_DRAFT_KEY);
+    if (guest) {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('coordenador');
+        window.history.replaceState(null, '', url.toString());
+      } catch (_) { /* sem History API: o login continua valendo */ }
+    }
     showLogin('');
     el('loginMatricula').value = '';
     el('loginPin').value = '';
@@ -4077,9 +4088,29 @@
     });
   }
 
+  // Link direto do Coordenador (?coordenador=1): abre a visão somente
+  // leitura sem pedir matrícula/PIN. Sem o parâmetro, login normal.
+  function isGuestCoordinatorLink() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.has('coordenador') && params.get('coordenador') !== '0';
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function restoreSession() {
     // B9 (P9): segundo estágio do boot — verificação da sessão.
     setSplashStage(66, 'Verificando sessão…');
+    if (isGuestCoordinatorLink()) {
+      // Sessão convidada só em memória: a sessão real salva neste
+      // aparelho (se houver) fica intacta por baixo dela.
+      session = DB.startGuestCoordinatorSession();
+      SESSAO = session;
+      showApp();
+      await loadAuthenticatedData();
+      return;
+    }
     const saved = DB.getSession();
     const valid = saved && saved.Matricula && saved.Nome &&
       ['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'LIDER_TURNO', 'ADMIN_GERAL', 'COORDENADOR', 'MOTORISTA'].includes(saved.Perfil) &&

@@ -3,7 +3,7 @@
  * © 2026 Eric Miranda — Implementação, desenvolvido para a operação de Transferência de Materiais - BYD Auto Brasil
  * Responsável: Eric Miranda · Liderança: Daniela Menezes · Time: Entrega de Materiais — Turno B
  */
-const CACHE_NAME = 'byd-entrega-v45';
+const CACHE_NAME = 'byd-entrega-v46';
 const ASSETS = [
   './',
   './index.html',

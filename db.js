@@ -95,6 +95,11 @@ const DB = (() => {
   let lifecycleListenersBound = false;
   let lastRealtimeHandlers = { onSnapshotUpdate: null, onStatusChange: null };
   let syncInFlight = null;
+  // Sessão convidada do Coordenador (link direto ?coordenador=1, sem
+  // login): vive SÓ em memória. Nunca é gravada no localStorage, para
+  // não sobrescrever/apagar uma sessão real salva no mesmo aparelho;
+  // ao sair ou fechar a aba, ela some e a sessão real continua intacta.
+  let guestSession = null;
 
   function dateDaysAgoStr(daysAgo = 3) {
     const d = new Date();
@@ -672,6 +677,7 @@ const DB = (() => {
       Perfil: perfil,
       Turno: turn,
       Turno_Vinculado: linkedTurn,
+      Convidado: source.Convidado === true,
       user: {
         ...userSemPin,
         Matricula: matricula,
@@ -685,6 +691,7 @@ const DB = (() => {
   }
 
   function getSession() {
+    if (guestSession) return guestSession;
     try {
       const stored = localStorage.getItem(SESSION_KEY);
       if (stored) return normalizeSession(JSON.parse(stored));
@@ -702,13 +709,46 @@ const DB = (() => {
   function setSession(session) {
     const normalized = normalizeSession(session);
     if (!normalized) throw apiError('Sessão inválida.', 'AUTH_REQUIRED');
+    // Sessão convidada (ex.: trocar o turno na visão do Coordenador)
+    // atualiza só a memória — jamais grava por cima da sessão real.
+    if (normalized.Convidado) {
+      guestSession = normalized;
+      return normalized;
+    }
+    guestSession = null;
     localStorage.setItem(SESSION_KEY, JSON.stringify(normalized));
     sessionStorage.removeItem(LEGACY_SESSION_KEY);
     return normalized;
   }
 
+  // Acesso direto do Coordenador sem login (decisão do Eric 11/12/2026):
+  // o link ?coordenador=1 abre a mesma visão somente leitura do perfil
+  // COORDENADOR cadastrado (Cockpit A/B/C/Geral, relatórios PNG e Frotas
+  // gestão), sem matrícula/PIN. As negações de escrita são as do perfil:
+  // sendOrQueue/executeSupabaseWrite barram COORDENADOR antes da fila.
+  function startGuestCoordinatorSession() {
+    guestSession = normalizeSession({
+      Matricula: '',
+      Nome: 'Coordenador',
+      Perfil: 'COORDENADOR',
+      Turno: 'Geral',
+      Turno_Vinculado: 'TODOS',
+      Convidado: true
+    });
+    return guestSession;
+  }
+
+  function isGuestSession() {
+    return Boolean(guestSession);
+  }
+
   function clearSession() {
     stopRealtime();
+    // Sair da visão convidada não apaga a sessão real do aparelho.
+    if (guestSession) {
+      guestSession = null;
+      return;
+    }
     localStorage.removeItem(SESSION_KEY);
     sessionStorage.removeItem(LEGACY_SESSION_KEY);
   }
@@ -3024,6 +3064,10 @@ const DB = (() => {
     const queue = getQueue();
     const session = getSession();
     if (!queue.length || !session || !navigator.onLine) return 0;
+    // COORDENADOR (cadastrado ou convidado pelo link) é somente leitura:
+    // a sincronização de leitura NÃO esvazia a fila offline de quem usou
+    // o aparelho antes — a fila fica intacta para o dono dela enviar.
+    if (String(session.Perfil || '').toUpperCase() === 'COORDENADOR') return 0;
     if (!hasPendingQueueWork()) return 0;
 
     const remaining = [];
@@ -3977,6 +4021,8 @@ const DB = (() => {
     getSession,
     setSession,
     clearSession,
+    startGuestCoordinatorSession,
+    isGuestSession,
     getAdminCache,
     setAdminCache,
     testConnection,
