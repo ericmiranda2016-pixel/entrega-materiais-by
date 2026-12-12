@@ -38,7 +38,7 @@ const ORDEM = [
   // movimento
   'entradas_estoque', 'apontamentos', 'ciclos_viagens', 'frotas_patio',
   // histórico de turno
-  'passagens_turno', 'relatorios_turno', 'motorista_turno_eventos',
+  'passagens_turno', 'relatorios_turno', 'motorista_turno_eventos', 'avarias',
   'log_limpeza',
   // saldo por último
   'estoque_saldo',
@@ -49,7 +49,7 @@ const ON_CONFLICT = {
   lotes: 'id_lote', entradas_estoque: 'id_entrada',
   apontamentos: 'id_apontamento', ciclos_viagens: 'id_viagem',
   frotas_patio: 'frota', relatorios_turno: 'data_operacional,turno',
-  motorista_turno_eventos: 'id_evento', estoque_saldo: 'id',
+  motorista_turno_eventos: 'id_evento', avarias: 'id', estoque_saldo: 'id',
 };
 const SEM_ID = new Set(['recursos_turno', 'escala_turnos',
   'passagens_turno', 'relatorios_turno', 'log_limpeza']);

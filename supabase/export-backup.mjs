@@ -58,6 +58,7 @@ const TABELAS = [
   { nome: 'relatorios_turno', ordem: 'id' },
   { nome: 'log_limpeza', ordem: 'id' },
   { nome: 'motorista_turno_eventos', ordem: 'id' },
+  { nome: 'avarias', ordem: 'id' },
 ];
 
 const PAGE_SIZE = 1000; // teto padrão do PostgREST por resposta
