@@ -519,7 +519,7 @@
     }
     if (prefersReducedMotion()) { splash.remove(); return; }
     splash.classList.add('splash-hidden');
-    setTimeout(() => splash.remove(), 200);
+    setTimeout(() => splash.remove(), 480);
   }
 
   // B9 (P9): teto de 900 ms para o momento de marca — se o boot demorar,

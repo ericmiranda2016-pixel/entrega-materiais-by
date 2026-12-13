@@ -1559,13 +1559,22 @@
     @media (prefers-reduced-motion:reduce){.card,.sheet{transition:none}}
 
     .empty-state,.feedback-text[role="alert"]{text-align:center}
+
+    /* Splash vivo v2 (12/12): respira, luz varre, sai subindo para o login */
+    .splash-logo{animation:splash-breathe 1.6s cubic-bezier(.22,1,.36,1) both}
+    @keyframes splash-breathe{0%{opacity:0;transform:scale(.88) translateY(10px)}45%{opacity:1;transform:scale(1.03)}70%{transform:scale(1)}100%{opacity:1;transform:scale(1)}}
+    .splash.splash-hidden{opacity:0;transition:opacity .45s ease}
+    .splash.splash-hidden .splash-brand{transform:translateY(-46px) scale(.82);transition:transform .45s cubic-bezier(.22,1,.36,1)}
+    .splash-brand{transition:transform .45s cubic-bezier(.22,1,.36,1)}
+    .login-card{animation-duration:.65s;animation-delay:.15s}
+    @media (prefers-reduced-motion:reduce){.splash-logo{animation:none}.splash.splash-hidden .splash-brand{transform:none}}
   </style>
 </head>
 <body>
   <!-- SPLASH DE ABERTURA (B9/P9) — ponte até a primeira tela; some quando o boot termina. -->
   <div id="splash" class="splash" aria-hidden="true">
     <div class="splash-brand">
-      <img class="splash-logo" src="./icon-192.png" alt="" width="96" height="96">
+      <img class="splash-logo" src="./splash.webp" alt="" width="270" height="480" style="border-radius:18px">
       <div class="splash-name">BYD AUTO BRASIL</div>
       <div class="splash-sub">Entrega de Materiais</div>
     </div>
