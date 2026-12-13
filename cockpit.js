@@ -2568,7 +2568,20 @@ const Cockpit = (() => {
       };
       return score(b) - score(a);
     });
-    setContainerHtml(container, lotsOrdenados.map((lot) => {
+    let gargalo = null;
+    lots.forEach((lot) => lot.items.forEach((c) => {
+      const falta = Math.max(0, c.meta - c.sent);
+      if (falta > 0 && (!gargalo || falta > gargalo.falta)) {
+        gargalo = { lote: lot.name, modelo: lot.model, componente: c.name || c.component || '', falta, meta: c.meta, sent: c.sent };
+      }
+    }));
+    const gargaloHtml = gargalo ? `
+      <article class="gargalo-card">
+        <span class="gargalo-tag">Gargalo agora</span>
+        <strong>${escapeHtml(gargalo.componente)} · ${escapeHtml(gargalo.lote)} ${escapeHtml(gargalo.modelo)}</strong>
+        <small>Faltam ${gargalo.falta} paletes (${gargalo.sent}/${gargalo.meta} enviados) — priorizar este material</small>
+      </article>` : '';
+    setContainerHtml(container, gargaloHtml + lotsOrdenados.map((lot) => {
       const sentTotal = lot.items.reduce((s, c) => s + c.sent, 0);
       const recvTotal = lot.items.reduce((s, c) => s + c.received, 0);
       const metaTotal = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
