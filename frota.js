@@ -296,12 +296,12 @@ const Frota = (() => {
     const textVal = isCustom ? (customText || (selectedVal !== CUSTOM_LOCAL_VALUE ? selectedVal : '')) : '';
 
     return `
-      <select id="${selectId}">
+      <select class="control" id="${selectId}">
         ${locs.map((loc) => `<option value="${esc(loc)}" ${loc === activeVal ? 'selected' : ''}>${esc(loc)}</option>`).join('')}
         <option value="${CUSTOM_LOCAL_VALUE}" ${activeVal === CUSTOM_LOCAL_VALUE ? 'selected' : ''}>+ Outro local (digitar)...</option>
       </select>
       ${activeVal === CUSTOM_LOCAL_VALUE ? `
-        <input class="u-d4316970" type="text" id="${inputId}" placeholder="Digite o nome do novo local" value="${esc(textVal)}">
+        <input class="control u-d4316970" type="text" id="${inputId}" placeholder="Digite o nome do novo local" value="${esc(textVal)}">
       ` : ''}
     `;
   }
@@ -1290,7 +1290,7 @@ const Frota = (() => {
 
         <label class="field u-5371db16">
           <span>Detalhe adicional (opcional)</span>
-          <input type="text" id="frotaCustomOccInput" placeholder="Ex.: Doca 3 ocupada / Aguardando conferente" value="${esc(state.customOccurrence)}">
+          <input type="text" class="control" id="frotaCustomOccInput" placeholder="Ex.: Doca 3 ocupada / Aguardando conferente" value="${esc(state.customOccurrence)}">
         </label>
 
         <button type="button" id="btnConfirmOcorrencia" class="button button-primary u-5c42ae58" ${state.busy ? 'disabled' : ''}>
@@ -1336,7 +1336,7 @@ const Frota = (() => {
           </label>
           <label class="field">
             <span>Ponto de Referência (Doca / Carregador / Setor)</span>
-            <input type="text" id="frotaHandoverRef" placeholder="Ex.: Doca 2 / Próximo ao carregador" value="${esc(state.pontoRef)}">
+            <input type="text" class="control" id="frotaHandoverRef" placeholder="Ex.: Doca 2 / Próximo ao carregador" value="${esc(state.pontoRef)}">
           </label>
         </div>
         <button type="button" id="btnConfirmPassarTurno" class="button button-primary u-5c42ae58" ${state.busy ? 'disabled' : ''}>
@@ -1361,7 +1361,7 @@ const Frota = (() => {
           </label>
           <label class="field">
             <span>Motivo da parada</span>
-            <input type="text" id="frotaMaintReason" value="${esc(state.maintenanceReason)}">
+            <input type="text" class="control" id="frotaMaintReason" value="${esc(state.maintenanceReason)}">
           </label>
         </div>
         <button type="button" id="btnConfirmManutencao" class="button button-danger u-5c42ae58" ${state.busy ? 'disabled' : ''}>
@@ -1939,7 +1939,7 @@ const Frota = (() => {
 
         <label class="field u-5371db16">
           <span>Detalhe / Justificativa informada pelo motorista</span>
-          <input type="text" id="frotaCustomDelayInput" placeholder="Ex.: Linha parada aguardando empilhadeira / Fila com 3 carretas" value="${esc(state.customDelayReason)}">
+          <input type="text" class="control" id="frotaCustomDelayInput" placeholder="Ex.: Linha parada aguardando empilhadeira / Fila com 3 carretas" value="${esc(state.customDelayReason)}">
         </label>
 
         <div class="u-d1e949d3">
