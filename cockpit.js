@@ -2538,6 +2538,21 @@ const Cockpit = (() => {
         <div class="kpi-sub">${metaViagensDia > 0 ? Math.round((totalTrips / metaViagensDia) * 100) : 0}% da meta · ${activeDrivers} motorista(s)</div>
         <span class="kpi-chip ${metaViagensDia > 0 && totalTrips >= metaViagensDia ? 'ok' : 'warn'}">${metaViagensDia > 0 && totalTrips >= metaViagensDia ? 'Meta batida' : 'Em andamento'}</span>
       </article>
+      <div class="ritmo-card">
+        <div class="ritmo-title">Ritmo por hora · paletes enviados</div>
+        <div class="ritmo-bars">${(() => {
+          const porHora = new Map();
+          dayRecords.forEach((r) => {
+            const d = new Date(r.DataHora || '');
+            if (Number.isNaN(d.getTime())) return;
+            porHora.set(d.getHours(), (porHora.get(d.getHours()) || 0) + (Number(r.Qtd_Enviada) || 0));
+          });
+          const horas = [...porHora.keys()].sort((a, b) => a - b);
+          if (!horas.length) return '<small class="muted-small">Sem envios ainda neste filtro</small>';
+          const max = Math.max(...porHora.values(), 1);
+          return horas.map((h) => `<span class="ritmo-col" title="${h}h · ${porHora.get(h)} paletes"><span class="ritmo-bar" style="height:${Math.max(6, Math.round((porHora.get(h) / max) * 48))}px"></span><small>${h}h</small></span>`).join('');
+        })()}</div>
+      </div>
       <p class="muted-small u-250bc98f">${viagensReconciliacaoTexto(reconciliacao)}</p>`);
   }
 

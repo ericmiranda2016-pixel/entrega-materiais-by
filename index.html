@@ -318,7 +318,9 @@
     .pending-track{height:8px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border);overflow:hidden}
     .pending-track>span{display:block;height:100%;background:var(--byd-blue);border-radius:4px;
       transition:width var(--t-panel) var(--ease-out)}
-    .lot-highlight-flash{animation:attention-pulse 1.2s ease 2}
+    .lot-highlight-flash{animation:lot-flash-red .65s ease 4;border-color:#EF4444!important}
+    @keyframes lot-flash-red{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,0);background:var(--surface)}
+      50%{box-shadow:0 0 0 4px rgba(239,68,68,.55);background:rgba(239,68,68,.14)}}
     .history-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
     .history-qty{font-family:var(--font-mono);font-weight:700;font-variant-numeric:tabular-nums}
     .history-actions,.user-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
@@ -538,6 +540,13 @@
       color:#B45309;background:rgba(255,184,77,.22);border-radius:999px;padding:2px 9px}
     .gargalo-card strong{font-size:15px}
     .gargalo-card small{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
+    .ritmo-card{grid-column:1/-1;padding:14px 16px;border-radius:12px;border:1px solid var(--border);background:var(--surface)}
+    .ritmo-title{font-size:13px;font-weight:700;margin-bottom:10px}
+    .ritmo-bars{display:flex;align-items:flex-end;gap:4px;height:64px}
+    .ritmo-col{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0}
+    .ritmo-bar{width:100%;max-width:22px;border-radius:4px 4px 2px 2px;background:linear-gradient(180deg,var(--byd-cyan),var(--byd-blue));
+      transition:height .65s cubic-bezier(.22,1,.36,1)}
+    .ritmo-col small{font-size:9.5px;color:var(--muted);font-variant-numeric:tabular-nums}
     @media (max-width:760px){.topbar-status{display:none}}
     @media (prefers-reduced-motion:reduce){
       .pending-track>span::after,.item-track>span::after,.kpi-track>span::after{display:none}
@@ -619,6 +628,13 @@
       color:#B45309;background:rgba(255,184,77,.22);border-radius:999px;padding:2px 9px}
     .gargalo-card strong{font-size:15px}
     .gargalo-card small{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
+    .ritmo-card{grid-column:1/-1;padding:14px 16px;border-radius:12px;border:1px solid var(--border);background:var(--surface)}
+    .ritmo-title{font-size:13px;font-weight:700;margin-bottom:10px}
+    .ritmo-bars{display:flex;align-items:flex-end;gap:4px;height:64px}
+    .ritmo-col{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0}
+    .ritmo-bar{width:100%;max-width:22px;border-radius:4px 4px 2px 2px;background:linear-gradient(180deg,var(--byd-cyan),var(--byd-blue));
+      transition:height .65s cubic-bezier(.22,1,.36,1)}
+    .ritmo-col small{font-size:9.5px;color:var(--muted);font-variant-numeric:tabular-nums}
     @media (max-width:760px){.topbar-status{display:none}}
     @media (prefers-reduced-motion:reduce){
       .pending-track>span::after,.item-track>span::after,.kpi-track>span::after{display:none}
