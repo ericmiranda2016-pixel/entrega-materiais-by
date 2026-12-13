@@ -1557,6 +1557,8 @@
     :focus-visible{outline:2px solid var(--byd-blue);outline-offset:2px}
     .feedback-text{transition:opacity .3s ease}
     @media (prefers-reduced-motion:reduce){.card,.sheet{transition:none}}
+
+    .empty-state,.feedback-text[role="alert"]{text-align:center}
   </style>
 </head>
 <body>
@@ -2201,6 +2203,22 @@
   var f=document.getElementById('loginForm');
   if(f&&m)f.addEventListener('submit',function(){if(m.value.trim())localStorage.setItem('byd_matricula_lembrada',m.value.trim());});
   if(p&&saved)setTimeout(function(){p.focus();},650);}catch(e){}})();
+  </script>
+
+  <script>
+  // Login em duas etapas (12/12): matricula -> PIN, motorista direto.
+  (function(){try{var m=document.getElementById('loginMatricula');if(!m)return;
+  var labels=m.closest('form').querySelectorAll('label');
+  var pinL=labels[1],shiftL=labels[2],btn=document.getElementById('loginButton');
+  var cont=document.createElement('button');cont.type='button';cont.className='button button-primary';cont.textContent='Continuar';
+  var mot=document.createElement('button');mot.type='button';mot.className='button button-ghost';mot.textContent='Sou motorista (só PIN)';
+  labels[0].after(cont,mot);
+  function etapa2(){[pinL,shiftL,btn].forEach(function(e){e.style.display='';});cont.style.display='none';mot.style.display='none';
+   var p=document.getElementById('loginPin');if(p)p.focus();}
+  [pinL,shiftL,btn].forEach(function(e){e.style.display='none';});
+  cont.onclick=etapa2;mot.onclick=function(){m.value='';etapa2();};
+  if(localStorage.getItem('byd_matricula_lembrada'))etapa2();
+  }catch(e){}})();
   </script>
 </body>
 </html>
