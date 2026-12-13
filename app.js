@@ -4181,13 +4181,15 @@
 /* Números que contam (padrão Linear): anima KPI até o valor novo */
 (function countUpKpis(){
   if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const seen = new WeakMap();
+  const seen = new Map();
   function animate(elm){
     const raw = (elm.textContent || '').trim();
     const target = Number(raw.replace(/[^\d-]/g, ''));
-    if (!raw || !/^\d+$/.test(raw) || seen.get(elm) === target) return;
-    const from = seen.has(elm) ? seen.get(elm) : 0;
-    seen.set(elm, target);
+    const key = elm.id || elm.closest('.kpi-card')?.querySelector('.kpi-label')?.textContent || raw;
+    if (!raw || !/^\d+$/.test(raw) || seen.get(key) === target) return;
+    if (!seen.has(key)) { seen.set(key, target); return; }
+    const from = seen.get(key);
+    seen.set(key, target);
     if (from === target) return;
     const start = performance.now(), dur = 650;
     function frame(now){
