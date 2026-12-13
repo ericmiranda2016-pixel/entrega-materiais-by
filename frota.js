@@ -1969,7 +1969,7 @@ const Frota = (() => {
         <div class="field-grid frota-filter-grid u-002535c2">
           <label class="field">
             <span>Data Operacional</span>
-            <input type="date" id="frotaManageDate" value="${esc(state.manageDate)}">
+            <input type="date" class="control" id="frotaManageDate" value="${esc(state.manageDate)}">
           </label>
           <label class="field">
             <span>Turno${lock.isLocked ? ' (Travado)' : ''}</span>

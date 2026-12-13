@@ -111,8 +111,8 @@
       transition:opacity .45s ease}
     .splash-brand{display:flex;flex-direction:column;align-items:center;transition:transform .45s cubic-bezier(.22,1,.36,1)}
     .splash-logo{flex:none;width:min(270px,72vw,39dvh);height:auto;aspect-ratio:270/480;object-fit:contain;border-radius:12px;
-      border:1px solid var(--border);animation:splash-breathe 1.6s cubic-bezier(.22,1,.36,1) both}
-    @keyframes splash-breathe{0%{opacity:0;transform:scale(.94) translateY(10px)}45%{opacity:1;transform:scale(1.015)}100%{opacity:1;transform:scale(1)}}
+      border:1px solid var(--border);animation:splash-breathe 1.6s cubic-bezier(.22,1,.36,1) both;background:#05080F}
+    @keyframes splash-breathe{0%{opacity:1;transform:scale(.94) translateY(10px)}45%{opacity:1;transform:scale(1.015)}100%{opacity:1;transform:scale(1)}}
     .splash.splash-hidden{opacity:0;pointer-events:none}
     .splash.splash-hidden .splash-brand{transform:translateY(-40px) scale(.9)}
     .splash-status{display:none}
