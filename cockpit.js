@@ -2495,7 +2495,24 @@ const Cockpit = (() => {
     const shiftSel = el('cockpitShiftFilter');
     const metaViagensDia = metaDiaForShift(shiftSel && shiftSel.value ? shiftSel.value : 'Geral');
 
+    const pctPaletes = totalMeta > 0 ? (totalSent / totalMeta) * 100 : 0;
+    const pctViagens = metaViagensDia > 0 ? (totalTrips / metaViagensDia) * 100 : 0;
+    const progressoGeral = Math.round((Math.min(100, pctPaletes) + Math.min(100, pctViagens)) / 2);
+    const semaforo = stockPhysical < 0
+      ? { cls: 'danger', titulo: 'Divergência de estoque', detalhe: 'Estoque físico negativo — conferir recebimento antes de enviar' }
+      : progressoGeral >= 100
+        ? { cls: 'ok', titulo: 'Meta do turno batida', detalhe: 'Paletes e viagens no objetivo' }
+        : progressoGeral >= 50
+          ? { cls: 'ok', titulo: 'Turno no ritmo', detalhe: `${progressoGeral}% do progresso geral` }
+          : progressoGeral >= 25
+            ? { cls: 'warn', titulo: 'Atenção ao ritmo', detalhe: `${progressoGeral}% do progresso geral — acelerar envios` }
+            : { cls: 'danger', titulo: 'Turno atrasado', detalhe: `${progressoGeral}% do progresso geral — priorizar lotes pendentes` };
     setContainerHtml(grid, `
+      <div class="semaforo-turno ${semaforo.cls}" role="status">
+        <span class="semaforo-dot" aria-hidden="true"></span>
+        <span class="semaforo-text"><strong>${semaforo.titulo}</strong><small>${semaforo.detalhe}</small></span>
+        <span class="semaforo-pct">${progressoGeral}%</span>
+      </div>
       <article class="kpi-card kpi-hero">
         <div class="kpi-head"><div class="kpi-label">Paletes no Dia</div><span class="kpi-tile">${iconSvg('package', 16)}</span></div>
         <div class="kpi-value">${totalPallets}</div>
