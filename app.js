@@ -4178,33 +4178,3 @@
 
   initialize();
 })();
-/* Números que contam (padrão Linear): anima KPI até o valor novo */
-(function countUpKpis(){
-  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const seen = new Map();
-  function animate(elm){
-    const raw = (elm.textContent || '').trim();
-    const target = Number(raw.replace(/[^\d-]/g, ''));
-    const key = elm.id || elm.closest('.kpi-card')?.querySelector('.kpi-label')?.textContent || raw;
-    if (!raw || !/^\d+$/.test(raw) || seen.get(key) === target) return;
-    if (!seen.has(key)) { seen.set(key, target); return; }
-    const from = seen.get(key);
-    seen.set(key, target);
-    if (from === target) return;
-    const start = performance.now(), dur = 650;
-    function frame(now){
-      const p = Math.min(1, (now - start) / dur);
-      const eased = 1 - Math.pow(1 - p, 3);
-      elm.textContent = String(Math.round(from + (target - from) * eased));
-      if (p < 1) requestAnimationFrame(frame);
-    }
-    requestAnimationFrame(frame);
-  }
-  let queued = false;
-  function scan(){
-    if (queued) return; queued = true;
-    requestAnimationFrame(() => { queued = false; document.querySelectorAll('.kpi-value').forEach(animate); });
-  }
-  new MutationObserver(scan).observe(document.body, {childList:true, subtree:true});
-  scan();
-})();
