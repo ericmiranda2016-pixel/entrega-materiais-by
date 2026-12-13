@@ -1568,6 +1568,504 @@
     .splash-brand{transition:transform .45s cubic-bezier(.22,1,.36,1)}
     .login-card{animation-duration:.65s;animation-delay:.15s}
     @media (prefers-reduced-motion:reduce){.splash-logo{animation:none}.splash.splash-hidden .splash-brand{transform:none}}
+
+    /* ============================================================
+       TEMA INDUSTRIAL (12/12/2026) — camada vinda dos pacotes do
+       Figma duplicados na conta do Eric, traduzida para a identidade
+       BYD (azul-marinho/ciano). SÓ TEMA: nenhuma função, ordem ou
+       nome de botão de operação muda; IDs e handlers intactos.
+       - Operator-Grade: superfície/painel/borda fina, botão tático
+         com hierarquia e estados completos, status forma+cor+texto.
+       - DataCanvas Lite: cartão de KPI (rótulo/valor/contexto),
+         grade de painéis, tabela compacta, progresso legível.
+       - Design System Free: escala de botão e estados de campo.
+       - Modern Industrial Login: cartão central, logo no topo,
+         subida suave do splash, primário em destaque BYD.
+       ============================================================ */
+
+    /* Tokens de superfície — escuro adaptado do #0A0C0F ao marinho BYD */
+    :root,
+    html[data-theme="dark"] {
+      --bg: #05080F;
+      --surface: #0A101D;
+      --surface-2: #101A2C;
+      --surface-hover: #16233C;
+      --border: #1E2C47;
+      --border-strong: #2E4470;
+      --text: #F4F7FC;
+      --text-secondary: #C9D6EA;
+      --muted: #93A7C9;
+      --topbar-bg: rgb(5, 8, 15);
+      --code-bg: #070C16;
+      --panel: var(--surface);
+      --panel-2: var(--surface-2);
+      --hairline: var(--border);
+      --focus-ring: 0 0 0 3px var(--byd-blue-soft);
+      --radius-sm: 10px;
+      --radius-lg: 16px;
+    }
+    html[data-theme="light"] {
+      --bg: #E9EEF5;
+      --surface: #FFFFFF;
+      --surface-2: #F3F6FB;
+      --surface-hover: #E8EFF9;
+      --border: #C7D2E2;
+      --border-strong: #8FA5C2;
+      --text: #0B1526;
+      --text-secondary: #24344D;
+      --muted: #4A5B74;
+      --topbar-bg: rgb(255, 255, 255);
+      --code-bg: #EEF2F8;
+      --panel: var(--surface);
+      --panel-2: var(--surface-2);
+      --hairline: var(--border);
+      --focus-ring: 0 0 0 3px var(--byd-blue-soft);
+      --radius-sm: 10px;
+      --radius-lg: 16px;
+    }
+
+    /* --- Botões táticos: hierarquia primário/secundário/perigo,
+           estados normal/toque/foco/desativado (Operator-Grade +
+           escala do Design System: primário 52, médio 44) --- */
+    .button {
+      min-height: 44px;
+      min-width: 0;
+      border-radius: var(--radius-sm);
+      border-color: var(--border-strong);
+      background: var(--panel-2);
+      font-weight: 650;
+      letter-spacing: 0.01em;
+      line-height: 1.2;
+      transition: transform var(--t-fast) var(--ease-out),
+                  background-color var(--t-fast) ease,
+                  border-color var(--t-fast) ease,
+                  color var(--t-fast) ease,
+                  opacity var(--t-fast) ease;
+    }
+    .button:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+    .button:active:not(:disabled) {
+      transform: translateY(1px) scale(0.98);
+    }
+    .button:focus-visible,
+    .chip:focus-visible,
+    .component-button:focus-visible,
+    .pending-component:focus-visible,
+    .nav-button:focus-visible {
+      outline: 2px solid var(--byd-blue);
+      outline-offset: 2px;
+    }
+    .button:disabled {
+      opacity: 0.45;
+      transform: none;
+      cursor: not-allowed;
+    }
+    .button-primary {
+      min-height: 52px;
+      background: var(--byd-blue);
+      border-color: var(--byd-blue);
+      color: #FFFFFF;
+      font-size: 14.5px;
+      font-weight: 700;
+    }
+    .button-primary:hover:not(:disabled) {
+      background: var(--byd-blue-hover);
+      border-color: var(--byd-blue-hover);
+    }
+    .button-primary:active:not(:disabled) {
+      background: var(--byd-blue-hover);
+    }
+    .button-success {
+      min-height: 52px;
+      font-size: 14.5px;
+      font-weight: 700;
+    }
+    .button-danger {
+      background: var(--danger-soft);
+      border-color: rgba(220, 38, 38, 0.55);
+      color: var(--danger-text);
+    }
+    .button-danger:hover:not(:disabled) {
+      background: rgba(220, 38, 38, 0.28);
+      border-color: var(--danger);
+    }
+    .button-danger:focus-visible { outline-color: var(--danger); }
+    .button-ghost {
+      background: transparent;
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+    .button-ghost:hover:not(:disabled) {
+      background: var(--panel-2);
+      border-color: var(--border-strong);
+    }
+    /* Alvo de toque mínimo de 44px também no topo e no login */
+    .theme-toggle-btn,
+    .topbar-actions .button,
+    .history-actions .button {
+      min-height: 44px;
+    }
+    .compact-select { min-height: 44px; }
+
+    /* --- Campos: estados completos (Design System) --- */
+    .field > input,
+    .field > select,
+    .control {
+      min-height: 52px;
+      border-radius: var(--radius-sm);
+      border-color: var(--border-strong);
+      background: var(--panel-2);
+      transition: border-color var(--t-fast) ease,
+                  box-shadow var(--t-fast) ease,
+                  background-color var(--t-fast) ease;
+    }
+    .field > input::placeholder,
+    .control::placeholder { color: var(--muted); opacity: 0.85; }
+    .field > input:focus,
+    .field > select:focus,
+    .control:focus {
+      border-color: var(--byd-blue);
+      box-shadow: var(--focus-ring);
+      background: var(--panel);
+    }
+    .control:disabled,
+    .field > input:disabled,
+    .field > select:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    /* --- Painéis de borda fina e leitura rápida (Operator-Grade) --- */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--hairline);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
+    }
+    .card-hero {
+      background: var(--panel-2);
+      border-color: var(--border-strong);
+    }
+    .card > .card-header {
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .card-title { font-size: 16px; font-weight: 650; }
+    .component-grid { margin-top: 0; }
+    .topbar { border-bottom: 1px solid var(--border-strong); }
+    .topbar-accent-line { background: var(--byd-blue); }
+    .bottom-nav {
+      border-color: var(--border-strong);
+      border-radius: 22px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.30);
+    }
+    .sheet { border-color: var(--border-strong); }
+    .toast { border-color: var(--border-strong); border-radius: var(--radius-sm); }
+    .empty-state {
+      background: var(--panel-2);
+      border-color: var(--border-strong);
+      border-radius: var(--radius-sm);
+    }
+    .meta-badge {
+      background: var(--panel-2);
+      border-color: var(--hairline);
+      border-radius: 8px;
+    }
+    details.cockpit-fold > summary { min-height: 60px; }
+    .cockpit-fold-title { font-size: 15.5px; font-weight: 650; }
+    .cockpit-fold-summary {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+
+    /* --- Cartão de KPI (DataCanvas Lite): rótulo pequeno, valor
+           grande, contexto embaixo; painel, sem ícone colorido --- */
+    .kpi-grid { gap: 12px; }
+    .kpi-card {
+      background: var(--panel);
+      border: 1px solid var(--hairline);
+      border-top: 2px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 14px;
+      min-width: 0;
+    }
+    .kpi-hero {
+      background: var(--panel-2);
+      border-color: var(--border-strong);
+      border-top-color: var(--byd-blue);
+    }
+    .kpi-label {
+      font-size: 11px;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+    }
+    .kpi-value {
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin: 6px 0 2px;
+    }
+    .kpi-hero .kpi-value { font-size: 34px; }
+    .kpi-sub {
+      font-size: 12.5px;
+      line-height: 1.4;
+      color: var(--text-secondary);
+    }
+    .skeleton-kpis { gap: 12px; }
+    .skeleton-kpi {
+      border: 1px solid var(--hairline);
+      border-top: 2px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 14px;
+    }
+
+    /* --- Tabelas/listas compactas e progresso legível --- */
+    .audit-table th,
+    .data-table th {
+      background: var(--panel-2);
+      border-bottom: 2px solid var(--border-strong);
+      padding: 10px 8px;
+    }
+    .audit-table td,
+    .data-table td { padding: 10px 8px; }
+    .audit-table tbody tr,
+    .data-table tbody tr {
+      transition: background-color var(--t-fast) ease;
+    }
+    .pending-track {
+      height: 8px;
+      border-radius: 4px;
+      background: var(--surface-hover);
+    }
+    .pending-track > span {
+      border-radius: 4px;
+      transition: width 450ms var(--ease-out);
+    }
+    .pending-component {
+      min-height: 60px;
+      border-radius: var(--radius-sm);
+      border-color: var(--hairline);
+      background: var(--panel-2);
+    }
+    .pending-component:active { background: var(--surface-hover); }
+    .trip-item,
+    .history-item { padding: 14px 0; }
+
+    /* --- Status por forma + cor + texto (nunca só cor) --- */
+    .status-tag,
+    .user-status,
+    .role-tag {
+      border: 1px solid var(--hairline);
+      border-radius: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    .status-tag.ok,
+    .user-status { border-color: rgba(34, 197, 94, 0.45); }
+    .status-tag.void,
+    .user-status.inactive { border-color: rgba(220, 38, 38, 0.5); }
+    .status-tag.ok::before,
+    .user-status::before {
+      content: "";
+      display: inline-block;
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      margin-right: 6px;
+      vertical-align: 1px;
+    }
+    .status-tag.void::before,
+    .user-status.inactive::before {
+      content: "";
+      display: inline-block;
+      width: 7px; height: 7px;
+      border-radius: 1px;
+      background: currentColor;
+      margin-right: 6px;
+      vertical-align: 1px;
+    }
+    .shift-pill,
+    .sync-pill {
+      border-radius: 8px;
+      border: 1px solid var(--hairline);
+      font-variant-numeric: tabular-nums;
+    }
+    .sync-pill { border-color: rgba(34, 197, 94, 0.45); }
+    .sync-pill.pending { border-color: rgba(245, 158, 11, 0.5); }
+    .sync-pill.offline { border-color: rgba(239, 68, 68, 0.5); }
+
+    /* --- Operação: mesmos botões, mesma ordem — só acabamento --- */
+    .component-button {
+      position: relative;
+      min-height: 64px;
+      border-radius: var(--radius-sm);
+      border-color: var(--hairline);
+      background: var(--panel-2);
+    }
+    .component-button.selected {
+      border-color: var(--byd-blue);
+      background: var(--byd-blue-soft);
+      box-shadow: inset 0 0 0 1px var(--byd-blue);
+      padding-right: 34px;
+    }
+    .component-button.selected::after {
+      content: "✓";
+      position: absolute;
+      top: 10px;
+      right: 12px;
+      font-weight: 700;
+      color: var(--byd-blue-text);
+    }
+    .component-name { font-weight: 650; }
+    .component-target { font-family: var(--font-mono); }
+    .chip {
+      border-color: var(--border-strong);
+      background: var(--panel-2);
+    }
+    .chip.selected { transform: none; }
+    .quantity-arrow { min-height: 56px; border-radius: var(--radius-sm); }
+    .quantity-input {
+      min-height: 56px;
+      font-size: 26px;
+      border-radius: var(--radius-sm);
+    }
+    .step-btn {
+      min-height: 48px;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-weight: 650;
+    }
+
+    /* --- Login industrial (Modern Industrial Login Screen):
+           cartão central, logo no topo, primário em destaque.
+           IDs, etapas matrícula→PIN e atalho motorista intactos. --- */
+    .login-screen {
+      background: var(--bg);
+      padding-top: calc(16px + env(safe-area-inset-top, 0px));
+      padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    }
+    .login-card {
+      position: relative;
+      max-width: 430px;
+      background: var(--panel);
+      border: 1px solid var(--border-strong);
+      border-top: 3px solid var(--byd-blue);
+      border-radius: var(--radius-lg);
+      padding: 28px 24px 24px;
+      box-shadow: var(--shadow-overlay);
+    }
+    .login-top-row {
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .login-logo {
+      width: 76px;
+      height: 76px;
+      border-radius: 18px;
+      border: 1px solid var(--hairline);
+      display: block;
+    }
+    /* No login a placa vira texto de identidade, sem vidro/brilho */
+    .login-card .brand-badge {
+      background: transparent;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      border: none;
+      box-shadow: none;
+      text-shadow: none;
+      color: var(--muted);
+      font-size: 10.5px;
+      letter-spacing: 0.12em;
+      text-align: center;
+      padding: 0;
+    }
+    .login-card .theme-toggle-btn {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      min-height: 44px;
+    }
+    .login-title {
+      text-align: center;
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin-bottom: 8px;
+    }
+    .login-subtitle {
+      text-align: center;
+      font-size: 13.5px;
+      line-height: 1.5;
+      margin-bottom: 22px;
+    }
+    .login-card .control {
+      min-height: 56px;
+      font-size: 16px;
+      border-radius: var(--radius-sm);
+    }
+    .login-card #loginPin {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.35em;
+      text-align: center;
+    }
+    .login-card .button-primary {
+      width: 100%;
+      min-height: 56px;
+      font-size: 15.5px;
+    }
+    .login-card .button-ghost {
+      width: 100%;
+      min-height: 52px;
+    }
+    .login-card .feedback-text {
+      text-align: center;
+      min-height: 20px;
+    }
+
+    /* --- Mobile: grade de KPI em 2 colunas, sem overflow --- */
+    @media (max-width: 520px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .kpi-card { padding: 12px; }
+      .kpi-value { font-size: 26px; }
+      .kpi-hero .kpi-value { font-size: 30px; }
+      .card { padding: 14px; }
+      details.cockpit-fold { padding: 0; }
+      .login-card { padding: 24px 18px 20px; }
+      .component-grid { gap: 10px; }
+    }
+    @media (max-width: 768px) {
+      .topbar-actions .button {
+        min-height: 44px;
+        padding: 8px 12px;
+        font-size: 13px;
+      }
+    }
+
+    /* Movimento suave sempre — e desligado para quem pede menos */
+    @media (prefers-reduced-motion: reduce) {
+      .button,
+      .chip,
+      .component-button,
+      .pending-component,
+      .pending-track > span,
+      .audit-table tbody tr,
+      .data-table tbody tr,
+      .field > input,
+      .field > select,
+      .control {
+        transition: none;
+      }
+      .button:active:not(:disabled),
+      .component-button:active:not(:disabled) {
+        transform: none;
+      }
+    }
   </style>
 </head>
 <body>
@@ -1586,6 +2084,7 @@
   <section id="loginView" class="login-screen">
     <div class="login-card">
       <div class="login-top-row">
+        <img class="login-logo" src="./icon-192.png" alt="BYD · Entrega de Materiais" width="76" height="76">
         <div class="brand-badge">BYD AUTO BRASIL · ENTREGA DE MATERIAIS</div>
         <button id="loginThemeToggle" class="button button-ghost theme-toggle-btn" type="button" aria-label="Alternar tema"><svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></svg> Claro</button>
       </div>
