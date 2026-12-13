@@ -416,7 +416,7 @@
     /* ---------- Barra de vidro flutuante (combinada com o Eric) ---------- */
     .bottom-nav{position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:30;
       background:color-mix(in srgb,var(--topbar-bg) 72%,transparent);
-      backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
+      backdrop-filter:blur(10px) saturate(1.3);-webkit-backdrop-filter:blur(10px) saturate(1.3);
       border:1px solid var(--border);border-radius:24px;box-shadow:0 12px 32px rgba(0,0,0,.28);padding:6px}
     .nav-inner{position:relative;display:flex;gap:4px;max-width:960px;margin:0 auto}
     .nav-pill{position:absolute;top:0;bottom:0;border-radius:18px;background:linear-gradient(180deg,rgba(59,130,246,.32),rgba(29,78,216,.22));box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 4px 12px -6px rgba(29,78,216,.7);
@@ -498,12 +498,12 @@
     /* Barras de progresso fluidas (Linear/Untitled UI/Uber Base) */
     .pending-track,.item-track,.kpi-track,.quantity-bar{
       border-radius:999px;overflow:hidden;position:relative}
-    .pending-track{height:10px;background:rgba(128,128,128,.16)}
+    .pending-track{display:block;width:100%;height:10px;background:rgba(128,128,128,.16);margin-top:8px}
     .item-track{height:8px;background:rgba(128,128,128,.16)}
     .pending-track>span,.pending-track>div,.item-track>span,.kpi-track>span,.quantity-bar>span{
-      display:block;height:100%;border-radius:999px;position:relative;overflow:hidden;will-change:width;
+      display:block;height:100%;border-radius:999px;position:relative;overflow:hidden;
       transition:width .65s cubic-bezier(.22,1,.36,1),background-color .35s ease}
-    .pending-track>span::after,.item-track>span::after,.kpi-track>span::after{
+    .kpi-track>span::after{
       content:"";position:absolute;inset:0;
       background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent);
       animation:progressShimmer 2.2s infinite linear}
@@ -520,6 +520,7 @@
     .badge,.chip,.status-pill,.role-badge{box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 1px 2px rgba(15,23,42,.08)}
     html[data-theme="light"] .badge,html[data-theme="light"] .chip{box-shadow:0 1px 2px rgba(15,23,42,.06)}
     .kpi-value,.stat-value{font-variant-numeric:tabular-nums}
+    .screen>.card,.screen>details.card{content-visibility:auto;contain-intrinsic-size:auto 220px}
     @media (max-width:760px){.topbar-status{display:none}}
     @media (prefers-reduced-motion:reduce){
       .pending-track>span::after,.item-track>span::after,.kpi-track>span::after{display:none}
@@ -583,6 +584,7 @@
     .badge,.chip,.status-pill,.role-badge{box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 1px 2px rgba(15,23,42,.08)}
     html[data-theme="light"] .badge,html[data-theme="light"] .chip{box-shadow:0 1px 2px rgba(15,23,42,.06)}
     .kpi-value,.stat-value{font-variant-numeric:tabular-nums}
+    .screen>.card,.screen>details.card{content-visibility:auto;contain-intrinsic-size:auto 220px}
     @media (max-width:760px){.topbar-status{display:none}}
     @media (prefers-reduced-motion:reduce){
       .pending-track>span::after,.item-track>span::after,.kpi-track>span::after{display:none}

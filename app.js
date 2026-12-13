@@ -4198,7 +4198,11 @@
     }
     requestAnimationFrame(frame);
   }
-  function scan(){ document.querySelectorAll('.kpi-value').forEach(animate); }
-  new MutationObserver(scan).observe(document.body, {childList:true, subtree:true, characterData:true});
+  let queued = false;
+  function scan(){
+    if (queued) return; queued = true;
+    requestAnimationFrame(() => { queued = false; document.querySelectorAll('.kpi-value').forEach(animate); });
+  }
+  new MutationObserver(scan).observe(document.body, {childList:true, subtree:true});
   scan();
 })();
