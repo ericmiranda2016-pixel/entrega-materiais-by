@@ -590,8 +590,10 @@
   }
 
   function renderSessionHeader() {
-    el('operatorSummary').innerHTML = `<span title="${escapeHtml(currentOperator())}">${escapeHtml(currentOperator())}</span>
-      <span class="user-role">${escapeHtml(isCoordinator() ? 'COORDENADOR' : profile())}</span>`;
+    const roleLabel = isCoordinator() ? 'COORDENADOR' : profile();
+    const showRole = roleLabel && roleLabel.toUpperCase() !== String(currentOperator()).toUpperCase();
+    el('operatorSummary').innerHTML = `<span title="${escapeHtml(currentOperator())}">${escapeHtml(currentOperator())}</span>${showRole ? `
+      <span class="user-role">${escapeHtml(roleLabel)}</span>` : ''}`;
     const general = isGeneralAdmin() || isCoordinator();
     el('shiftSummary').hidden = general;
     el('generalShiftSelect').hidden = !general;

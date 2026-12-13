@@ -108,12 +108,12 @@
       justify-content:center;gap:16px;background:#05080F;padding:24px;
       transition:opacity .45s ease}
     .splash-brand{display:flex;flex-direction:column;align-items:center;transition:transform .45s cubic-bezier(.22,1,.36,1)}
-    .splash-logo{width:min(270px,72vw);height:auto;aspect-ratio:270/480;object-fit:cover;border-radius:12px;
+    .splash-logo{flex:none;width:min(270px,72vw,39dvh);height:auto;aspect-ratio:270/480;object-fit:contain;border-radius:12px;
       border:1px solid var(--border);animation:splash-breathe 1.6s cubic-bezier(.22,1,.36,1) both}
     @keyframes splash-breathe{0%{opacity:0;transform:scale(.94) translateY(10px)}45%{opacity:1;transform:scale(1.015)}100%{opacity:1;transform:scale(1)}}
     .splash.splash-hidden{opacity:0;pointer-events:none}
     .splash.splash-hidden .splash-brand{transform:translateY(-40px) scale(.9)}
-    .splash-status{font-family:var(--font-mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#93A7C9}
+    .splash-status{display:none}
     .splash-name,.splash-sub,.splash-progress{display:none}
 
     /* ---------- Login industrial: tela própria ---------- */
@@ -126,10 +126,10 @@
       animation:login-rise .5s cubic-bezier(.22,1,.36,1) both}
     @keyframes login-rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
     .login-top-row{display:flex;align-items:center;gap:12px;margin-bottom:16px}
-    .login-logo{width:56px;height:56px;border-radius:8px;border:1px solid var(--border);flex:none}
+    .login-logo{width:48px;height:48px;border-radius:8px;border:1px solid var(--border);flex:none}
     .brand-badge,.brand-mini{font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:.08em;
       text-transform:uppercase;color:var(--muted);line-height:1.5}
-    .login-top-row .brand-badge{flex:1;min-width:0}
+    .login-top-row .brand-badge{flex:1;min-width:0;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .login-title{margin:0 0 4px;font-size:22px;font-weight:700;letter-spacing:-.01em}
     .login-subtitle{margin:0 0 20px;color:var(--muted);font-size:13px}
     .login-copyright{max-width:430px;text-align:center;color:var(--muted);font-size:11.5px;line-height:1.55;margin:0}
@@ -167,8 +167,8 @@
     .button-cyan:hover:not(:disabled){background:var(--byd-cyan-soft)}
     .button-success{background:var(--success);border-color:var(--success);color:#fff;min-height:52px}
     .button-success:hover:not(:disabled){filter:brightness(1.08)}
-    .button-danger{background:var(--danger-soft);border-color:var(--danger);color:var(--danger-text)}
-    .button-danger:hover:not(:disabled){background:var(--danger-soft);filter:brightness(1.1)}
+    .button-danger{background:transparent;border-color:var(--danger);color:var(--danger-text)}
+    .button-danger:hover:not(:disabled){background:var(--danger-soft)}
     .button-ghost{background:transparent}
     .button-loading{pointer-events:none;opacity:.75}
     .button-spinner{width:16px;height:16px;border-radius:50%;border:2px solid currentColor;
@@ -319,6 +319,21 @@
     .kpi-card{background:var(--surface);border:1px solid var(--border);border-top:2px solid var(--border-strong);
       border-radius:8px;padding:14px;min-width:0}
     .kpi-hero{grid-column:1/-1;border-top-color:var(--byd-blue);background:var(--surface-2)}
+    .kpi-wide{grid-column:1/-1}
+    .kpi-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .kpi-tile{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;flex:none;
+      border-radius:8px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--byd-blue-text)}
+    .kpi-chip{display:inline-flex;align-items:center;gap:6px;margin-top:8px;padding:3px 8px;border-radius:6px;
+      border:1px solid var(--border-strong);background:var(--surface-2);font-family:var(--font-mono);
+      font-size:11px;font-weight:600;color:var(--text-secondary);white-space:nowrap}
+    .kpi-chip::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--muted)}
+    .kpi-chip.ok{border-color:var(--success);color:var(--success-text)} .kpi-chip.ok::before{background:var(--success)}
+    .kpi-chip.warn{border-color:var(--warning);color:var(--warning-text)} .kpi-chip.warn::before{background:var(--warning)}
+    .kpi-chip.danger{border-color:var(--danger);color:var(--danger-text)}
+    .kpi-chip.danger::before{border-radius:1px;background:var(--danger)}
+    .item-track{height:6px;border-radius:3px;background:var(--surface-2);border:1px solid var(--border);
+      overflow:hidden;margin:4px 0 8px}
+    .item-track>span{display:block;height:100%;background:var(--byd-blue);transition:width var(--t-panel) var(--ease-out)}
     .kpi-label{font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:.06em;
       text-transform:uppercase;color:var(--muted)}
     .kpi-value{font-size:30px;font-weight:700;line-height:1.15;margin:4px 0 2px;font-variant-numeric:tabular-nums}
@@ -442,7 +457,8 @@
     }
     @media (min-width:760px){
       .kpi-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
-      .kpi-hero{grid-column:span 2}
+      .kpi-hero,.kpi-wide{grid-column:auto}
+      .topbar-status{display:none}
       .component-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
     }
     @media (prefers-reduced-motion:reduce){
@@ -526,7 +542,7 @@
     .u-87ddc0dc{color:var(--muted)}
     .u-89e8b48d{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap}
     .u-8a97b50f{padding:11px 12px;border-radius:12px;border:1px solid rgba(239,68,68,.38);background:rgba(239,68,68,.07);font-size:.84rem}
-    .u-8b81daf2{border:1px solid rgba(239,68,68,.45)}
+    .u-8b81daf2{border-left:3px solid var(--danger)}
     .u-8be04c77{font-size:.8rem;padding:10px 6px;min-height:52px}
     .u-8cc0e684{color:var(--warning-text);margin-top:6px;font-size:.82rem}
     .u-8ced3aad{margin-top: 10px}
@@ -658,6 +674,7 @@
         </label>
 
         <p id="loginFeedback" class="feedback-text" role="alert"></p>
+        <button id="loginBackButton" class="button button-ghost" type="button">Voltar</button>
 
         <button id="loginButton" class="button button-primary" type="submit">Entrar no Sistema</button>
       </form>
@@ -1266,11 +1283,15 @@
     var btn=document.getElementById('loginButton');
     var cont=document.getElementById('loginContinueButton');
     var mot=document.getElementById('loginDriverButton');
+    var back=document.getElementById('loginBackButton');
     if(!m||!pinF||!cont||!mot)return;
-    function etapa2(){[pinF,shiftF,btn].forEach(function(e){if(e)e.style.display='';});
+    function etapa2(){[pinF,shiftF,btn,back].forEach(function(e){if(e)e.style.display='';});
       cont.style.display='none';mot.style.display='none';
       var p=document.getElementById('loginPin');if(p)p.focus();}
-    [pinF,shiftF,btn].forEach(function(e){if(e)e.style.display='none';});
+    [pinF,shiftF,btn,back].forEach(function(e){if(e)e.style.display='none';});
+    if(back)back.addEventListener('click',function(){
+      [pinF,shiftF,btn,back].forEach(function(e){if(e)e.style.display='none';});
+      cont.style.display='';mot.style.display='';m.focus();});
     cont.addEventListener('click',etapa2);
     mot.addEventListener('click',function(){m.value='';etapa2();});
     if(localStorage.getItem('byd_matricula_lembrada'))etapa2();

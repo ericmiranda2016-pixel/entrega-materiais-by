@@ -1094,7 +1094,7 @@ const Frota = (() => {
                     <span style="font-size:.75rem;font-weight:600;padding:3px 9px;border-radius:6px;background:${badgeBg};color:${badgeColor}">${badge}</span>
                   </div>
                   <div class="u-2bfb9bb6">
-                    ${iconSvg('map-pin', 14)} <strong>${esc(f.local_atual)}</strong>${f.ponto_referencia ? ` · <em>${esc(f.ponto_referencia)}</em>` : ''}
+                    ${iconSvg('map-pin', 14)} <strong>${esc(f.local_atual)}</strong>${f.ponto_referencia ? ` · <em>${esc(String(f.ponto_referencia).replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').trim())}</em>` : ''}
                   </div>
                   <div class="u-a99607f9">${lastInfo}</div>
                 </button>`;
@@ -2007,7 +2007,7 @@ const Frota = (() => {
       </details>
 
       <div class="kpi-grid">
-        <article class="kpi-card kpi-hero" style="border-top-color:${criticalFrotas.length ? 'var(--danger)' : 'var(--success)'}">
+        <article class="kpi-card" style="border-top-color:${criticalFrotas.length ? 'var(--danger)' : 'var(--success)'}">
           <div class="kpi-label">Gargalos Ativos</div>
           <div class="kpi-value" style="color:${criticalFrotas.length ? 'var(--danger-text)' : 'var(--success-text)'}">${criticalFrotas.length}</div>
           <div class="kpi-sub"><span class="status-dot dot-warn"></span> ${warnFrotas.length} atenção · <span class="status-dot dot-ok"></span> ${okActiveFrotas.length} no prazo</div>
@@ -2141,7 +2141,7 @@ const Frota = (() => {
                   <div class="u-2ea3d2a9">
                     ${iconSvg('map-pin', 14)} Local: <strong>${esc(f.local_atual)}</strong>
                     ${f.destino ? `<br>${iconSvg('target', 14)} Destino: <strong>${esc(f.destino)}</strong>` : ''}
-                    ${f.ponto_referencia ? `<br>${iconSvg('tag', 14)} Ref.: <em>${esc(f.ponto_referencia)}</em>` : ''}
+                    ${f.ponto_referencia ? `<br>${iconSvg('tag', 14)} Ref.: <em>${esc(String(f.ponto_referencia).replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').trim())}</em>` : ''}
                   </div>
 
                   <!-- Ocorrências / Observações -->

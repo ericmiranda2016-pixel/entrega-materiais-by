@@ -406,14 +406,14 @@ const Cockpit = (() => {
       darkBtn.id = 'generateCockpitDarkBtn';
       darkBtn.type = 'button';
       darkBtn.className = 'button button-primary';
-      darkBtn.innerHTML = iconSvg('moon', 16) + ' Cockpit Dark';
+      darkBtn.innerHTML = iconSvg('moon', 16) + ' Relatório PNG escuro';
       darkBtn.addEventListener('click', () => generateReportImage('general', 'dark', true, true));
 
       const whiteBtn = document.createElement('button');
       whiteBtn.id = 'generateCockpitWhiteBtn';
       whiteBtn.type = 'button';
       whiteBtn.className = 'button button-ghost';
-      whiteBtn.innerHTML = iconSvg('sun', 16) + ' Cockpit White';
+      whiteBtn.innerHTML = iconSvg('sun', 16) + ' Relatório PNG claro';
       whiteBtn.addEventListener('click', () => generateReportImage('general', 'white', true, true));
 
       const pendingBtn = document.createElement('button');
@@ -2497,22 +2497,25 @@ const Cockpit = (() => {
 
     setContainerHtml(grid, `
       <article class="kpi-card kpi-hero">
-        <div class="kpi-label">Paletes no Dia</div>
+        <div class="kpi-head"><div class="kpi-label">Paletes no Dia</div><span class="kpi-tile">${iconSvg('package', 16)}</span></div>
         <div class="kpi-value">${totalPallets}</div>
         <div class="kpi-sub">${totalTrips} viagem(ns) · ${activeDrivers} motorista(s)</div>
+        <span class="kpi-chip ${totalMeta > 0 && totalSent >= totalMeta ? 'ok' : 'warn'}">${totalMeta > 0 ? Math.round((totalSent / totalMeta) * 100) : 0}% da meta de paletes</span>
       </article>
       <article class="kpi-card">
-        <div class="kpi-label">Saldo Restante Piso</div>
+        <div class="kpi-head"><div class="kpi-label">Saldo Restante Piso</div><span class="kpi-tile">${iconSvg('boxes', 16)}</span></div>
         <div class="kpi-value">${balance}</div>
         <div class="kpi-sub">${totalSent} / ${totalMeta} enviados ao piso</div>
+        <span class="kpi-chip ${balance <= 0 ? 'ok' : 'warn'}">${balance <= 0 ? 'Piso completo' : 'Falta enviar'}</span>
       </article>
       <article class="kpi-card">
-        <div class="kpi-label">Estoque Físico</div>
+        <div class="kpi-head"><div class="kpi-label">Estoque Físico</div><span class="kpi-tile">${iconSvg('inbox', 16)}</span></div>
         <div class="kpi-value"${stockPhysical < 0 ? ' style="color:var(--danger-text)"' : ''}>${stockPhysical}</div>
         <div class="kpi-sub">Falta receber: <strong>${missingReceive}</strong></div>
+        <span class="kpi-chip ${stockPhysical < 0 ? 'danger' : missingReceive > 0 ? 'warn' : 'ok'}">${stockPhysical < 0 ? 'Divergência' : missingReceive > 0 ? 'Cobrar recebimento' : 'Estoque em dia'}</span>
       </article>
-      <article class="kpi-card">
-        <div class="kpi-label">Viagens / Meta do Dia</div>
+      <article class="kpi-card kpi-wide">
+        <div class="kpi-head"><div class="kpi-label">Viagens / Meta do Dia</div><span class="kpi-tile">${iconSvg('truck', 16)}</span></div>
         <div class="kpi-value">${totalTrips}<span class="kpi-sub"> / ${metaViagensDia}</span></div>
         <div class="kpi-track"><span style="width:${metaViagensDia > 0 ? Math.min(100, Math.round((totalTrips / metaViagensDia) * 100)) : 0}%"></span></div>
         <div class="kpi-sub">${metaViagensDia > 0 ? Math.round((totalTrips / metaViagensDia) * 100) : 0}% da meta · ${activeDrivers} motorista(s)</div>
