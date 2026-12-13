@@ -1531,6 +1531,32 @@
         grid-template-columns: 1fr;
       }
     }
+
+    /* Vidro flutuante (referencias Figma CORE/Mobbin, 12/12): mesma funcao/ordem */
+    .bottom-nav{left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom,0px));border:1px solid var(--border);border-radius:24px;background:color-mix(in srgb,var(--topbar-bg) 72%,transparent);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);box-shadow:0 12px 32px rgba(0,0,0,.28);padding:6px}
+    .nav-pill{border-radius:18px}
+    .nav-button{border-radius:18px;-webkit-tap-highlight-color:transparent;transition:transform var(--t-fast) ease,color var(--t-fast) ease}
+    .nav-button:active{transform:scale(.96)}
+    button{-webkit-tap-highlight-color:transparent}
+    button:active{transform:scale(.98)}
+    .splash-logo{box-shadow:0 16px 40px rgba(0,0,0,.35)}
+    @media (prefers-reduced-motion:reduce){.nav-button:active,button:active{transform:none}}
+
+    /* Splash vivo (12/12): cascata suave, sem barra de carregamento */
+    .splash-progress{display:none}
+    .splash-brand>*{animation:splash-rise .55s cubic-bezier(.22,1,.36,1) both}
+    .splash-brand>*:nth-child(2){animation-delay:.12s}
+    .splash-brand>*:nth-child(3){animation-delay:.24s}
+    @keyframes splash-rise{from{opacity:0;transform:translateY(14px) scale(.97)}to{opacity:1;transform:none}}
+    .login-card{animation:splash-rise .5s cubic-bezier(.22,1,.36,1) both}
+    @media (prefers-reduced-motion:reduce){.splash-brand>*,.login-card{animation:none}}
+
+    /* Topo diferenciado + estados (12/12): vidro suave, foco visivel */
+    .topbar{backdrop-filter:blur(16px) saturate(1.35);-webkit-backdrop-filter:blur(16px) saturate(1.35)}
+    .card,.sheet{transition:transform .35s cubic-bezier(.22,1,.36,1),opacity .35s ease}
+    :focus-visible{outline:2px solid var(--byd-blue);outline-offset:2px}
+    .feedback-text{transition:opacity .3s ease}
+    @media (prefers-reduced-motion:reduce){.card,.sheet{transition:none}}
   </style>
 </head>
 <body>
@@ -2166,5 +2192,15 @@
   <script src="./frota.js"></script>
   <script src="./estoque.js"></script>
   <script src="./app.js"></script>
+
+  <script>
+  // Login em etapas (12/12): matricula lembrada no aparelho, foco vai ao PIN.
+  (function(){try{var m=document.getElementById('loginMatricula'),p=document.getElementById('loginPin');
+  var saved=localStorage.getItem('byd_matricula_lembrada');
+  if(m&&saved&&!m.value){m.value=saved;m.dispatchEvent(new Event('input',{bubbles:true}));}
+  var f=document.getElementById('loginForm');
+  if(f&&m)f.addEventListener('submit',function(){if(m.value.trim())localStorage.setItem('byd_matricula_lembrada',m.value.trim());});
+  if(p&&saved)setTimeout(function(){p.focus();},650);}catch(e){}})();
+  </script>
 </body>
 </html>
