@@ -1973,7 +1973,7 @@ const Frota = (() => {
           </label>
           <label class="field">
             <span>Turno${lock.isLocked ? ' (Travado)' : ''}</span>
-            <select id="frotaManageShift" ${lock.isLocked ? 'disabled' : ''}>
+            <select class="control" id="frotaManageShift" ${lock.isLocked ? 'disabled' : ''}>
               ${shiftSelectOptionsHtml}
             </select>
           </label>
