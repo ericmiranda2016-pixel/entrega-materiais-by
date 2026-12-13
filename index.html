@@ -160,14 +160,18 @@
       color:var(--text);font-size:14px;font-weight:650;line-height:1.2;cursor:pointer;text-decoration:none;
       transition:transform var(--t-fast) var(--ease-out),background-color var(--t-fast) ease,
       border-color var(--t-fast) ease,color var(--t-fast) ease,opacity var(--t-fast) ease}
+    .button{box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 3px 0 rgba(0,0,0,.35),0 6px 14px -6px rgba(0,0,0,.45)}
     .button:hover:not(:disabled){background:var(--surface-hover)}
-    .button:active:not(:disabled){transform:translateY(1px) scale(.98)}
+    .button:active:not(:disabled){transform:translateY(2px) scale(.99);
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 1px 0 rgba(0,0,0,.35),0 2px 6px -4px rgba(0,0,0,.45)}
     .button:disabled{opacity:.45;cursor:not-allowed;transform:none}
-    .button-primary{background:var(--byd-blue);border-color:var(--byd-blue);color:#fff;min-height:52px}
+    .button-primary{background:linear-gradient(180deg,#2563EB,var(--byd-blue));border-color:#1E40AF;color:#fff;min-height:52px;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 4px 0 #172F6B,0 10px 20px -8px rgba(29,78,216,.65)}
     .button-primary:hover:not(:disabled){background:var(--byd-blue-hover);border-color:var(--byd-blue-hover)}
     .button-cyan{background:var(--surface-2);border-color:var(--byd-cyan-border);color:var(--byd-cyan-text)}
     .button-cyan:hover:not(:disabled){background:var(--byd-cyan-soft)}
-    .button-success{background:var(--success);border-color:var(--success);color:#fff;min-height:52px}
+    .button-success{background:linear-gradient(180deg,#22C55E,var(--success));border-color:#14532D;color:#fff;min-height:52px;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 4px 0 #14532D,0 10px 20px -8px rgba(22,163,74,.6)}
     .button-success:hover:not(:disabled){filter:brightness(1.08)}
     .button-danger{background:transparent;border-color:var(--danger);color:var(--danger-text)}
     .button-danger:hover:not(:disabled){background:var(--danger-soft)}
@@ -267,11 +271,12 @@
     /* ---------- Operação ---------- */
     .component-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
     .component-button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:64px;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 3px 0 rgba(0,0,0,.32),0 6px 14px -8px rgba(0,0,0,.5);
       padding:12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface-2);
       color:var(--text);cursor:pointer;text-align:left;
       transition:border-color var(--t-fast) ease,background-color var(--t-fast) ease,transform var(--t-fast) var(--ease-out)}
     .component-button:hover:not(:disabled){background:var(--surface-hover)}
-    .component-button:active:not(:disabled){transform:scale(.98)}
+    .component-button:active:not(:disabled){transform:translateY(2px) scale(.99);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 1px 0 rgba(0,0,0,.32)}
     .component-button.selected{border-color:var(--byd-blue);background:var(--byd-blue-soft);
       box-shadow:inset 0 0 0 1px var(--byd-blue)}
     .component-button:disabled{opacity:.45;cursor:not-allowed}
@@ -286,7 +291,7 @@
     .step-pop{animation:step-pop var(--t-med) var(--ease-out)}
     @keyframes step-pop{40%{transform:scale(1.06)}}
     .chip-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-    .chip{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:8px 14px;border-radius:8px;
+    .chip{display:inline-flex;align-items:center;gap:6px;min-height:44px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 2px 0 rgba(0,0,0,.3);padding:8px 14px;border-radius:8px;
       border:1px solid var(--border-strong);background:var(--surface-2);color:var(--text);
       font-size:13px;font-weight:600;cursor:pointer;transition:border-color var(--t-fast) ease,background-color var(--t-fast) ease}
     .chip.selected{border-color:var(--byd-blue);background:var(--byd-blue-soft);color:var(--byd-blue-text)}
@@ -409,7 +414,7 @@
       backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
       border:1px solid var(--border);border-radius:24px;box-shadow:0 12px 32px rgba(0,0,0,.28);padding:6px}
     .nav-inner{position:relative;display:flex;gap:4px;max-width:960px;margin:0 auto}
-    .nav-pill{position:absolute;top:0;bottom:0;border-radius:18px;background:var(--byd-blue-soft);
+    .nav-pill{position:absolute;top:0;bottom:0;border-radius:18px;background:linear-gradient(180deg,rgba(59,130,246,.32),rgba(29,78,216,.22));box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 4px 12px -6px rgba(29,78,216,.7);
       border:1px solid var(--byd-blue-border);transition:left var(--t-panel) var(--ease-out),width var(--t-panel) var(--ease-out),opacity var(--t-med) ease}
     .nav-button{position:relative;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
       gap:2px;min-height:56px;padding:6px 4px;border:none;border-radius:18px;background:transparent;
@@ -444,6 +449,7 @@
     /* ---------- Responsivo ---------- */
     @media (max-width:768px){
       .control{font-size:16px}
+      .control[type="date"]{font-size:14px;text-align:center}
       .compact-select{font-size:14px}
     }
     @media (max-width:560px){
@@ -701,7 +707,7 @@
       <div class="topbar-accent-line"></div>
       <div class="topbar-row">
         <div class="topbar-brand">
-          <div class="brand-mini">BYD AUTO BRASIL · ENTREGA DE MATERIAIS</div>
+          <div class="brand-mini">BYD · ENTREGA DE MATERIAIS</div>
           <div id="operatorSummary" class="operator-summary"></div>
         </div>
         <div class="topbar-badges">
