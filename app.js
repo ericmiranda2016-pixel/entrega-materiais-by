@@ -2539,6 +2539,13 @@
     }
 
     uiConfig = { shifts };
+    try {
+      const gov = DB.getCachedConfigFrota && DB.getCachedConfigFrota().governanca;
+      if (gov && typeof gov === 'object') {
+        Object.keys(shifts).forEach((k) => { if (gov[k]) shifts[k] = { coordinator: String(gov[k].coordinator || ''), leadership: String(gov[k].leadership || '') }; });
+        uiConfig = { shifts };
+      }
+    } catch (_) {}
   }
 
   function persistUiConfig() {
@@ -2626,6 +2633,7 @@
       leadership: el('settingsLeadership').value.trim()
     };
     persistUiConfig();
+    DB.sendOrQueue({ action: 'salvar_governanca', shifts: uiConfig.shifts }).catch(() => {});
 
     if (requestedUrl !== currentUrl) {
       try {

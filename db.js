@@ -609,6 +609,10 @@ const DB = (() => {
   function parseConfigFrotaRows(rows) {
     const base = defaultConfigFrota();
     (Array.isArray(rows) ? rows : []).forEach((item) => {
+      if (item.chave === 'governanca_turnos') {
+        try { base.governanca = JSON.parse(item.valor); } catch (_) {}
+        return;
+      }
       const val = Number(item.valor);
       if (!val || val < 1) return;
       if (item.chave === 'meta_viagens_turno') {
@@ -2111,6 +2115,16 @@ const DB = (() => {
           throw err;
         }
         return { ok: true, ID_Avaria: row.id, avaria: mapAvariaRow(row), mensagem: 'Avaria registrada.' };
+      }
+
+      if (payload.action === 'salvar_governanca') {
+        assertPermission(session, () => isAdmin, 'Apenas Admin Geral pode editar as lideranças.');
+        await restRequest('config_frota?on_conflict=chave', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: { chave: 'governanca_turnos', valor: JSON.stringify(payload.shifts || {}), atualizado_em: new Date().toISOString() }
+        });
+        return { ok: true, mensagem: 'Lideranças salvas no banco.' };
       }
 
       if (payload.action === 'salvar_config_frota') {
