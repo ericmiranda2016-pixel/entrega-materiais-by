@@ -2007,19 +2007,34 @@ const Frota = (() => {
       </details>
 
       <div class="kpi-grid">
-        <article class="kpi-card" style="border-top-color:${criticalFrotas.length ? 'var(--danger)' : 'var(--success)'}">
+        ${(() => {
+          const ativas = criticalFrotas.length + warnFrotas.length + okActiveFrotas.length;
+          const pct = ativas ? Math.round((okActiveFrotas.length / ativas) * 100) : 100;
+          const estado = criticalFrotas.length ? ['danger','Frota atrasada', `${criticalFrotas.length} frota(s) acima do SLA de 50 min`]
+            : warnFrotas.length ? ['warn','Atenção ao ciclo', `${warnFrotas.length} frota(s) perto do limite de 50 min`]
+            : ['ok','Frotas no prazo', ativas ? 'Todas as frotas em ciclo dentro do SLA' : 'Nenhuma frota em ciclo agora'];
+          return `<div class="semaforo-turno semaforo-${estado[0]}">
+            <span class="semaforo-dot" aria-hidden="true"></span>
+            <span class="semaforo-text"><strong>${estado[1]}</strong><small>${estado[2]}</small></span>
+            <span class="semaforo-pct">${pct}%</span>
+          </div>`;
+        })()}
+        <article class="kpi-card">
           <div class="kpi-head"><div class="kpi-label">Gargalos Ativos</div><span class="kpi-tile">${iconSvg('siren', 16)}</span></div>
           <div class="kpi-value" style="color:${criticalFrotas.length ? 'var(--danger-text)' : 'var(--success-text)'}">${criticalFrotas.length}</div>
+          <span class="kpi-chip ${criticalFrotas.length ? 'danger' : warnFrotas.length ? 'warn' : 'ok'}">${criticalFrotas.length ? 'Cobrar agora' : warnFrotas.length ? 'Atenção' : 'Sem gargalo'}</span>
           <div class="kpi-sub"><span class="status-dot dot-warn"></span> ${warnFrotas.length} atenção · <span class="status-dot dot-ok"></span> ${okActiveFrotas.length} no prazo</div>
         </article>
         <article class="kpi-card">
           <div class="kpi-head"><div class="kpi-label">Ciclo Médio</div><span class="kpi-tile">${iconSvg('timer', 16)}</span></div>
           <div class="kpi-value">${stats.avgCycleMin} min</div>
+          <span class="kpi-chip ${stats.avgCycleMin > 50 ? 'danger' : stats.avgCycleMin >= 40 ? 'warn' : 'ok'}">${stats.avgCycleMin > 50 ? 'Acima do SLA' : 'Meta ≤ 50 min'}</span>
           <div class="kpi-sub">Saída: ${stats.avgTransitMin}m · Desc: ${stats.avgUnloadMin}m · Ret: ${stats.avgReturnMin}m</div>
         </article>
         <article class="kpi-card">
-          <div class="kpi-head"><div class="kpi-label">Viagens & Frotas (${frotas.length})</div><span class="kpi-tile">${iconSvg('truck', 16)}</span></div>
+          <div class="kpi-head"><div class="kpi-label">Viagens · ${frotas.length} frotas</div><span class="kpi-tile">${iconSvg('truck', 16)}</span></div>
           <div class="kpi-value">${stats.completedCount} feitas · ${stats.inProgressCount} em curso</div>
+          <span class="kpi-chip ${stats.inProgressCount ? 'warn' : 'ok'}">${stats.inProgressCount ? 'Em andamento' : 'Sem ciclo ativo'}</span>
           <div class="kpi-sub">${iconSvg('truck', 12)} ${emOperacao} ativas · ${iconSvg('refresh-cw', 12)} ${retornando} ret. · ${iconSvg('hourglass', 12)} ${aguardandoTurno} livres · ${iconSvg('wrench', 12)} ${emManutencao} manut.</div>
         </article>
       </div>
