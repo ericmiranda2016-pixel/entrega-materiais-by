@@ -551,6 +551,14 @@
     #fleetCardsGrid>*{height:100%}
     input[type="date"].control{color-scheme:light dark}
     .kpi-label{white-space:nowrap}
+    .pending-track,.item-track,.kpi-track,.quantity-bar{background:rgba(120,140,170,.28)!important;border:1px solid var(--border)}
+    .pending-track{height:10px}.item-track{height:8px}
+    input[type="date"].control{background:var(--surface);color:var(--text);border:1px solid var(--border);
+      border-radius:10px;padding:10px 12px;font:inherit}
+    table th{background:var(--surface-2);color:var(--text);font-weight:700}
+    .empty-state,.u-empty{padding:18px;border:1px dashed var(--border);border-radius:12px;text-align:center;color:var(--muted)}
+    .splash{background:var(--bg)!important;opacity:1}
+    .login-copyright,.auth-copyright{color:var(--muted)!important;opacity:1}
     @media (max-width:760px){.topbar-status{display:none}}
     @media (prefers-reduced-motion:reduce){
       .pending-track>span::after,.item-track>span::after,.kpi-track>span::after{display:none}
@@ -643,6 +651,14 @@
     #fleetCardsGrid>*{height:100%}
     input[type="date"].control{color-scheme:light dark}
     .kpi-label{white-space:nowrap}
+    .pending-track,.item-track,.kpi-track,.quantity-bar{background:rgba(120,140,170,.28)!important;border:1px solid var(--border)}
+    .pending-track{height:10px}.item-track{height:8px}
+    input[type="date"].control{background:var(--surface);color:var(--text);border:1px solid var(--border);
+      border-radius:10px;padding:10px 12px;font:inherit}
+    table th{background:var(--surface-2);color:var(--text);font-weight:700}
+    .empty-state,.u-empty{padding:18px;border:1px dashed var(--border);border-radius:12px;text-align:center;color:var(--muted)}
+    .splash{background:var(--bg)!important;opacity:1}
+    .login-copyright,.auth-copyright{color:var(--muted)!important;opacity:1}
     @media (max-width:760px){.topbar-status{display:none}}
     @media (prefers-reduced-motion:reduce){
       .pending-track>span::after,.item-track>span::after,.kpi-track>span::after{display:none}
@@ -844,7 +860,7 @@
 
         <label class="login-field" id="loginPinField">
           <span class="field-label">PIN (4 dígitos)<span class="field-check" aria-hidden="true">✓</span></span>
-          <span class="field-icon-wrap"><span class="field-icon"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span><input id="loginPin" class="control" type="password" inputmode="numeric" pattern="\d{4}" maxlength="4" placeholder="••••" required></span>
+          <span class="field-icon-wrap"><span class="field-icon"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span><input id="loginPin" class="control" type="password" inputmode="numeric" pattern="\d{4}" maxlength="4" placeholder="Digite seu PIN" required></span>
         </label>
 
         <label id="loginShiftField">
