@@ -57,3 +57,16 @@ tokens · azul/ciano como decoração · filtro/controle falso.
 3. Grade simétrica, sem overflow, sem botão cortado ou coberto.
 4. Ação primária acerta com polegar/luva; timer muda sem nada tremer.
 5. Claro e escuro com a mesma estrutura e alinhamento.
+
+## Matriz de estados de botão (curso Figma, aula 11)
+
+Todo botão do app é conferido contra esta matriz; estado faltando é defeito:
+
+| Estado | Como aparece |
+|---|---|
+| Default | Profundidade tátil: brilho superior, borda inferior grossa, sombra |
+| Pressed (toque) | Afunda 2 px, sombra encolhe — resposta imediata, sem hover no celular |
+| Foco (teclado) | Contorno azul 2 px visível |
+| Desativado | 45% de opacidade, sem movimento, cursor bloqueado |
+| Carregando | Spinner no lugar do ícone, toque bloqueado |
+| Selecionado (chip/componente) | Borda azul + fundo suave + profundidade mantida |
