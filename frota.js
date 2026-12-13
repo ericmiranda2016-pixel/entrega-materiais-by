@@ -2013,7 +2013,7 @@ const Frota = (() => {
           const estado = criticalFrotas.length ? ['danger','Frota atrasada', `${criticalFrotas.length} frota(s) acima do SLA de 50 min`]
             : warnFrotas.length ? ['warn','Atenção ao ciclo', `${warnFrotas.length} frota(s) perto do limite de 50 min`]
             : ['ok','Frotas no prazo', ativas ? 'Todas as frotas em ciclo dentro do SLA' : 'Nenhuma frota em ciclo agora'];
-          return `<div class="semaforo-turno semaforo-${estado[0]}">
+          return `<div class="semaforo-turno ${estado[0]}">
             <span class="semaforo-dot" aria-hidden="true"></span>
             <span class="semaforo-text"><strong>${estado[1]}</strong><small>${estado[2]}</small></span>
             <span class="semaforo-pct">${pct}%</span>
