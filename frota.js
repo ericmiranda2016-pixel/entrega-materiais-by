@@ -1241,7 +1241,7 @@ const Frota = (() => {
             <button type="button" id="btnFrotaOpenManutencao" class="button u-8be04c77">
               ${iconSvg('wrench', 16)} Manutenção
             </button>
-            <button type="button" id="btnFrotaOpenPassarTurno" class="button" style="font-size:.8rem;padding:10px 6px;min-height:52px;${tripLocked ? 'opacity:.55;' : ''}">
+            <button type="button" id="btnFrotaOpenPassarTurno" class="button u-8be04c77" style="${tripLocked ? 'opacity:.55;' : ''}">
               ${iconSvg('arrow-right-left', 16)} Passar Turno
             </button>
           </div>
