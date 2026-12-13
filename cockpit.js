@@ -2558,7 +2558,17 @@ const Cockpit = (() => {
     } else {
       setFoldSummary('cockpitLotsSummary', `${lots.length} lote(s) · ${doneCount} concluído(s)`);
     }
-    setContainerHtml(container, lots.map((lot) => {
+    const lotsOrdenados = [...lots].sort((a, b) => {
+      const score = (lot) => {
+        const meta = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
+        const sent = lot.items.reduce((s, c) => s + c.sent, 0);
+        const divergent = lot.items.some((c) => c.stock < 0) ? 1000 : 0;
+        const falta = meta > 0 ? (meta - sent) / meta : 0;
+        return divergent + falta * 100;
+      };
+      return score(b) - score(a);
+    });
+    setContainerHtml(container, lotsOrdenados.map((lot) => {
       const sentTotal = lot.items.reduce((s, c) => s + c.sent, 0);
       const recvTotal = lot.items.reduce((s, c) => s + c.received, 0);
       const metaTotal = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
