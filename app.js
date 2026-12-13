@@ -408,7 +408,7 @@
 
     bar.innerHTML = `
       <div class="shift-control-card ${isClosed ? 'closed' : 'open'}">
-        <div style="flex:1;min-width:210px">
+        <div class="u-6601ae16">
           <p class="shift-control-title">${titleIcon} ${escapeHtml(title)}</p>
           <p class="shift-control-sub">${escapeHtml(subtitle)}</p>
         </div>
@@ -1309,7 +1309,7 @@
     const grid = el('componentGrid');
     if (!lot) {
       el('batchMeta').innerHTML = '<span class="meta-badge">Lote não selecionado</span>';
-      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><strong class="empty-state-title">Nenhum lote selecionado</strong><p class="empty-state-text">Crie um lote para carregar os componentes do catálogo.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">' + iconSvg('plus', 16) + ' Criar lote</button></div>';
+      grid.innerHTML = '<div class="empty-state u-1b9b41ec"><strong class="empty-state-title">Nenhum lote selecionado</strong><p class="empty-state-text">Crie um lote para carregar os componentes do catálogo.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">' + iconSvg('plus', 16) + ' Criar lote</button></div>';
       el('componentMetaLabel').textContent = 'AGUARDANDO LOTE';
       selectedComponent = '';
       updateQuantityDisplay();
@@ -1317,7 +1317,7 @@
     }
     const definition = CATALOG[normalizeModelKey(lot.model)];
     if (!definition) {
-      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><strong class="empty-state-title">Modelo sem catálogo</strong><p class="empty-state-text">Este modelo não tem metas cadastradas. Sincronize para buscar o catálogo atualizado.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>';
+      grid.innerHTML = '<div class="empty-state u-1b9b41ec"><strong class="empty-state-title">Modelo sem catálogo</strong><p class="empty-state-text">Este modelo não tem metas cadastradas. Sincronize para buscar o catálogo atualizado.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>';
       return;
     }
     el('batchMeta').innerHTML = `
@@ -1333,7 +1333,7 @@
       const faltaLote = componentMetaSaldo(lot, component);
       const emEstoque = stockAvailableForLotComponent(lot, component.name);
       const stockTag = hasStockTracking
-        ? ` · <span class="meta-unit">ESTOQUE ${emEstoque < 0 ? `<span style="color:var(--danger-text)">${emEstoque}</span>` : emEstoque}</span>`
+        ? ` · <span class="meta-unit">ESTOQUE ${emEstoque < 0 ? `<span class="u-abdc25d3">${emEstoque}</span>` : emEstoque}</span>`
         : '';
       return `
       <button class="component-button${component.name === selectedComponent ? ' selected' : ''}" type="button" data-component="${escapeHtml(component.name)}" ${faltaLote <= 0 ? 'disabled' : ''}>
@@ -1389,9 +1389,9 @@
     let rows = '';
     for (let i = 0; i < count; i++) {
       rows += `<div class="skeleton-row">
-        <div class="skeleton" style="height:14px;width:58%;"></div>
-        <div class="skeleton" style="height:11px;width:84%;"></div>
-        <div class="skeleton" style="height:8px;width:100%;"></div>
+        <div class="skeleton u-d844ba94"></div>
+        <div class="skeleton u-539cb5b9"></div>
+        <div class="skeleton u-ca3f6533"></div>
       </div>`;
     }
     return `<div class="skeleton-wrap">${rows}</div>`;
@@ -1466,7 +1466,7 @@
           const emEstoque = hasStockTracking ? stockAvailableForLotComponent(lot, item.Componente) : null;
           const disp = Math.max(0, balance - stagedQuantity(lot, item.Componente));
           const stockLabel = hasStockTracking
-            ? ` (Estoque: ${emEstoque < 0 ? `<span style="color:var(--danger-text)">${emEstoque}</span>` : emEstoque})`
+            ? ` (Estoque: ${emEstoque < 0 ? `<span class="u-abdc25d3">${emEstoque}</span>` : emEstoque})`
             : '';
           return `<button class="pending-component" type="button" data-progress-index="${progressIndex}" data-component="${escapeHtml(item.Componente)}">
             <span class="pending-component-meta"><span>${escapeHtml(item.Componente)}: ${sent}/${meta} • Faltam ${balance}${stockLabel}</span><span>Enviar ${disp}</span></span>
@@ -1736,7 +1736,7 @@
     setContainerHtml(container, history.map((record) => {
       const voided = record.Status === 'ESTORNADO';
       const tripLabel = record.ID_Viagem
-        ? `<p class="history-sub"><span class="status-tag" style="background:var(--surface-2);border:1px solid var(--border);color:var(--text-secondary);font-family:var(--font-mono)">VIAGEM ${escapeHtml(String(record.ID_Viagem).slice(-8))} · ${tripCounts.get(record.ID_Viagem)} item(ns)</span></p>`
+        ? `<p class="history-sub"><span class="status-tag u-a187f239">VIAGEM ${escapeHtml(String(record.ID_Viagem).slice(-8))} · ${tripCounts.get(record.ID_Viagem)} item(ns)</span></p>`
         : '';
       return `<article class="history-item">
         <div class="history-top">
@@ -1745,9 +1745,9 @@
             ${tripLabel}
             <p class="history-sub">${escapeHtml(record.Modelo_Base || '')} · ${escapeHtml(record.Motorista || 'Motorista não informado')} · ${escapeHtml(record.Frota || 'Frota não informada')} · ${escapeHtml(formatTime(record))}</p>
           </div>
-          <div style="text-align:right">
+          <div class="u-f6e3d7fe">
             <span class="status-tag ${voided ? 'void' : 'ok'}">${voided ? 'ESTORNADO' : 'REGISTRADO'}</span>
-            <div class="history-qty" style="margin-top:5px">${escapeHtml(String(record.Qtd_Enviada ?? 0))} paletes</div>
+            <div class="history-qty u-351befcd">${escapeHtml(String(record.Qtd_Enviada ?? 0))} paletes</div>
           </div>
         </div>
         ${voided && record.Motivo_Estorno ? `<p class="history-sub">Motivo do estorno: ${escapeHtml(record.Motivo_Estorno)}</p>` : ''}

@@ -1,64 +1,59 @@
 # DESIGN.md — decisões de design do Entrega de Materiais BYD
 
-Congelado em 11/12/2026 (Eric aprovou a direção completa, P0–P6).
-Nenhuma mudança visual futura pode quebrar estas decisões sem o Eric decidir.
-O tema BYD **não muda**: fundo `#060A13`, superfícies `#0D1424`/`#141E33`,
-azul `#1D4ED8`, ciano `#00A8E8`, raio de card 14 px, português, mobile-first.
+Atualizado em 12/12/2026 (reconstrução completa autorizada pelo Eric, a partir
+dos pacotes do Figma duplicados na conta dele: Operator-Grade, DataCanvas
+Lite, Design System Free e Modern Industrial Login Screen, traduzidos para a
+identidade BYD). Substitui a direção P0–P6 de 11/12 e a camada de tema da
+tarde de 12/12. **Uma geração só**: nada de camada empilhada nem style inline
+novo em template — componente novo nasce com classe neste sistema.
 
-## As 5 decisões
+## O sistema
 
-1. **Tipo** — IBM Plex Sans (texto e títulos) + IBM Plex Mono (dados, timers,
-   códigos, IDs, rótulos). Nada de Inter/fonte do sistema como identidade.
-   Escala: título de tela 20/600 · seção 16/600 · KPI-herói 28–32/700 ·
-   KPI 20–28/700 · corpo 14 · dados 12–13 mono · rótulo 11 maiúsculo mono
-   com tracking 0.06em. `font-variant-numeric: tabular-nums` em todo KPI,
-   timer, tabela e ID.
-2. **Cor** — 60% fundo, 30% superfícies/texto, 10% acento com função fixa:
-   **azul `#1D4ED8` = só ação** (um botão primário por tela, aba ativa,
-   seleção, foco); **ciano `#00A8E8` = só "ao vivo"** (timer do ciclo rodando,
-   EM ROTA). Status (vermelho/âmbar/verde/roxo-divergência) sempre com
-   ícone + texto, nunca só por cor.
-3. **Layout** — alinhado à esquerda; listas com régua (divisória fina), não
-   grade de cards; 1 número-herói por tela; exceção primeiro (crítico no
-   topo). Três tratamentos de superfície: aberto/com régua (Cockpit,
-   auditoria, listas), card 14 px (1–2 módulos de ação por tela), faixa com
-   barra lateral 3 px (linha de exceção).
-4. **Densidade** — escala de 4 px (`4, 8, 12, 16, 24, 32`); tela 16 px, card
-   16 px, grupos 8–12 px, seções 16–24 px. Toque: ação primária 52 px,
-   linhas ≥ 56 px, chips ≥ 44 px, ≥ 12 px entre botões de ação.
-5. **Tom** — português de operação, curto e específico (`Lotes`, `Viagens`,
-   `SLA`, `Auditoria`, `Em rota`, `Atrasado`). Nada de texto genérico.
+1. **Tipo** — IBM Plex Sans (texto/títulos) + IBM Plex Mono (dados, timers,
+   rótulos). KPI-herói 36/700 · KPI 30/700 · título de tela 22/700 · seção
+   16/700 · corpo 14 · dados 12–13 mono · rótulo 11 maiúsculo mono tracking
+   0.06em. `tabular-nums` em KPI, timer, tabela e ID.
+2. **Cor** — tokens nomeados claro/escuro (superfície, painel, borda, texto,
+   muted, acento, status). Escuro: fundo `#05080F`, superfícies
+   `#0A101D`/`#101A2C`, bordas `#1E2C47`/`#2E4470`. **Azul `#1D4ED8` = só
+   ação** (um primário por tela, aba ativa, seleção, foco); **ciano
+   `#00A8E8` = só ao vivo/SLA**. Status sempre forma + cor + texto, nunca só
+   cor, nunca cartão inteiro tingido.
+3. **Layout** — painel reto de borda fina (Operator-Grade), fileira de KPI e
+   grade de painéis abertos (DataCanvas), login como tela própria com marca
+   no topo e cartão central (Modern Industrial), escala de botão/campo com
+   estados completos (Design System). Exceção primeiro, com barra lateral
+   3 px. Listas com régua, números à direita em tabela.
+4. **Densidade e simetria** — espaçamento 4-8-12-16-24; raios painel 8 ·
+   controle 8 · selo 6 · navegação 12; toque mínimo 44 px, primário 52 px,
+   linhas ≥ 56 px; grade simétrica 2 colunas no celular, KPI herói ocupando
+   a fileira, 4 KPI em telas largas.
+5. **Tom** — português de operação, curto e específico. Nada genérico.
 
 ## Regras derivadas
 
-- **Elevação no escuro = claridade, não sombra.** Card sem sombra; sombra só
-  em overlay (sheet, toast, login). Escada: `#060A13` → `#0D1424` → `#141E33`.
-- **Raios:** card 14 px · controles/botões/inputs 10 px · selos 8 px ·
-  linhas com régua 0 · pill só para status e chips seletores.
-- **Ícones:** Lucide outline, stroke 2 px, um ícone por conceito, via
-  `iconSvg()` (`icons.js`). Zero emoji na interface. Emoji só no texto de
-  mensagem (WhatsApp, relatório bilíngue, PNG) — lá ele ajuda a varrer.
-- **Movimento:** 150 ms (pressão/hover) · 200 ms (seleção) · 300 ms (painel/
-  tela) · 400 ms máx. Só `transform`/`opacity`, easing
-  `cubic-bezier(0.2, 0, 0, 1)`. Sem bounce/elástico, sem fade ao rolar.
-  `prefers-reduced-motion` sempre respeitado.
-- **Fontes auto-hospedadas** em `fonts.css` (woff2 embutido em base64, subconjunto latino,
-  `font-display: swap`, cache no service worker) — o PWA segue rápido e
-  offline.
+- **Elevação no escuro = claridade, não sombra.** Sombra só em overlay
+  (sheet, toast, login).
+- **Ícones:** Lucide outline via `iconSvg()`. Zero emoji na interface; emoji
+  só em texto de mensagem (WhatsApp, relatório bilíngue, PNG).
+- **Movimento:** 150 ms pressão · 200 ms seleção · 300 ms painel/tela ·
+  400 ms máx, `cubic-bezier(.2,0,0,1)`, só transform/opacity.
+  `prefers-reduced-motion` sempre respeitado. Splash curta em proporção
+  real, saída suave para o login.
+- **Botões de operação:** funções, ordem e nomes não mudam sem decisão do
+  Eric. Inventário antes/depois conferido em toda reconstrução.
+- **Fontes auto-hospedadas** em `fonts.css`, PWA rápido e offline.
 
 ## Banidos
 
 Emoji como ícone · gradiente decorativo · vidro/brilho (`backdrop-filter`) ·
-mesmo raio em tudo · fade-e-slide ao rolar · sombra como elevação no escuro ·
-azul/ciano como decoração · fonte da moda (Space Grotesk/Geist já são o
-segundo padrão de IA).
+camada de CSS empilhada · style inline novo em template · cor dura fora dos
+tokens · azul/ciano como decoração · filtro/controle falso.
 
-## Aceitação (celular de 360 px)
+## Aceitação (celular de 360–390 px)
 
 1. Número crítico identificável em 3 s a um braço de distância.
 2. Azul/ciano < 10% dos pixels, só em ação/ao vivo.
-3. Três tratamentos de superfície, não um.
-4. Ação primária acerta com polegar/luva.
-5. Timer muda sem nada tremer.
-6. Busca por emoji/`gradient` nas strings de UI: zero (exceções: shimmer do
-   skeleton, máscara da tabela, texto de mensagem).
+3. Grade simétrica, sem overflow, sem botão cortado ou coberto.
+4. Ação primária acerta com polegar/luva; timer muda sem nada tremer.
+5. Claro e escuro com a mesma estrutura e alinhamento.

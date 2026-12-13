@@ -1182,13 +1182,13 @@ window.Estoque = (() => {
   function renderProgressBar(label, current, meta, barColor, rightHint = '') {
     const pct = meta > 0 ? Math.min(100, Math.round((current / meta) * 100)) : 0;
     return `
-      <div style="margin-top: 6px; width: 100%; min-width: 0;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:0.76rem; color:var(--text-secondary); flex-wrap:wrap;">
+      <div class="u-982f0788">
+        <div class="u-8327cc0f">
           <span>${label}: <strong>${current}/${meta}</strong> (${pct}%)</span>
           ${rightHint ? `<span>${rightHint}</span>` : ''}
         </div>
-        <div class="pending-track" style="margin-top:4px; height:7px;">
-          <span style="width:${pct}%; background:${barColor}; display:block; height:100%; border-radius:999px;"></span>
+        <div class="pending-track u-d6f74541">
+          <span style="width:${pct}%; background:${barColor}; display:block; height:100%; border-radius:6px"></span>
         </div>
       </div>
     `;
@@ -1255,23 +1255,23 @@ window.Estoque = (() => {
 
     container.innerHTML = `
       <!-- BARRA DE TURNO & PASSAGEM DE TURNO -->
-      <article class="card" style="padding:12px 14px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-          <div style="min-width:0;">
+      <article class="card u-b2b1904a">
+        <div class="u-1b245cd3">
+          <div class="u-3f9f96c6">
             <span class="meta-badge">${iconSvg('lock', 12)} ${esc(currentShift)}${lock.isLocked ? ' (Turno Vinculado)' : ''}</span>
-            <span class="muted-small" style="display:block; margin-top:4px;">Data Operacional: <strong>${esc(formatBrDate(todayStr))}</strong></span>
+            <span class="muted-small u-ecf7fcc9">Data Operacional: <strong>${esc(formatBrDate(todayStr))}</strong></span>
           </div>
         </div>
       </article>
 
       <!-- RESUMO RÁPIDO DO PÁTIO -->
-      <div class="kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
-        <div class="kpi-card" style="min-width:0;">
+      <div class="kpi-grid u-d5254e7b">
+        <div class="kpi-card u-3f9f96c6">
           <div class="kpi-label">Saldo Físico Pátio</div>
           <div class="kpi-value" style="${totalEmEstoquePatio < 0 ? 'color:var(--danger-text)' : ''}">${totalEmEstoquePatio}</div>
           <div class="kpi-sub">Entrado − Enviado</div>
         </div>
-        <div class="kpi-card" style="min-width:0;">
+        <div class="kpi-card u-3f9f96c6">
           <div class="kpi-label">Falta Receber</div>
           <div class="kpi-value">${totalFaltaReceber}</div>
           <div class="kpi-sub">Saldo p/ fechar metas</div>
@@ -1279,21 +1279,21 @@ window.Estoque = (() => {
       </div>
 
       ${divergences.length ? `
-        <article class="card" style="border-color: var(--danger); background: var(--danger-soft);">
-          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
-            <h3 class="card-title" style="color: var(--danger-text);">${iconSvg('siren', 18)} Divergências: Piso sem Entrada (${divergences.length})</h3>
+        <article class="card u-6e48428d">
+          <div class="card-header u-642634d5">
+            <h3 class="card-title u-2f281116">${iconSvg('siren', 18)} Divergências: Piso sem Entrada (${divergences.length})</h3>
           </div>
-          <p class="muted-small" style="color: var(--text-secondary); margin-bottom: 8px;">
+          <p class="muted-small u-6ecbc86b">
             O operador já enviou material ao piso acima do registrado no estoque. Registre a entrada faltante:
           </p>
           <div class="stack">
             ${divergences.map((d, idx) => `
-              <div class="trip-item" style="border-color: rgba(220,38,38,0.45); flex-direction: column; align-items: stretch; gap: 8px;">
-                <div style="min-width:0;">
+              <div class="trip-item u-21f78854">
+                <div class="u-3f9f96c6">
                   <p class="trip-item-title">${esc(d.Nome_Lote)} (${esc(d.Modelo_Base)}) · ${esc(d.Componente)}</p>
-                  <p class="trip-item-meta">Saiu ao piso: <strong>${d.Enviado_Total}</strong> · No estoque: <strong>${d.Entrado_Total}</strong> · <strong style="color:var(--danger-text)">Furo: ${d.Em_Estoque}</strong></p>
+                  <p class="trip-item-meta">Saiu ao piso: <strong>${d.Enviado_Total}</strong> · No estoque: <strong>${d.Entrado_Total}</strong> · <strong class="u-abdc25d3">Furo: ${d.Em_Estoque}</strong></p>
                 </div>
-                <button type="button" class="button button-cyan" style="width:100%;" data-est-fix-div="${idx}">＋ Lançar Entrada Faltante (${d.Falta_Lancar_Entrada} paletes)</button>
+                <button type="button" class="button button-cyan u-6d567387" data-est-fix-div="${idx}">＋ Lançar Entrada Faltante (${d.Falta_Lancar_Entrada} paletes)</button>
               </div>
             `).join('')}
           </div>
@@ -1302,20 +1302,20 @@ window.Estoque = (() => {
 
       ${handoverLots.length ? `
         <article class="card">
-          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div class="card-header u-642634d5">
             <h3 class="card-title">${iconSvg('arrow-right-left', 18)} Passagem de Turno (3 Turnos · Saldo Pendente Piso)</h3>
             <span class="meta-badge">${handoverLots.length} lote(s)</span>
           </div>
           ${handoverLots[0].observacaoOrigem ? `
-            <p class="muted-small" style="margin-top:6px; color:var(--byd-cyan);">
+            <p class="muted-small u-7dee517b">
               ${iconSvg('file-text', 14)} Obs. anterior${handoverLots[0].responsavelOrigem ? ` (${esc(handoverLots[0].responsavelOrigem)} · ${esc(handoverLots[0].turnoOrigem)})` : ''}: ${esc(handoverLots[0].observacaoOrigem)}
             </p>
           ` : ''}
-          <div class="stack" style="margin-top: 10px;">
+          <div class="stack u-8ced3aad">
             ${handoverLots.map((h) => `
-              <div class="trip-item" style="flex-wrap:wrap; gap:8px;">
-                <div style="flex:1; min-width:0;">
-                  <p class="trip-item-title">${esc(h.lote)} <small style="color:var(--muted)">(${esc(h.modelo)} · ${esc(h.turnoOrigem)})</small></p>
+              <div class="trip-item u-642634d5">
+                <div class="u-bbf7159c">
+                  <p class="trip-item-title">${esc(h.lote)} <small class="u-87ddc0dc">(${esc(h.modelo)} · ${esc(h.turnoOrigem)})</small></p>
                   <p class="trip-item-meta">Estoque: <strong>${h.emEstoque}</strong> · Falta sair piso: <strong>${h.saldoConcluir}</strong> · Falta receber: <strong>${h.faltaReceber}</strong></p>
                 </div>
                 <span class="${h.badgeClass}">${esc(h.veredito)}</span>
@@ -1327,39 +1327,39 @@ window.Estoque = (() => {
 
       <!-- PASSO 1: LOTE OU AVULSO -->
       <article class="card" id="estEntryFormCard">
-        <div class="card-header" style="flex-direction: column; align-items: stretch; gap: 10px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-            <h2 class="card-title" style="margin:0;">1. Lote de Recebimento</h2>
-            <button type="button" class="button button-cyan" id="estNewBatchBtn" style="padding: 8px 12px; min-height: 38px;">＋ Novo Lote</button>
+        <div class="card-header u-e3d98ee3">
+          <div class="u-1b245cd3">
+            <h2 class="card-title u-1386d503">1. Lote de Recebimento</h2>
+            <button type="button" class="button button-cyan u-e35f783e" id="estNewBatchBtn">＋ Novo Lote</button>
           </div>
-          <div style="display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%;">
-            <button type="button" class="button ${!isAvulso ? 'button-primary' : 'button-ghost'}" style="width:100%; min-width:0; padding:10px 8px;" data-est-mode="LOTE">Por Lote</button>
-            <button type="button" class="button ${isAvulso ? 'button-cyan' : 'button-ghost'}" style="width:100%; min-width:0; padding:10px 8px;" data-est-mode="AVULSO">Avulso</button>
+          <div class="u-79e72210">
+            <button type="button" class="button ${!isAvulso ? 'button-primary' : 'button-ghost'} u-c04d417c" data-est-mode="LOTE">Por Lote</button>
+            <button type="button" class="button ${isAvulso ? 'button-cyan' : 'button-ghost'} u-c04d417c" data-est-mode="AVULSO">Avulso</button>
           </div>
         </div>
 
         ${!isAvulso ? `
-          <div style="margin-top: 10px;">
-            <select id="estLotSelect" class="control" style="width:100%;">
+          <div class="u-8ced3aad">
+            <select id="estLotSelect" class="control u-6d567387">
               ${lots.length
                 ? lots.map((l) => `<option value="${esc(buildLotKey(l))}" ${buildLotKey(l) === state.selectedLotKey ? 'selected' : ''}>${esc(l.Nome_Lote)} (${esc(l.Modelo_Base)})</option>`).join('')
                 : '<option value="">Nenhum lote em aberto — clique em + Novo Lote</option>'}
             </select>
             ${selectedLot && lotTotals ? `
-              <div class="meta-row" style="flex-wrap:wrap;">
+              <div class="meta-row u-901210d0">
                 <span class="meta-badge">Modelo: <strong>${esc(selectedLot.Modelo_Base)}</strong></span>
                 <span class="meta-badge">Saldo Físico: <strong style="color:${lotTotals.emEstoque < 0 ? 'var(--danger-text)' : 'var(--success-text)'}">${lotTotals.emEstoque}</strong></span>
               </div>
-              <div style="margin-top:8px; padding:10px; border-radius:10px; background:rgba(255,255,255,0.03); border:1px solid var(--border);">
+              <div class="u-e3cbb7a3">
                 ${renderProgressBar(iconSvg('inbox', 14) + ' Entrada no Estoque', lotTotals.entrado, lotTotals.meta, 'var(--byd-cyan)')}
                 ${renderProgressBar(iconSvg('send', 14) + ' Saída ao Piso', lotTotals.enviado, lotTotals.meta, lotTotals.emEstoque < 0 ? 'var(--danger)' : 'var(--success)')}
               </div>
             ` : ''}
           </div>
         ` : `
-          <div style="margin-top: 10px;">
-            <p class="muted-small" style="margin-bottom: 8px;">Entrada sem lote cai no pool <strong>AVULSO</strong> para alocação posterior.</p>
-            <select id="estAvulsoModelSelect" class="control" style="width:100%;">
+          <div class="u-8ced3aad">
+            <p class="muted-small u-a0fcf227">Entrada sem lote cai no pool <strong>AVULSO</strong> para alocação posterior.</p>
+            <select id="estAvulsoModelSelect" class="control u-6d567387">
               ${models.map((m) => `<option value="${esc(m.Modelo_Base)}" ${m.Modelo_Base === state.selectedModel ? 'selected' : ''}>Modelo ${esc(m.Modelo_Base)}</option>`).join('')}
             </select>
           </div>
@@ -1368,25 +1368,25 @@ window.Estoque = (() => {
 
       <!-- PASSO 2: COMPONENTE + PROGRESSO INDIVIDUAL -->
       <article class="card">
-        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+        <div class="card-header u-642634d5">
           <h2 class="card-title">2. Material / Componente</h2>
           <span class="meta-badge">${esc(activeModelName || 'SEM MODELO')}</span>
         </div>
 
-        <div class="component-grid" style="grid-template-columns: 1fr;">
+        <div class="component-grid u-63651383">
           ${compList.length ? compList.map((c) => {
             const disabled = !isAvulso && c.tetoEntrada <= 0;
             const selected = c.nome === state.selectedComponent && !disabled;
             const stockStatus = c.emEstoque < 0
-              ? `<span style="color:var(--danger-text); font-weight:600;">${iconSvg('triangle-alert', 14)} Estoque: ${c.emEstoque}</span>`
-              : `<span style="color:var(--success-text); font-weight:600;">Estoque: ${c.emEstoque}</span>`;
+              ? `<span class="u-94d79f07">${iconSvg('triangle-alert', 14)} Estoque: ${c.emEstoque}</span>`
+              : `<span class="u-d58db676">Estoque: ${c.emEstoque}</span>`;
             return `
               <button type="button"
-                class="component-button ${selected ? 'selected' : ''}"
-                style="text-align:left; width:100%; min-width:0;"
+                class="component-button ${selected ? 'selected' : ''} u-d811da9f"
+               
                 data-est-comp="${esc(c.nome)}"
                 ${disabled ? 'disabled' : ''}>
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%; flex-wrap:wrap;">
+                <div class="u-9e9761dc">
                   <span class="component-name">${esc(c.nome)}</span>
                   ${!isAvulso ? stockStatus : ''}
                 </div>
@@ -1408,28 +1408,28 @@ window.Estoque = (() => {
           <h2 class="card-title">3. Quantidade Recebida &amp; Origem</h2>
         </div>
 
-        <div class="quantity-bar" style="width:100%;">
+        <div class="quantity-bar u-6d567387">
           <button class="button quantity-arrow" type="button" data-est-step="-1">−</button>
           <input id="estQtyInput" class="control quantity-input" type="number" inputmode="numeric" min="0" step="1" value="${state.quantity}">
           <button class="button quantity-arrow" type="button" data-est-step="+1">＋</button>
         </div>
 
-        <div style="display:grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; width: 100%;">
-          <button class="button step-btn" type="button" style="width:100%; min-width:0;" data-est-step="+1">+1</button>
-          <button class="button step-btn" type="button" style="width:100%; min-width:0;" data-est-step="+5">+5</button>
-          <button class="button step-btn" type="button" style="width:100%; min-width:0;" data-est-step="+10">+10</button>
+        <div class="u-eb83ec51">
+          <button class="button step-btn u-5c658d32" type="button" data-est-step="+1">+1</button>
+          <button class="button step-btn u-5c658d32" type="button" data-est-step="+5">+5</button>
+          <button class="button step-btn u-5c658d32" type="button" data-est-step="+10">+10</button>
         </div>
 
-        <button id="estCompleteBtn" class="button button-cyan" type="button" style="width:100%; margin-top: 8px;" ${isAvulso || !currentCompMetrics || currentCompMetrics.tetoEntrada <= 0 ? 'disabled' : ''}>
+        <button id="estCompleteBtn" class="button button-cyan u-5239dd9d" type="button" ${isAvulso || !currentCompMetrics || currentCompMetrics.tetoEntrada <= 0 ? 'disabled' : ''}>
           ${iconSvg('check', 16)} COMPLETAR FALTA (${isAvulso ? '—' : (currentCompMetrics?.tetoEntrada || 0)} paletes)
         </button>
 
-        <label style="margin-top: 12px; display: block;">
+        <label class="u-d11cf8d4">
           <span class="field-label">Origem / Doca / Nota (Opcional)</span>
-          <input id="estOriginInput" class="control" style="width:100%;" type="text" maxlength="80" placeholder="Ex: Doca 02 / Caminhão / NF" value="${esc(state.origin)}">
+          <input id="estOriginInput" class="control u-6d567387" type="text" maxlength="80" placeholder="Ex: Doca 02 / Caminhão / NF" value="${esc(state.origin)}">
         </label>
 
-        <button id="estSubmitBtn" class="button button-success" type="button" style="width: 100%; margin-top: 14px;" ${state.submitting || !state.selectedComponent || state.quantity <= 0 ? 'disabled' : ''}>
+        <button id="estSubmitBtn" class="button button-success u-380cbc98" type="button" ${state.submitting || !state.selectedComponent || state.quantity <= 0 ? 'disabled' : ''}>
           ${state.submitting ? 'Gravando...' : iconSvg('check', 18) + ' Gravar Entrada no Estoque'}
         </button>
       </article>
@@ -1439,14 +1439,14 @@ window.Estoque = (() => {
           <div class="card-header">
             <h3 class="card-title">${iconSvg('package', 18)} Pool Avulso — A Alocar (${avulsoPool.length})</h3>
           </div>
-          <div class="stack" style="margin-top: 10px;">
+          <div class="stack u-8ced3aad">
             ${avulsoPool.map((a, idx) => `
-              <div class="trip-item" style="flex-direction: column; align-items: stretch; gap: 8px;">
-                <div style="min-width:0;">
+              <div class="trip-item u-1f1bc2f9">
+                <div class="u-3f9f96c6">
                   <p class="trip-item-title">${esc(a.Modelo_Base)} · ${esc(a.Componente)}</p>
                   <p class="trip-item-meta">Disponível p/ alocar: <strong>${a.Entrado_Total} paletes</strong></p>
                 </div>
-                <button type="button" class="button button-cyan" style="width:100%;" data-est-alloc="${idx}">Alocar em Lote</button>
+                <button type="button" class="button button-cyan u-6d567387" data-est-alloc="${idx}">Alocar em Lote</button>
               </div>
             `).join('')}
           </div>
@@ -1455,30 +1455,30 @@ window.Estoque = (() => {
 
       <!-- HISTÓRICO DE ENTRADAS DO DIA -->
       <article class="card">
-        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+        <div class="card-header u-642634d5">
           <h3 class="card-title">Histórico de Entradas (${esc(currentShift)} · Hoje)</h3>
           <span class="meta-badge">${todayEntries.filter((e) => e.Status === 'ATIVO').length} ativas</span>
         </div>
-        <div class="stack" style="margin-top: 10px;">
+        <div class="stack u-8ced3aad">
           ${todayEntries.length ? todayEntries.map((e) => {
             const isVoid = String(e.Status).toUpperCase() === 'ESTORNADO';
             const isPending = Boolean(e._pendente);
             return `
               <div class="history-item">
-                <div class="history-top" style="flex-wrap:wrap; gap:8px;">
-                  <div style="flex:1; min-width:0;">
+                <div class="history-top u-642634d5">
+                  <div class="u-bbf7159c">
                     <p class="history-name">${esc(e.Nome_Lote)} · ${esc(e.Componente)}</p>
                     <p class="history-sub">${esc(e.Hora_Ref)} · ${esc(e.Estoquista)} (${esc(e.Turno)})${e.Origem ? ` · Origem: ${esc(e.Origem)}` : ''}</p>
-                    ${isVoid ? `<p class="history-sub" style="color:var(--danger-text)">${esc(e.Observacao_Auditoria || e.Motivo_Estorno)}</p>` : ''}
+                    ${isVoid ? `<p class="history-sub u-abdc25d3">${esc(e.Observacao_Auditoria || e.Motivo_Estorno)}</p>` : ''}
                   </div>
-                  <div style="text-align:right">
+                  <div class="u-f6e3d7fe">
                     <div class="history-qty">+${e.Qtd_Recebida}</div>
                     <span class="status-tag ${isVoid ? 'void' : 'ok'}">${isPending ? 'PENDENTE (OFFLINE)' : (isVoid ? 'ESTORNADO' : 'ATIVO')}</span>
                   </div>
                 </div>
                 ${!isVoid && !isPending ? `
                   <div class="history-actions">
-                    <button type="button" class="button button-danger" style="width:100%;" data-est-void="${esc(e.ID_Entrada)}">Estornar Entrada</button>
+                    <button type="button" class="button button-danger u-6d567387" data-est-void="${esc(e.ID_Entrada)}">Estornar Entrada</button>
                   </div>
                 ` : ''}
               </div>

@@ -451,9 +451,9 @@ const Cockpit = (() => {
       card.hidden = true;
       card.innerHTML = `
         <div class="card-header">
-          <div style="min-width:0;width:100%;">
+          <div class="u-726fceee">
             <h3 id="cockpitPreviewTitle" class="card-title">Imagem do Relatório Gerada (PNG HD)</h3>
-            <p class="card-sub" style="margin-top:2px;">Alterne entre Dark/White ou Geral/Pendências/Cobrança e baixe ou compartilhe.</p>
+            <p class="card-sub u-f005b881">Alterne entre Dark/White ou Geral/Pendências/Cobrança e baixe ou compartilhe.</p>
           </div>
           <div class="action-row cockpit-actions-wrap">
             <button id="previewModeGeneralBtn" class="button button-ghost" type="button">${iconSvg('chart-column', 16)} Geral</button>
@@ -465,7 +465,7 @@ const Cockpit = (() => {
             <button id="downloadCockpitImageAgain" class="button button-cyan" type="button">${iconSvg('download', 16)} Baixar PNG</button>
           </div>
         </div>
-        <img id="cockpitGeneratedImg" alt="Relatório Logístico BYD" style="width:100%;max-width:100%;border-radius:12px;margin-top:12px;border:1px solid var(--border);display:block;">
+        <img class="u-bc2a76b9" id="cockpitGeneratedImg" alt="Relatório Logístico BYD">
       `;
       const bilingualCard = el('cockpitBilingualCard')?.closest('.card');
       if (bilingualCard && bilingualCard.parentNode) {
@@ -638,7 +638,7 @@ const Cockpit = (() => {
 
   function overlapLine(overlap) {
     if (!overlap) return '';
-    return `<p class="muted-small" style="margin-top:8px;">Sobreposição de sábado 06:00–08:35: Turno C movimentou <strong>${overlap.turnoC}</strong> paletes · Turno A movimentou <strong>${overlap.turnoA}</strong> paletes. Cada palete conta para o turno que movimentou.</p>`;
+    return `<p class="muted-small u-d4316970">Sobreposição de sábado 06:00–08:35: Turno C movimentou <strong>${overlap.turnoC}</strong> paletes · Turno A movimentou <strong>${overlap.turnoA}</strong> paletes. Cada palete conta para o turno que movimentou.</p>`;
   }
 
   function renderClosingCard() {
@@ -661,14 +661,14 @@ const Cockpit = (() => {
     if (pending && !done) {
       const overlap = normTurn(pending.Turno_Origem) === 'Turno C' ? Estoque.saturdayOverlap() : null;
       html += `
-        <div style="border:1px solid var(--border-strong);border-radius:10px;padding:12px;background:var(--surface-2);margin-bottom:12px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <strong style="font-size:.95rem;">${iconSvg('arrow-right-left', 18)} Passagem recebida — ${escapeHtml(pending.Turno_Origem)} → ${escapeHtml(pending.Turno_Destino)}</strong>
+        <div class="u-b8f67dfc">
+          <div class="u-0ac045cc">
+            <strong class="u-8db14728">${iconSvg('arrow-right-left', 18)} Passagem recebida — ${escapeHtml(pending.Turno_Origem)} → ${escapeHtml(pending.Turno_Destino)}</strong>
             <span class="meta-badge">Passagem #${pending.id}</span>
           </div>
-          <p class="muted-small" style="margin-top:6px;">${escapeHtml(formatBrDate(pending.Data_Operacional))} · por ${escapeHtml(pending.Gerado_Por)} · ${(pending.Lotes || []).length} lote(s) pendente(s) para o seu turno.</p>
+          <p class="muted-small u-9e3c4ccb">${escapeHtml(formatBrDate(pending.Data_Operacional))} · por ${escapeHtml(pending.Gerado_Por)} · ${(pending.Lotes || []).length} lote(s) pendente(s) para o seu turno.</p>
           ${overlapLine(overlap)}
-          <button type="button" class="button button-success" style="width:100%;margin-top:10px;" data-closing-action="confirm-receipt" data-passagem-id="${pending.id}" ${closingState.busy ? 'disabled' : ''}>
+          <button type="button" class="button button-success u-baf38bd0" data-closing-action="confirm-receipt" data-passagem-id="${pending.id}" ${closingState.busy ? 'disabled' : ''}>
             ${iconSvg('circle-check', 18)} Confirmar recebimento e iniciar o turno
           </button>
         </div>`;
@@ -676,11 +676,11 @@ const Cockpit = (() => {
 
     if (done) {
       html += `
-        <strong style="font-size:.95rem;">${iconSvg('circle-check', 18)} Turno encerrado e passado para o ${escapeHtml(done.destino)}</strong>
-        <p class="muted-small" style="margin-top:6px;">${done.queued
+        <strong class="u-8db14728">${iconSvg('circle-check', 18)} Turno encerrado e passado para o ${escapeHtml(done.destino)}</strong>
+        <p class="muted-small u-9e3c4ccb">${done.queued
           ? 'Sem internet: relatório e passagem ficaram na fila do aparelho e serão enviados ao reconectar.'
           : `Relatório final ${done.reportExisted ? 'já estava gravado' : 'gravado'} · Passagem ${done.passagemId ? `#${done.passagemId}` : ''} ${done.updated ? 'atualizada' : 'registrada'} no banco. O próximo turno confirma o recebimento aqui no Cockpit.`}</p>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+        <div class="u-6e71d686">
           <button type="button" class="button button-cyan" data-closing-action="copy-whatsapp">${iconSvg('copy', 16)} Copiar WhatsApp</button>
           <button type="button" class="button button-primary" data-closing-action="logout">${iconSvg('log-out', 16)} Sair para o PIN</button>
         </div>`;
@@ -690,8 +690,8 @@ const Cockpit = (() => {
 
     if (shift === 'ALL') {
       html += `
-        <strong style="font-size:.95rem;">${iconSvg('arrow-right-left', 18)} Encerrar e passar o turno</strong>
-        <p class="muted-small" style="margin-top:6px;">Selecione um turno no filtro acima para encerrar e passar para o próximo.</p>`;
+        <strong class="u-8db14728">${iconSvg('arrow-right-left', 18)} Encerrar e passar o turno</strong>
+        <p class="muted-small u-9e3c4ccb">Selecione um turno no filtro acima para encerrar e passar para o próximo.</p>`;
       card.innerHTML = html;
       return;
     }
@@ -700,15 +700,15 @@ const Cockpit = (() => {
     const savedReport = findSavedReport(closing.dataOperacional, shift);
 
     html += `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <strong style="font-size:.95rem;">${iconSvg('arrow-right-left', 18)} Fechamento do ${escapeHtml(shift)}</strong>
+      <div class="u-0ac045cc">
+        <strong class="u-8db14728">${iconSvg('arrow-right-left', 18)} Fechamento do ${escapeHtml(shift)}</strong>
         <span class="meta-badge">${escapeHtml(formatBrDate(closing.dataOperacional))} → ${escapeHtml(closing.destino)}</span>
       </div>`;
 
     if (!closingState.open) {
       html += `
-        <p class="muted-small" style="margin-top:6px;">Um botão só: grava o relatório final, passa os lotes pendentes para o ${escapeHtml(closing.destino)} e gera o resumo do WhatsApp.</p>
-        <button type="button" class="button button-primary" style="width:100%;margin-top:10px;" data-closing-action="open">
+        <p class="muted-small u-9e3c4ccb">Um botão só: grava o relatório final, passa os lotes pendentes para o ${escapeHtml(closing.destino)} e gera o resumo do WhatsApp.</p>
+        <button type="button" class="button button-primary u-baf38bd0" data-closing-action="open">
           ${iconSvg('arrow-right-left', 18)} Encerrar e passar o turno
         </button>`;
       card.innerHTML = html;
@@ -716,19 +716,19 @@ const Cockpit = (() => {
     }
 
     html += `
-      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px;font-size:.82rem;">
-        <div style="padding:8px;border-radius:8px;background:var(--surface-2);">Lotes p/ próximo turno: <strong>${closing.lotes.length}</strong></div>
-        <div style="padding:8px;border-radius:8px;background:var(--surface-2);">Saldo físico pátio: <strong>${closing.totals.totalEmEstoquePatio}</strong> paletes</div>
-        <div style="padding:8px;border-radius:8px;background:var(--surface-2);">Divergências: <strong>${closing.divergences.length}</strong></div>
+      <div class="u-d067ad81">
+        <div class="u-95b12aca">Lotes p/ próximo turno: <strong>${closing.lotes.length}</strong></div>
+        <div class="u-95b12aca">Saldo físico pátio: <strong>${closing.totals.totalEmEstoquePatio}</strong> paletes</div>
+        <div class="u-95b12aca">Divergências: <strong>${closing.divergences.length}</strong></div>
       </div>
       ${overlapLine(closing.overlap)}
-      ${closing.existingPending ? `<p class="muted-small" style="margin-top:8px;">Já existe a passagem #${closing.existingPending.id} aguardando confirmação — confirmar de novo atualiza a foto dela, sem duplicar.</p>` : ''}
-      ${savedReport ? `<p class="muted-small" style="margin-top:8px;">Relatório final já gravado por ${escapeHtml(savedReport.Gerado_Por || 'liderança')}${formatSavedTime(savedReport.Gerado_Em) ? ` às ${formatSavedTime(savedReport.Gerado_Em)}` : ''} — ele não será duplicado.</p>` : ''}
-      <label style="display:block;margin-top:10px;">
+      ${closing.existingPending ? `<p class="muted-small u-d4316970">Já existe a passagem #${closing.existingPending.id} aguardando confirmação — confirmar de novo atualiza a foto dela, sem duplicar.</p>` : ''}
+      ${savedReport ? `<p class="muted-small u-d4316970">Relatório final já gravado por ${escapeHtml(savedReport.Gerado_Por || 'liderança')}${formatSavedTime(savedReport.Gerado_Em) ? ` às ${formatSavedTime(savedReport.Gerado_Em)}` : ''} — ele não será duplicado.</p>` : ''}
+      <label class="u-c87b406f">
         <span class="field-label">Observação para o próximo turno (opcional)</span>
-        <input id="closingNoteInput" class="control" style="width:100%;" type="text" maxlength="160" placeholder="Ex.: Lotes novos abertos / Doca 02 aguardando descarga" value="${escapeHtml(closingState.note)}">
+        <input id="closingNoteInput" class="control u-6d567387" type="text" maxlength="160" placeholder="Ex.: Lotes novos abertos / Doca 02 aguardando descarga" value="${escapeHtml(closingState.note)}">
       </label>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+      <div class="u-6e71d686">
         <button type="button" class="button button-ghost" data-closing-action="cancel" ${closingState.busy ? 'disabled' : ''}>Cancelar</button>
         <button type="button" class="button button-success" data-closing-action="confirm" ${closingState.busy ? 'disabled' : ''}>
           ${closingState.busy ? 'Gravando...' : `${iconSvg('check', 18)} Confirmar encerramento`}
@@ -1102,7 +1102,7 @@ const Cockpit = (() => {
   function cockpitAttentionStripHtml(item, scopeLabel, pulseDivergence) {
     const avarias = avariasDoFiltro();
     const avariaLine = avarias.length
-      ? `<div style="font-size:.82rem;opacity:.9;">${iconSvg('triangle-alert', 14)} ${avarias.length} avaria(s) registrada(s) neste turno — descrição no relatório do turno.</div>`
+      ? `<div class="u-1211f5fd">${iconSvg('triangle-alert', 14)} ${avarias.length} avaria(s) registrada(s) neste turno — descrição no relatório do turno.</div>`
       : '';
     const label = `Atenção agora · ${scopeLabel}`;
     if (item.kind === 'clear') {
@@ -1110,8 +1110,8 @@ const Cockpit = (() => {
       return `<article class="card card-hero attention-strip attention-clear">
         <div class="attention-strip-inner">
           <div>
-            <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
-            <strong style="font-size:1rem;">${iconSvg('circle-check', 18)} Tudo no trilho — nenhuma frota perto do limite e nenhum lote com divergência${n ? ` (${n} em ciclo)` : ''}.</strong>
+            <div class="u-97a34db3">${escapeHtml(label)}</div>
+            <strong class="u-fd91441e">${iconSvg('circle-check', 18)} Tudo no trilho — nenhuma frota perto do limite e nenhum lote com divergência${n ? ` (${n} em ciclo)` : ''}.</strong>
             ${avariaLine}
           </div>
         </div>
@@ -1122,9 +1122,9 @@ const Cockpit = (() => {
       return `<article class="card card-hero attention-strip attention-divergence${pulseDivergence ? ' attention-pulse-once' : ''}">
         <div class="attention-strip-inner">
           <div>
-            <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
-            <strong style="font-size:1rem;">${iconSvg('triangle-alert', 18)} Lote ${escapeHtml(lot.name)} · ${escapeHtml(lot.model)} com divergência — ${escapeHtml(lot.item)}: enviado ${lot.sent}, recebido ${lot.received}.</strong>
-            <div style="font-size:.82rem;opacity:.85;">Conferir o lançamento antes de fechar o turno.</div>
+            <div class="u-97a34db3">${escapeHtml(label)}</div>
+            <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Lote ${escapeHtml(lot.name)} · ${escapeHtml(lot.model)} com divergência — ${escapeHtml(lot.item)}: enviado ${lot.sent}, recebido ${lot.received}.</strong>
+            <div class="u-00ac3a03">Conferir o lançamento antes de fechar o turno.</div>
             ${avariaLine}
           </div>
           <button type="button" class="button" data-attention-action="lote" data-lot-name="${escapeHtml(lot.name)}" data-lot-model="${escapeHtml(lot.model)}">Ver lote</button>
@@ -1137,9 +1137,9 @@ const Cockpit = (() => {
       return `<article class="card card-hero attention-strip attention-critical">
         <div class="attention-strip-inner">
           <div>
-            <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
-            <strong style="font-size:1rem;">${iconSvg('siren', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${escapeHtml(att.motorista)}</strong>
-            <div style="font-size:.82rem;opacity:.85;">${sub}</div>
+            <div class="u-97a34db3">${escapeHtml(label)}</div>
+            <strong class="u-fd91441e">${iconSvg('siren', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${escapeHtml(att.motorista)}</strong>
+            <div class="u-00ac3a03">${sub}</div>
             ${avariaLine}
           </div>
           <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
@@ -1149,9 +1149,9 @@ const Cockpit = (() => {
     return `<article class="card card-hero attention-strip attention-warn">
       <div class="attention-strip-inner">
         <div>
-          <div style="font-size:.72rem;font-weight:600;text-transform:uppercase;opacity:.8;">${escapeHtml(label)}</div>
-          <strong style="font-size:1rem;">${iconSvg('triangle-alert', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${escapeHtml(att.motorista)}</strong>
-          <div style="font-size:.82rem;opacity:.85;">${sub}</div>
+          <div class="u-97a34db3">${escapeHtml(label)}</div>
+          <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${escapeHtml(att.motorista)}</strong>
+          <div class="u-00ac3a03">${sub}</div>
         </div>
         <button type="button" class="button" data-attention-action="frota">Ver frota</button>
       </div>
@@ -2167,13 +2167,13 @@ const Cockpit = (() => {
     card.className = 'card';
     card.innerHTML = `
       <div class="card-header">
-        <div style="min-width:0;">
+        <div class="u-3f9f96c6">
           <h3 class="card-title">${iconSvg('file-text', 18)} Observações da operação — complemento</h3>
-          <p class="card-sub" style="margin-top:2px;">Só liderança/suporte/admin. Entra na seção 05 do Relatório do Turno, com tradução automática PT→ZH pelo glossário do app.</p>
+          <p class="card-sub u-f005b881">Só liderança/suporte/admin. Entra na seção 05 do Relatório do Turno, com tradução automática PT→ZH pelo glossário do app.</p>
         </div>
       </div>
       <div id="cockpitComplementoFrases">
-        <label style="display:block;margin-top:10px;">
+        <label class="u-c87b406f">
           <span class="field-label">Frase pronta (opcional)</span>
         </label>
         <div class="frases-prontas-row">
@@ -2183,14 +2183,14 @@ const Cockpit = (() => {
           <button id="cockpitComplementoFraseInsert" class="button button-cyan" type="button" disabled>Inserir frase</button>
         </div>
       </div>
-      <label style="display:block;margin-top:10px;">
+      <label class="u-c87b406f">
         <span class="field-label">Complemento do turno (editável antes de gerar o PNG)</span>
-        <textarea id="cockpitComplementoInput" class="control" rows="3" maxlength="600"
-          style="width:100%;resize:vertical;"
+        <textarea id="cockpitComplementoInput" class="control u-acb11131" rows="3" maxlength="600"
+         
           placeholder="Ex.: Priorizar o lote 78 no próximo turno. Cobrar 15 paletes do lote 91."></textarea>
       </label>
-      <p id="cockpitComplementoZh" class="muted-small" style="margin-top:8px;"></p>
-      <p id="cockpitComplementoAviso" class="muted-small" style="margin-top:4px;color:var(--danger-text);"></p>`;
+      <p id="cockpitComplementoZh" class="muted-small u-d4316970"></p>
+      <p id="cockpitComplementoAviso" class="muted-small u-6e6f1792"></p>`;
     anchor.parentNode.insertBefore(card, anchor);
 
     // Lista suspensa agrupada por tema (Cockpit enxuto, 11/12/2026):
@@ -2399,9 +2399,9 @@ const Cockpit = (() => {
     let rows = '';
     for (let i = 0; i < count; i++) {
       rows += `<div class="skeleton-row">
-        <div class="skeleton" style="height:14px;width:58%;"></div>
-        <div class="skeleton" style="height:11px;width:84%;"></div>
-        <div class="skeleton" style="height:8px;width:100%;"></div>
+        <div class="skeleton u-d844ba94"></div>
+        <div class="skeleton u-539cb5b9"></div>
+        <div class="skeleton u-ca3f6533"></div>
       </div>`;
     }
     return `<div class="skeleton-wrap">${rows}</div>`;
@@ -2411,8 +2411,8 @@ const Cockpit = (() => {
     let cards = '';
     for (let i = 0; i < 4; i++) {
       cards += `<div class="skeleton-kpi">
-        <div class="skeleton" style="height:11px;width:55%;"></div>
-        <div class="skeleton" style="height:22px;width:42%;margin-top:8px;"></div>
+        <div class="skeleton u-40dc8069"></div>
+        <div class="skeleton u-b9e8349d"></div>
       </div>`;
     }
     return `<div class="skeleton-wrap skeleton-kpis">${cards}</div>`;
@@ -2492,6 +2492,8 @@ const Cockpit = (() => {
     });
     const stockPhysical = totalReceived - totalSent;
     const reconciliacao = viagensReconciliacao(dayRecords);
+    const shiftSel = el('cockpitShiftFilter');
+    const metaViagensDia = metaDiaForShift(shiftSel && shiftSel.value ? shiftSel.value : 'Geral');
 
     setContainerHtml(grid, `
       <article class="kpi-card kpi-hero">
@@ -2506,10 +2508,16 @@ const Cockpit = (() => {
       </article>
       <article class="kpi-card">
         <div class="kpi-label">Estoque Físico</div>
-        <div class="kpi-value" style="${stockPhysical < 0 ? 'color:var(--danger-text)' : ''}">${stockPhysical}</div>
+        <div class="kpi-value"${stockPhysical < 0 ? ' style="color:var(--danger-text)"' : ''}>${stockPhysical}</div>
         <div class="kpi-sub">Falta receber: <strong>${missingReceive}</strong></div>
       </article>
-      <p class="muted-small" style="grid-column:1/-1;margin:0;">${viagensReconciliacaoTexto(reconciliacao)}</p>`);
+      <article class="kpi-card">
+        <div class="kpi-label">Viagens / Meta do Dia</div>
+        <div class="kpi-value">${totalTrips}<span class="kpi-sub"> / ${metaViagensDia}</span></div>
+        <div class="kpi-track"><span style="width:${metaViagensDia > 0 ? Math.min(100, Math.round((totalTrips / metaViagensDia) * 100)) : 0}%"></span></div>
+        <div class="kpi-sub">${metaViagensDia > 0 ? Math.round((totalTrips / metaViagensDia) * 100) : 0}% da meta · ${activeDrivers} motorista(s)</div>
+      </article>
+      <p class="muted-small u-250bc98f">${viagensReconciliacaoTexto(reconciliacao)}</p>`);
   }
 
   function renderLotProgress(lots) {
@@ -2542,17 +2550,17 @@ const Cockpit = (() => {
 
       return `
         <article class="pending-lot${divergent ? ' row-exception lot-divergent' : ''}${flashing ? ' lot-highlight-flash' : ''}" data-lot-key="${escapeHtml(lotKey)}" data-lot-name="${escapeHtml(lot.name)}" data-lot-model="${escapeHtml(lot.model)}">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-            <strong style="font-size:.95rem;">${escapeHtml(lot.name)} · ${escapeHtml(lot.model)}${lot.shift ? ` (${escapeHtml(lot.shift)})` : ''}${divergent ? ` <span class="status-tag lot-divergence-badge">${iconSvg('triangle-alert', 12)} Divergência</span>` : ''}</strong>
+          <div class="u-89e8b48d">
+            <strong class="u-8db14728">${escapeHtml(lot.name)} · ${escapeHtml(lot.model)}${lot.shift ? ` (${escapeHtml(lot.shift)})` : ''}${divergent ? ` <span class="status-tag lot-divergence-badge">${iconSvg('triangle-alert', 12)} Divergência</span>` : ''}</strong>
             <span class="status-tag ${done && !divergent ? 'ok' : ''}">Piso: ${sentTotal}/${metaTotal} (${pctSent}%) · Est: ${recvTotal}/${metaTotal} (${pctRecv}%)</span>
           </div>
-          <div class="pending-track" style="margin-bottom:8px;"><span style="width:${pctSent}%"></span></div>
-          <div style="display:grid;gap:4px;font-size:.82rem;">
+          <div class="pending-track u-d51702bf"><span style="width:${pctSent}%"></span></div>
+          <div class="u-229b3053">
             ${lot.items.map((c) => {
               const saldoPiso = Math.max(0, c.meta - c.sent);
               const faltaRec = Math.max(0, c.meta - c.received);
               const stockVal = c.received - c.sent;
-              return `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;opacity:.95;">
+              return `<div class="u-e2589263">
                 <span>${escapeHtml(c.name)}</span>
                 <span>Piso: <strong>${c.sent}/${c.meta}</strong> (Falta ${saldoPiso}) · Est: <strong style="${stockVal < 0 ? 'color:var(--danger-text)' : ''}">${stockVal}</strong> (Cobrar ${faltaRec})</span>
               </div>`;
@@ -2587,7 +2595,7 @@ const Cockpit = (() => {
       const pct = grandTotal > 0 ? Math.round((qty / grandTotal) * 100) : 0;
       return `
         <div>
-          <div style="display:flex;justify-content:space-between;font-size:.88rem;margin-bottom:4px;">
+          <div class="u-1e956e21">
             <strong>${escapeHtml(model)}</strong>
             <span>${qty} paletes (${pct}%)</span>
           </div>
@@ -2623,7 +2631,7 @@ const Cockpit = (() => {
       const pct = Math.round((info.pallets / topPallets) * 100);
       return `
         <div>
-          <div style="display:flex;justify-content:space-between;font-size:.88rem;margin-bottom:4px;">
+          <div class="u-1e956e21">
             <span><strong>#${idx + 1} ${escapeHtml(driver)}</strong></span>
             <span>${info.pallets} paletes · ${info.trips.size} viagem(ns)</span>
           </div>
