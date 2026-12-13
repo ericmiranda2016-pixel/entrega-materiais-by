@@ -1471,7 +1471,8 @@
             ? ` (Estoque: ${emEstoque < 0 ? `<span class="u-abdc25d3">${emEstoque}</span>` : emEstoque})`
             : '';
           return `<button class="pending-component" type="button" data-progress-index="${progressIndex}" data-component="${escapeHtml(item.Componente)}">
-            <span class="pending-component-meta"><span>${escapeHtml(item.Componente)}: ${sent}/${meta} • Faltam ${balance}${stockLabel}</span><span>Enviar ${disp}</span></span>
+            <span class="saldo-row"><span class="saldo-name">${escapeHtml(item.Componente)}</span><span class="saldo-send">Enviar ${disp}</span></span>
+            <span class="saldo-nums">${sent}/${meta} enviados · faltam ${balance}${stockLabel}</span>
             <span class="pending-track"><span style="width:${percent}%"></span></span>
           </button>`;
         }).join('')}
@@ -4153,4 +4154,28 @@
   }
 
   initialize();
+})();
+/* Números que contam (padrão Linear): anima KPI até o valor novo */
+(function countUpKpis(){
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const seen = new WeakMap();
+  function animate(elm){
+    const raw = (elm.textContent || '').trim();
+    const target = Number(raw.replace(/[^\d-]/g, ''));
+    if (!raw || !/^\d+$/.test(raw) || seen.get(elm) === target) return;
+    const from = seen.has(elm) ? seen.get(elm) : 0;
+    seen.set(elm, target);
+    if (from === target) return;
+    const start = performance.now(), dur = 650;
+    function frame(now){
+      const p = Math.min(1, (now - start) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      elm.textContent = String(Math.round(from + (target - from) * eased));
+      if (p < 1) requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+  function scan(){ document.querySelectorAll('.kpi-value').forEach(animate); }
+  new MutationObserver(scan).observe(document.body, {childList:true, subtree:true, characterData:true});
+  scan();
 })();

@@ -508,6 +508,18 @@
       background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent);
       animation:progressShimmer 2.2s infinite linear}
     @keyframes progressShimmer{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
+    /* Melhorias 2-4: saldo em linhas, selos Untitled, números tabulares */
+    .saldo-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .saldo-name{font-weight:650;font-size:14px;color:var(--text)}
+    .saldo-send{flex:none;font-size:12px;font-weight:700;color:var(--byd-blue-text);
+      background:var(--byd-blue-soft);border:1px solid var(--border);border-radius:999px;padding:3px 10px;
+      font-variant-numeric:tabular-nums}
+    .saldo-nums{display:block;margin:2px 0 8px;font-size:12.5px;color:var(--muted);
+      font-variant-numeric:tabular-nums}
+    .pending-component{padding:12px;border:1px solid var(--hairline);border-radius:12px;margin-bottom:8px}
+    .badge,.chip,.status-pill,.role-badge{box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 1px 2px rgba(15,23,42,.08)}
+    html[data-theme="light"] .badge,html[data-theme="light"] .chip{box-shadow:0 1px 2px rgba(15,23,42,.06)}
+    .kpi-value,.stat-value{font-variant-numeric:tabular-nums}
     @media (prefers-reduced-motion:reduce){
       .pending-track>span::after,.item-track>span::after,.kpi-track>span::after{display:none}
       *,*::before,*::after{animation:none!important;transition:none!important}
@@ -558,6 +570,18 @@
       background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent);
       animation:progressShimmer 2.2s infinite linear}
     @keyframes progressShimmer{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
+    /* Melhorias 2-4: saldo em linhas, selos Untitled, números tabulares */
+    .saldo-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .saldo-name{font-weight:650;font-size:14px;color:var(--text)}
+    .saldo-send{flex:none;font-size:12px;font-weight:700;color:var(--byd-blue-text);
+      background:var(--byd-blue-soft);border:1px solid var(--border);border-radius:999px;padding:3px 10px;
+      font-variant-numeric:tabular-nums}
+    .saldo-nums{display:block;margin:2px 0 8px;font-size:12.5px;color:var(--muted);
+      font-variant-numeric:tabular-nums}
+    .pending-component{padding:12px;border:1px solid var(--hairline);border-radius:12px;margin-bottom:8px}
+    .badge,.chip,.status-pill,.role-badge{box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 1px 2px rgba(15,23,42,.08)}
+    html[data-theme="light"] .badge,html[data-theme="light"] .chip{box-shadow:0 1px 2px rgba(15,23,42,.06)}
+    .kpi-value,.stat-value{font-variant-numeric:tabular-nums}
     @media (prefers-reduced-motion:reduce){
       .pending-track>span::after,.item-track>span::after,.kpi-track>span::after{display:none}
       .screen.active>.card,.screen.active>details.card,.screen.active>.kpi-grid{animation:none}
