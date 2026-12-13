@@ -2008,17 +2008,17 @@ const Frota = (() => {
 
       <div class="kpi-grid">
         <article class="kpi-card" style="border-top-color:${criticalFrotas.length ? 'var(--danger)' : 'var(--success)'}">
-          <div class="kpi-label">Gargalos Ativos</div>
+          <div class="kpi-head"><div class="kpi-label">Gargalos Ativos</div><span class="kpi-tile">${iconSvg('siren', 16)}</span></div>
           <div class="kpi-value" style="color:${criticalFrotas.length ? 'var(--danger-text)' : 'var(--success-text)'}">${criticalFrotas.length}</div>
           <div class="kpi-sub"><span class="status-dot dot-warn"></span> ${warnFrotas.length} atenção · <span class="status-dot dot-ok"></span> ${okActiveFrotas.length} no prazo</div>
         </article>
         <article class="kpi-card">
-          <div class="kpi-label">Ciclo Médio</div>
+          <div class="kpi-head"><div class="kpi-label">Ciclo Médio</div><span class="kpi-tile">${iconSvg('timer', 16)}</span></div>
           <div class="kpi-value">${stats.avgCycleMin} min</div>
           <div class="kpi-sub">Saída: ${stats.avgTransitMin}m · Desc: ${stats.avgUnloadMin}m · Ret: ${stats.avgReturnMin}m</div>
         </article>
         <article class="kpi-card">
-          <div class="kpi-label">Viagens & Frotas (${frotas.length})</div>
+          <div class="kpi-head"><div class="kpi-label">Viagens & Frotas (${frotas.length})</div><span class="kpi-tile">${iconSvg('truck', 16)}</span></div>
           <div class="kpi-value">${stats.completedCount} feitas · ${stats.inProgressCount} em curso</div>
           <div class="kpi-sub">${iconSvg('truck', 12)} ${emOperacao} ativas · ${iconSvg('refresh-cw', 12)} ${retornando} ret. · ${iconSvg('hourglass', 12)} ${aguardandoTurno} livres · ${iconSvg('wrench', 12)} ${emManutencao} manut.</div>
         </article>

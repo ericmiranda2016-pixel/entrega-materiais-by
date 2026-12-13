@@ -2519,6 +2519,7 @@ const Cockpit = (() => {
         <div class="kpi-value">${totalTrips}<span class="kpi-sub"> / ${metaViagensDia}</span></div>
         <div class="kpi-track"><span style="width:${metaViagensDia > 0 ? Math.min(100, Math.round((totalTrips / metaViagensDia) * 100)) : 0}%"></span></div>
         <div class="kpi-sub">${metaViagensDia > 0 ? Math.round((totalTrips / metaViagensDia) * 100) : 0}% da meta · ${activeDrivers} motorista(s)</div>
+        <span class="kpi-chip ${metaViagensDia > 0 && totalTrips >= metaViagensDia ? 'ok' : 'warn'}">${metaViagensDia > 0 && totalTrips >= metaViagensDia ? 'Meta batida' : 'Em andamento'}</span>
       </article>
       <p class="muted-small u-250bc98f">${viagensReconciliacaoTexto(reconciliacao)}</p>`);
   }
@@ -2563,9 +2564,12 @@ const Cockpit = (() => {
               const saldoPiso = Math.max(0, c.meta - c.sent);
               const faltaRec = Math.max(0, c.meta - c.received);
               const stockVal = c.received - c.sent;
-              return `<div class="u-e2589263">
-                <span>${escapeHtml(c.name)}</span>
-                <span>Piso: <strong>${c.sent}/${c.meta}</strong> (Falta ${saldoPiso}) · Est: <strong style="${stockVal < 0 ? 'color:var(--danger-text)' : ''}">${stockVal}</strong> (Cobrar ${faltaRec})</span>
+              return `<div>
+                <div class="u-e2589263">
+                  <span>${escapeHtml(c.name)}</span>
+                  <span>Piso: <strong>${c.sent}/${c.meta}</strong> (Falta ${saldoPiso}) · Est: <strong style="${stockVal < 0 ? 'color:var(--danger-text)' : ''}">${stockVal}</strong> (Cobrar ${faltaRec})</span>
+                </div>
+                <div class="item-track"><span style="width:${c.meta > 0 ? Math.min(100, Math.round((c.sent / c.meta) * 100)) : 0}%"></span></div>
               </div>`;
             }).join('')}
           </div>
