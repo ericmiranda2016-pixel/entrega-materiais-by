@@ -1418,7 +1418,30 @@
       container._skeletonTimer = null;
     }
     const hasSkeleton = !!container.querySelector('.skeleton-wrap');
-    if (!hasSkeleton) { container.innerHTML = html; return; }
+    if (!hasSkeleton) {
+      // Atualização no lugar: mesma estrutura = preserva o DOM e só
+      // muda textos/larguras, para as barras animarem sem salto.
+      const tpl = document.createElement('template');
+      tpl.innerHTML = html;
+      const oldEls = container.querySelectorAll('*');
+      const newEls = tpl.content.querySelectorAll('*');
+      const sameShape = oldEls.length > 0 && oldEls.length === newEls.length &&
+        Array.from(oldEls).every((elm, i) => elm.tagName === newEls[i].tagName && elm.className === newEls[i].className);
+      if (sameShape) {
+        oldEls.forEach((elm, i) => {
+          const next = newEls[i];
+          if (!elm.children.length && elm.textContent !== next.textContent) elm.textContent = next.textContent;
+          const w = next.style && next.style.width;
+          if (w && elm.style.width !== w) elm.style.width = w;
+          ['data-progress-index','data-component','disabled'].forEach((attr) => {
+            const v = next.getAttribute(attr);
+            if (v === null) elm.removeAttribute(attr); else elm.setAttribute(attr, v);
+          });
+        });
+        return;
+      }
+      container.innerHTML = html; return;
+    }
     const shownAt = Number(container.dataset.skeletonShownAt || 0);
     const wait = Math.max(0, 300 - (Date.now() - shownAt));
     const swap = () => {
