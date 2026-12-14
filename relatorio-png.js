@@ -72,16 +72,32 @@ const RelatorioPng = (() => {
       return `${out}…`;
     }
 
+    // Quebra como na barra editável: Enter vira linha nova (parágrafo
+    // vazio vira linha em branco) e linha longa quebra na largura da
+    // caixa sem cortar palavra. Token maior que a caixa (ZH traduzido
+    // sai sem espaços) quebra por caractere, senão estoura numa linha
+    // só para fora do relatório (correção do Eric, 14/12/2026).
     wrap(s, font, maxW) {
-      const words = String(s || '').split(/\s+/).filter(Boolean);
       const lines = [];
-      let cur = '';
-      words.forEach((wd) => {
-        const t = cur ? `${cur} ${wd}` : wd;
-        if (this.tw(t, font) <= maxW || !cur) cur = t;
-        else { lines.push(cur); cur = wd; }
+      String(s ?? '').split(/\r\n|\r|\n/).forEach((par) => {
+        if (!par.trim()) { lines.push(''); return; }
+        let cur = '';
+        par.trim().split(/\s+/).forEach((wd) => {
+          const t = cur ? `${cur} ${wd}` : wd;
+          if (this.tw(t, font) <= maxW) { cur = t; return; }
+          if (cur) lines.push(cur);
+          if (this.tw(wd, font) <= maxW) { cur = wd; return; }
+          let chunk = '';
+          for (const ch of wd) {
+            if (chunk && this.tw(chunk + ch, font) > maxW) {
+              lines.push(chunk);
+              chunk = ch;
+            } else chunk += ch;
+          }
+          cur = chunk;
+        });
+        if (cur) lines.push(cur);
       });
-      if (cur) lines.push(cur);
       return lines.length ? lines : [''];
     }
 
@@ -387,14 +403,15 @@ const RelatorioPng = (() => {
       c.line(MX, y, W - MX);
     });
     y += 16;
+    // Parcial (em andamento): sem aviso de passagem — o topo já sinaliza.
     const nota = parcial
-      ? 'Sem passagem ainda: horas contam do início até o momento da geração (passagem em ciano). Méd/viagem parcial = horas até agora ÷ viagens concluídas. "Sem registro" = marco não gravado, nunca estimado.'
+      ? ''
       : 'Horas trabalhadas = passagem − início (quando ficou disponível com a frota) · Méd/viagem = horas trabalhadas ÷ viagens concluídas · Ciclo médio = etapas reais da viagem (SLA 50 min). "Sem registro" = marco não gravado, nunca estimado.';
     const notaZh = parcial
-      ? '尚未交接：时长计算至报告生成时刻（交接列为青色）。单车次平均为阶段值。"sem registro"表示未记录，绝不估算。'
+      ? ''
       : '工作时长 = 交接 − 开始（接车可用时）· 单车次平均 = 工作时长 ÷ 已完成车次 · 平均周期 = 实际各阶段时长（标准50分钟）。"sem registro"表示未记录，绝不估算。';
-    c.wrap(nota, fSans(17), CW).forEach((ln) => { c.text(MX, y, ln, fSans(17), p.muted); y += 24; });
-    c.wrap(notaZh, fSans(16), CW).forEach((ln) => { c.text(MX, y, ln, fSans(16), p.faint); y += 23; });
+    if (nota) c.wrap(nota, fSans(17), CW).forEach((ln) => { c.text(MX, y, ln, fSans(17), p.muted); y += 24; });
+    if (notaZh) c.wrap(notaZh, fSans(16), CW).forEach((ln) => { c.text(MX, y, ln, fSans(16), p.faint); y += 23; });
     return y + 18;
   }
 
@@ -505,7 +522,6 @@ const RelatorioPng = (() => {
     c.text(MX, y, '06 · Observações da operação — complemento', fSans(23, 700));
     const wt = c.tw('06 · Observações da operação — complemento', fSans(23, 700));
     c.text(MX + wt + 14, y + 3, '运行备注补充', fSans(20), p.muted);
-    c.text(W - MX, y + 4, 'EDITÁVEL ANTES DE GERAR · 生成前可编辑', fSans(16, 700), p.blue, 'ra');
     y += 42;
     const texto = (editable && editable.texto) || '';
     let lines = [];
@@ -513,7 +529,7 @@ const RelatorioPng = (() => {
     let h = 150;
     if (texto) {
       lines = c.wrap(texto, fSans(21), CW - 52);
-      zhLines = c.wrap(editable.textoZh || '', fSans(19), CW - 52);
+      zhLines = editable.textoZh ? c.wrap(editable.textoZh, fSans(19), CW - 52) : [];
       h = 34 + lines.length * 29 + (zhLines.length ? 6 + zhLines.length * 27 : 0) + 40;
     }
     if (c.ctx) {
@@ -850,16 +866,20 @@ const RelatorioPng = (() => {
   }
 
   function traduzirComplemento(texto) {
-    const frases = String(texto || '')
-      .split(/(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
     const desconhecidas = [];
-    const zh = frases.map((frase) => {
-      const r = traduzirFrase(frase);
-      r.desconhecidas.forEach((d) => { if (!desconhecidas.includes(d)) desconhecidas.push(d); });
-      return r.zh;
-    }).join('');
+    // Parágrafo a parágrafo: o Enter da barra editável aparece igual
+    // no ZH do relatório, não achatado numa linha só.
+    const zh = String(texto || '').split(/\r\n|\r|\n/).map((par) => {
+      if (!par.trim()) return '';
+      return par.split(/(?<=[.!?])\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((frase) => {
+          const r = traduzirFrase(frase);
+          r.desconhecidas.forEach((d) => { if (!desconhecidas.includes(d)) desconhecidas.push(d); });
+          return r.zh;
+        }).join('');
+    }).join('\n').trim();
     return { zh, desconhecidas };
   }
 
