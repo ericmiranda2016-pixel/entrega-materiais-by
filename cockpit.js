@@ -1544,8 +1544,8 @@ const Cockpit = (() => {
     const att = fleetAttentionForReport(m);
     if (att && att.kind === 'critical') {
       return {
-        texto: `Atenção: frota ${att.frota} a ${att.totalMin} min de ciclo — ${att.overMin} min acima do SLA de 50 (${att.motorista}).`,
-        textoZh: `注意：${att.frota}号车周期${att.totalMin}分钟 — 超过50分钟标准${att.overMin}分钟（${att.motorista}）。`,
+        texto: `Atenção: frota ${att.frota} a ${att.totalMin} min de ciclo — ${att.overMin} min acima do SLA de 50.`,
+        textoZh: `注意：${att.frota}号车周期${att.totalMin}分钟 — 超过50分钟标准${att.overMin}分钟。`,
         cor: pal.red
       };
     }
@@ -1726,10 +1726,9 @@ const Cockpit = (() => {
           obsParts.push(`${d.ocorrencias} ocorrência(s) registrada(s)`);
           obsZhParts.push(`${d.ocorrencias}条异常记录`);
         }
-        if (d.atrasos > 0) {
-          obsParts.push(`${d.atrasos} viagem(ns) acima do SLA de 50 min`);
-          obsZhParts.push(`${d.atrasos}车次超过50分钟标准`);
-        }
+        // Atraso nao vira texto sob o nome do motorista (decisao
+        // Eric 14/12/2026, preservar integridade): o unico sinal
+        // no relatorio e o numero do ciclo medio em vermelho.
         if (!d.ciclosConcluidos) {
           obsParts.push('ciclo médio sem registro');
           obsZhParts.push('平均周期无记录');
@@ -1745,13 +1744,27 @@ const Cockpit = (() => {
           paletes: d.paletes,
           mediaViagem: horasMin && viagens > 0 ? `${Math.round(horasMin / viagens)} min` : '—',
           ciclo: cicloMedio ? `${cicloMedio} min` : '—',
-          cicloAlerta: Boolean(cicloMedio && cicloMedio >= 50),
+          cicloAlerta: Boolean(d.atrasos > 0 || (cicloMedio && cicloMedio >= 50)),
           obs: obsParts.join(' · '),
           obsZh: obsZhParts.join(' · ')
         };
       })
       .sort((a, b) => (b.viagensNum - a.viagensNum) || (b.paletes - a.paletes) ||
         a.nome.localeCompare(b.nome, 'pt-BR'));
+  }
+
+  // Relatorio sem exposicao nominal por atraso (Eric 14/12/2026):
+  // observacoes automaticas citam frota/tempo, nunca o motorista;
+  // nome digitado dentro de justificativa/ocorrencia tambem sai.
+  function semNomeMotorista(texto, nome) {
+    const n = String(nome || '').trim();
+    let out = String(texto || '');
+    if (n) {
+      const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(esc, 'gi'), '').replace(/\s{2,}/g, ' ')
+        .replace(/^\s*[:\-—]\s*/, '').trim();
+    }
+    return out;
   }
 
   function buildAutoObservations(m, dayRecords) {
@@ -1765,8 +1778,8 @@ const Cockpit = (() => {
     if (att) {
       items.push({
         hora: 'auto', tag: 'FROTA', tagZh: '车辆',
-        texto: `Frota ${att.frota} a ${att.totalMin} min de ciclo (${att.motorista}) — maior retenção: ${att.bottleneckStage}.`,
-        textoZh: `${att.frota}号车周期${att.totalMin}分钟（${att.motorista}）— 最大停滞阶段：${att.bottleneckStage}。`
+        texto: `Frota ${att.frota} a ${att.totalMin} min de ciclo — maior retenção: ${att.bottleneckStage}.`,
+        textoZh: `${att.frota}号车周期${att.totalMin}分钟 — 最大停滞阶段：${att.bottleneckStage}。`
       });
     }
 
@@ -1791,12 +1804,12 @@ const Cockpit = (() => {
       .sort((a, b) => b.cicloRef - a.cicloRef)
       .slice(0, 3)
       .forEach(({ c, cicloRef }) => {
-        const justificativa = String(c.ocorrencia || '').split(/\s*\|\s*/).filter(Boolean).pop() || '';
+        const justificativa = semNomeMotorista(String(c.ocorrencia || '').split(/\s*\|\s*/).filter(Boolean).pop() || '', c.motorista);
         items.push({
           hora: timeHM(c.fim_retorno || c.fim_entrega) || 'auto',
           tag: 'ATRASO', tagZh: '延误',
-          texto: `Viagem da frota ${c.frota} fechou em ${cicloRef} min (SLA 50) — ${c.motorista}${justificativa ? `: ${justificativa}` : ' (sem justificativa registrada)'}.`,
-          textoZh: `${c.frota}号车单次周期${cicloRef}分钟（标准50分钟）— ${c.motorista}。`
+          texto: `Viagem da frota ${c.frota} fechou em ${cicloRef} min (SLA 50)${justificativa ? ` — ${justificativa}` : ' (sem justificativa registrada)'}.`,
+          textoZh: `${c.frota}号车单次周期${cicloRef}分钟（标准50分钟）。`
         });
       });
 
@@ -1807,8 +1820,8 @@ const Cockpit = (() => {
           items.push({
             hora: horaMatch ? horaMatch[1] : (timeHM(c.inicio_carregamento) || 'auto'),
             tag: 'OCORRÊNCIA', tagZh: '异常',
-            texto: `Frota ${c.frota} (${c.motorista}): ${entry.replace(/^\[[^\]]+\]\s*/, '')}`,
-            textoZh: `${c.frota}号车（${c.motorista}）异常记录，详见葡语原文。`
+            texto: `Frota ${c.frota}: ${semNomeMotorista(entry.replace(/^\[[^\]]+\]\s*/, ''), c.motorista)}`,
+            textoZh: `${c.frota}号车异常记录，详见葡语原文。`
           });
         });
     });
