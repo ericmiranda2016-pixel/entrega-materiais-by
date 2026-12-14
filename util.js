@@ -616,9 +616,29 @@
       var frota = normFrota(r.frota);
       if (frota && vistos[nome].frotas.indexOf(frota) === -1) vistos[nome].frotas.push(frota);
     });
+    var porPrimeiro = candidatos.filter(function (c) { return primeiroNome(c.nome) === primeiro; });
+    // Nome curto lancado/cadastrado (ex.: JUCIE no cadastro de
+    // recursos) nao pode vencer o nome completo unico do mesmo
+    // primeiro nome (JUCIE FERREIRA nos ciclos/resumo): era a
+    // duplicidade restante no Desempenho Individual das Frotas
+    // (14/12). Completo unico linka; homonimos completos seguem
+    // com desempate por frota e ambiguidade sinalizada.
+    if (chaveLancada.split(' ').length === 1) {
+      var completos = porPrimeiro.filter(function (c) { return normNomeChave(c.nome).split(' ').length > 1; });
+      if (completos.length === 1) {
+        return { nome: completos[0].nome, linkado: true, ambiguo: false, candidatos: [completos[0].nome] };
+      }
+      if (completos.length > 1) {
+        var frotaCurta = normFrota(frotaLancada);
+        var completosFrota = frotaCurta ? completos.filter(function (c) { return c.frotas.indexOf(frotaCurta) !== -1; }) : [];
+        if (completosFrota.length === 1) {
+          return { nome: completosFrota[0].nome, linkado: true, ambiguo: false, candidatos: completos.map(function (c) { return c.nome; }) };
+        }
+        return { nome: lancado, linkado: false, ambiguo: true, candidatos: completos.map(function (c) { return c.nome; }) };
+      }
+    }
     var exato = candidatos.filter(function (c) { return normNomeChave(c.nome) === chaveLancada; });
     if (exato.length === 1) return { nome: exato[0].nome, linkado: true, ambiguo: false, candidatos: [exato[0].nome] };
-    var porPrimeiro = candidatos.filter(function (c) { return primeiroNome(c.nome) === primeiro; });
     if (porPrimeiro.length === 1) {
       return { nome: porPrimeiro[0].nome, linkado: true, ambiguo: false, candidatos: [porPrimeiro[0].nome] };
     }

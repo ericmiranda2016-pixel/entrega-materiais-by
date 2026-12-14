@@ -1600,9 +1600,30 @@ const Cockpit = (() => {
       ? (DB.getCachedCiclosViagens() || []) : [];
 
     const inShift = (turno) => targetShift === 'ALL' || normTurn(turno) === targetShift;
+    // Identidade unica (Eric 14/12, duplicidade do Jucie): ciclo/
+    // disponivel/evento com nome curto linka ao nome completo
+    // unico do mesmo primeiro nome, igual ao Cockpit/Frotas.
+    const conferido = (m && m.conferido) || resumoConferido(dayRecords);
+    const disponiveis = window.Util.motoristasDisponiveisRelatorio(patio, { targetDate, targetShift });
+    const registroNomes = [];
+    ciclos.filter((c) => c.data_ref === targetDate && inShift(c.turno))
+      .forEach((c) => registroNomes.push({ nome: c.motorista, frota: c.frota }));
+    Object.values(conferido.porMotorista).forEach((r) => registroNomes.push({ nome: r.nome, frota: r.frota }));
+    disponiveis.forEach((d) => registroNomes.push({ nome: d.nome, frota: d.frota }));
+    eventos.filter((e) => e.data_operacional === targetDate && inShift(e.turno))
+      .forEach((e) => registroNomes.push({ nome: e.motorista, frota: e.frota }));
+    patio.forEach((f) => {
+      if (f.motorista_atual) registroNomes.push({ nome: f.motorista_atual, frota: f.frota });
+      if (f.ultimo_motorista) registroNomes.push({ nome: f.ultimo_motorista, frota: f.frota });
+    });
+    const resolverNome = (nome, frota) => {
+      const bruto = String(nome || '').trim().toUpperCase();
+      if (!bruto || !window.Util.resolverNomeMotorista) return bruto;
+      return window.Util.resolverNomeMotorista(bruto, frota, registroNomes).nome || bruto;
+    };
     const byDriver = new Map();
-    const ensure = (nome) => {
-      const key = String(nome || '').trim().toUpperCase();
+    const ensure = (nome, frota) => {
+      const key = resolverNome(nome, frota);
       if (!key) return null;
       if (!byDriver.has(key)) {
         byDriver.set(key, {
@@ -1618,7 +1639,7 @@ const Cockpit = (() => {
     ciclos
       .filter((c) => c.data_ref === targetDate && inShift(c.turno) && c.status !== 'ESTORNADA')
       .forEach((c) => {
-        const d = ensure(c.motorista);
+        const d = ensure(c.motorista, c.frota);
         if (!d) return;
         if (c.frota) d.frota = c.frota;
         if (c.inicio_carregamento && (!d.primeiraAtividadeIso || c.inicio_carregamento < d.primeiraAtividadeIso)) {
@@ -1638,17 +1659,16 @@ const Cockpit = (() => {
     // Contagem do operador + correcoes + apoio credita viagem e
     // paletes ao motorista do lancamento/correcao; apoio so viagem.
     // Garante a linha mesmo sem ciclo nas Frotas.
-    const conferido = (m && m.conferido) || resumoConferido(dayRecords);
     Object.values(conferido.porMotorista).forEach((resumo) => {
-      const d = ensure(resumo.nome);
+      const d = ensure(resumo.nome, resumo.frota);
       if (d && !d.frota && resumo.frota) d.frota = resumo.frota;
     });
     conferido.apoioCiclos.forEach((ciclo) => {
-      const d = ensure(ciclo.motorista);
+      const d = ensure(ciclo.motorista, ciclo.frota);
       if (d && !d.frota && ciclo.frota) d.frota = ciclo.frota;
     });
     Object.values(conferido.porMotorista).forEach((resumo) => {
-      const d = byDriver.get(resumo.nome);
+      const d = byDriver.get(resolverNome(resumo.nome, resumo.frota));
       if (!d) return;
       d.viagens = resumo.viagens;
       d.paletes = resumo.paletes;
@@ -1660,10 +1680,10 @@ const Cockpit = (() => {
     // Quem já tem ciclo não ganha início novo de retorno: o
     // etapa_inicio só vira início se não for posterior à primeira
     // atividade (mesma regra do fallback abaixo).
-    window.Util.motoristasDisponiveisRelatorio(patio, { targetDate, targetShift })
+    disponiveis
       .forEach((disp) => {
-        const existed = byDriver.has(disp.nome);
-        const d = ensure(disp.nome);
+        const existed = byDriver.has(resolverNome(disp.nome, disp.frota));
+        const d = ensure(disp.nome, disp.frota);
         if (!d) return;
         if (!d.frota && disp.frota) d.frota = disp.frota;
         if (!d.inicioIso && disp.inicioIso &&
@@ -1675,7 +1695,7 @@ const Cockpit = (() => {
     eventos
       .filter((e) => e.data_operacional === targetDate && inShift(e.turno))
       .forEach((e) => {
-        const d = byDriver.get(String(e.motorista || '').trim().toUpperCase());
+        const d = byDriver.get(resolverNome(e.motorista, e.frota));
         if (!d) return;
         if (e.frota && !d.frota) d.frota = e.frota;
         if (e.tipo === 'INICIO' && (!d.inicioIso || e.registrado_em < d.inicioIso)) {
@@ -1693,14 +1713,14 @@ const Cockpit = (() => {
       const status = String(f.status || '').toUpperCase();
       if (status === 'AGUARDANDO_TURNO' && f.ultimo_motorista && inShift(f.ultimo_turno)) {
         const etapaDate = f.etapa_inicio ? todayStr(new Date(f.etapa_inicio)) : '';
-        const d = byDriver.get(String(f.ultimo_motorista).trim().toUpperCase());
+        const d = byDriver.get(resolverNome(f.ultimo_motorista, f.frota));
         if (d && !d.passagemIso && etapaDate === targetDate) {
           d.passagemIso = f.etapa_inicio;
           if (!d.frota) d.frota = f.frota;
         }
       }
       if (status === 'DISPONIVEL' && f.motorista_atual && inShift(f.turno_atual)) {
-        const d = byDriver.get(String(f.motorista_atual).trim().toUpperCase());
+        const d = byDriver.get(resolverNome(f.motorista_atual, f.frota));
         if (d && !d.inicioIso && f.etapa_inicio &&
             (!d.primeiraAtividadeIso || f.etapa_inicio <= d.primeiraAtividadeIso)) {
           d.inicioIso = f.etapa_inicio;

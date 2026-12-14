@@ -770,12 +770,48 @@ const Frota = (() => {
     const delayedTrips = [];
     let totalOccurrences = 0;
 
+    // Identidade unica do motorista (Eric 14/12, duplicidade do
+    // Jucie): o cadastro de recursos semeia o nome curto (JUCIE)
+    // e ciclos/resumo trazem o completo (JUCIE FERREIRA) — sem
+    // resolver aqui, o Desempenho Individual mostrava as duas
+    // linhas (completa 2/6 + curta 0/6 AGUARDANDO). Resumo e
+    // registro sao montados antes da semeadura para toda linha
+    // nascer ja no nome completo linkado pelo primeiro nome.
+    const recursosMotoristas = (state.resources || []).filter((r) => {
+      if (String(r.Tipo || '').toUpperCase() !== 'MOTORISTA') return false;
+      if (String(r.Ativo || 'SIM').toUpperCase() !== 'SIM') return false;
+      const rTurn = normTurn(r.Turno_Vinculado);
+      return effectiveShift === 'ALL' || rTurn === 'ALL' || rTurn === effectiveShift;
+    });
+    let resumoOperador = null;
+    try {
+      const apontamentos = (typeof DB !== 'undefined' && DB.getCachedApontamentos) ? DB.getCachedApontamentos() : [];
+      const eventosResumo = (typeof DB !== 'undefined' && DB.getCachedMotoristaEventos) ? (DB.getCachedMotoristaEventos() || []) : [];
+      resumoOperador = window.Util.resumoViagensOperador(apontamentos, state.ciclosViagens || [], {
+        targetDate, targetShift: effectiveShift, patio: state.frotasPatio || [], eventos: eventosResumo,
+        motoristasRegistro: recursosMotoristas.map((r) => ({ nome: r.Nome, turno: r.Turno_Vinculado }))
+      });
+    } catch (_) {}
+    const registroNomes = [];
+    recursosMotoristas.forEach((r) => registroNomes.push({ nome: r.Nome }));
+    valid.forEach((c) => registroNomes.push({ nome: c.motorista, frota: c.frota }));
+    (state.frotasPatio || []).forEach((f) => {
+      if (f.motorista_atual) registroNomes.push({ nome: f.motorista_atual, frota: f.frota });
+      if (f.ultimo_motorista) registroNomes.push({ nome: f.ultimo_motorista, frota: f.frota });
+    });
+    if (resumoOperador) Object.values(resumoOperador.porMotorista).forEach((r) => registroNomes.push({ nome: r.nome, frota: r.frota }));
+    const resolverNome = (nome, frota) => {
+      const bruto = String(nome || '').trim().toUpperCase();
+      if (!bruto || !window.Util || !window.Util.resolverNomeMotorista) return bruto;
+      return window.Util.resolverNomeMotorista(bruto, frota, registroNomes).nome || bruto;
+    };
+
     (state.resources || []).forEach((r) => {
       if (String(r.Tipo || '').toUpperCase() !== 'MOTORISTA') return;
       if (String(r.Ativo || 'SIM').toUpperCase() !== 'SIM') return;
       const rTurn = normTurn(r.Turno_Vinculado);
       if (effectiveShift !== 'ALL' && rTurn !== 'ALL' && rTurn !== effectiveShift) return;
-      const name = String(r.Nome || '').trim().toUpperCase();
+      const name = resolverNome(r.Nome);
       if (name && !byDriver.has(name)) {
         const driverShift = rTurn !== 'ALL' ? rTurn : effectiveShift;
         byDriver.set(name, {
@@ -796,7 +832,7 @@ const Frota = (() => {
     });
 
     valid.forEach((c) => {
-      const name = String(c.motorista || '').trim().toUpperCase();
+      const name = resolverNome(c.motorista, c.frota);
       if (!name) return;
       if (!byDriver.has(name)) {
         const rowShift = normTurn(c.turno) !== 'ALL' ? normTurn(c.turno) : effectiveShift;
@@ -880,19 +916,18 @@ const Frota = (() => {
     // 14/12 18:00), mesma base do Cockpit/relatorio. Medias de
     // ciclo continuam sobre ciclos concluidos reais.
     let totalOperador = null;
-    try {
-      const apontamentos = (typeof DB !== 'undefined' && DB.getCachedApontamentos) ? DB.getCachedApontamentos() : [];
-      const eventos = (typeof DB !== 'undefined' && DB.getCachedMotoristaEventos) ? (DB.getCachedMotoristaEventos() || []) : [];
-      const resumo = window.Util.resumoViagensOperador(apontamentos, state.ciclosViagens || [], { targetDate, targetShift: effectiveShift, patio: state.frotasPatio || [], eventos });
+    if (resumoOperador) {
+      const resumo = resumoOperador;
       totalOperador = resumo.totalViagens;
       byDriver.forEach((d, nome) => {
         d.ciclosConcluidos = d.concluidas;
         d.concluidas = (resumo.porMotorista[nome] || {}).viagens || 0;
       });
       Object.values(resumo.porMotorista).forEach((r) => {
-        if (!byDriver.has(r.nome)) byDriver.set(r.nome, { motorista: r.nome, meta, concluidas: r.viagens, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
+        const nome = resolverNome(r.nome, r.frota);
+        if (!byDriver.has(nome)) byDriver.set(nome, { motorista: nome, meta, concluidas: r.viagens, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
       });
-    } catch (_) {}
+    }
     const ranking = [...byDriver.values()].map((d) => ({
       ...d,
       avgTotal: (d.ciclosConcluidos || 0) > 0 ? Math.round(d.totalMin / d.ciclosConcluidos) : null,
@@ -985,7 +1020,10 @@ const Frota = (() => {
     }
     const opDate = operationalDateStr(myTurn);
     const stats = computeShiftStats(opDate, myTurn);
-    const myName = String(s.Nome || '').trim().toUpperCase();
+    const myNameBruto = String(s.Nome || '').trim().toUpperCase();
+    const myName = (window.Util && window.Util.resolverNomeMotorista)
+      ? window.Util.resolverNomeMotorista(myNameBruto, '', stats.ranking.map((r) => ({ nome: r.motorista }))).nome
+      : myNameBruto;
     const myStats = stats.ranking.find((r) => r.motorista === myName) || {
       concluidas: 0, emCurso: 0, meta: stats.meta, avgTotal: null, ocorrencias: 0
     };
