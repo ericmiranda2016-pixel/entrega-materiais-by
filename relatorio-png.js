@@ -221,24 +221,6 @@ const RelatorioPng = (() => {
       });
       y += 92 + 22;
     }
-    // Rota da operação + selo de preenchimento automático.
-    c.text(MX, y, 'TENDA 10', fMono(16, 600), p.muted);
-    const rx = MX + c.tw('TENDA 10 ', fMono(16, 600));
-    if (c.ctx) {
-      c.ctx.strokeStyle = p.cyan;
-      c.ctx.lineWidth = 3;
-      c.ctx.beginPath();
-      c.ctx.moveTo(rx, y + 10);
-      c.ctx.lineTo(rx + 120, y + 10);
-      c.ctx.stroke();
-    }
-    c.dot(rx + 123, y + 10, 5, p.cyan);
-    c.text(rx + 138, y, 'FÁBRICA', fMono(16, 600), p.muted);
-    c.text(W - MX, y, data.selo || 'PREENCHIMENTO AUTOMÁTICO · FONTE: DASHBOARD (APONTAMENTOS · CICLOS · ESTOQUE)',
-      fMono(15, 600), p.green, 'ra');
-    c.text(W - MX, y + 22, data.seloZh || '自动填写 · 数据来源：看板（记录 · 周期 · 库存）',
-      fSans(16), p.muted, 'ra');
-    y += 52;
     c.line(MX, y, W - MX, null, 2);
     return y + 26;
   }
@@ -266,10 +248,8 @@ const RelatorioPng = (() => {
       c.text(x, y + 20, item.zh, fSans(16), p.faint);
       c.text(x, y + 44, c.truncate(item.value, fSans(40, 700), colW - 24),
         fSans(40, 700), item.color || p.text);
-      c.text(x, y + 92, c.truncate(item.sub || '', fSans(16), colW - 24), fSans(16), p.muted);
-      c.text(x, y + 112, c.truncate(item.subZh || '', fSans(15), colW - 24), fSans(15), p.faint);
     });
-    y += 140;
+    y += 104;
     c.line(MX, y, W - MX);
     return y + 28;
   }
@@ -304,7 +284,6 @@ const RelatorioPng = (() => {
       c.text(lx + 330, ly + 6, r.pct, fSans(40, 700), r.pctColor, 'ra');
       ly += 80;
     });
-    c.text(lx + 30, ly + 2, `média = ${d.formula}`, fSans(19), p.faint);
     // Saldo à direita.
     c.text(W - MX, y + 26, 'SALDO P/ PISO', fMono(17, 600), p.muted, 'ra');
     c.text(W - MX, y + 48, '待发至产线', fSans(17), p.muted, 'ra');
@@ -312,7 +291,7 @@ const RelatorioPng = (() => {
     c.text(W - MX, y + 150, 'paletes faltando', fSans(19), p.muted, 'ra');
     c.text(W - MX, y + 176, '待发托盘', fSans(17), p.faint, 'ra');
     y += 242;
-    return faixaExcecao(c, y, d.excecao, d.excecaoZh, d.excecaoCor || p.amber);
+    return y;
   }
 
   function modelsAndHours(c, y, models, hours, liveIdx) {
@@ -608,8 +587,7 @@ const RelatorioPng = (() => {
       c.text(W - MX, y, comp.vals, fMono(19), comp.alerta ? p.red : p.muted, 'ra');
       y += 34;
     });
-    c.text(MX + 22, y, rotuloComp, fSans(16), p.faint);
-    y += 30;
+    if (rotuloComp) { c.text(MX + 22, y, rotuloComp, fSans(16), p.faint); y += 30; }
     c.line(MX, y, W - MX);
     return y + 22;
   }
@@ -630,9 +608,8 @@ const RelatorioPng = (() => {
     if (c.ctx) { c.ctx.fillStyle = p.bg; c.ctx.fillRect(0, 0, W, d.altura || 2400); }
     let y = header(c, d);
     y = kpiRuler(c, y, d.kpis);
-    y = faixaExcecao(c, y, d.excecao, d.excecaoZh, d.excecaoCor || p.amber);
     y = c.section(y, '01 · Lotes em aberto por componente', '待发批次及物料明细',
-      'ordenado pelo maior saldo · 按待发量排序');
+      '');
     if (!d.lotes.length) {
       c.rrect(MX, y, CW, 86, 12, p.surface, p.border);
       c.rrect(MX, y, 6, 86, 3, p.green);
@@ -654,9 +631,8 @@ const RelatorioPng = (() => {
     if (c.ctx) { c.ctx.fillStyle = p.bg; c.ctx.fillRect(0, 0, W, d.altura || 2600); }
     let y = header(c, d);
     y = kpiRuler(c, y, d.kpis);
-    y = faixaExcecao(c, y, d.excecao, d.excecaoZh, d.excecaoCor || p.amber);
     y = c.section(y, '01 · Falta receber por lote e componente', '各批次待收货明细',
-      'ordenado pela maior falta · 按缺口排序');
+      '');
     if (!d.lotes.length) {
       c.rrect(MX, y, CW, 86, 12, p.surface, p.border);
       c.rrect(MX, y, 6, 86, 3, p.green);
@@ -670,7 +646,7 @@ const RelatorioPng = (() => {
           'recebido / meta · falta = cobrar do recebimento — 已收/目标 · 待收');
       });
     }
-    y = c.section(y, '02 · Pool avulso', '散件池', 'sem lote definido · 未分配批次');
+    y = c.section(y, '02 · Pool avulso', '散件池', '');
     if (d.avulsoTotal > 0) {
       c.text(MX, y, `${d.avulsoTotal} paletes avulsos aguardando alocação em lote.`, fSans(21));
       c.text(MX, y + 32, `${d.avulsoTotal}托盘散件等待分配到批次。`, fSans(19), p.muted);

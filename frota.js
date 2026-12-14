@@ -876,12 +876,28 @@ const Frota = (() => {
       }
     });
 
+    // Viagens do motorista = base conferida do Cockpit/relatorio
+    // (pares + correcoes + apoio); ciclo sem lancamento nao conta
+    // ate corrigir, e a correcao reflete aqui na hora.
+    let conferidoTotal = null;
+    try {
+      const apontamentos = (typeof DB !== 'undefined' && DB.getCachedApontamentos) ? DB.getCachedApontamentos() : [];
+      const conf = window.Util.resumoViagensConferidas(apontamentos, state.ciclosViagens || [], { targetDate, targetShift: effectiveShift });
+      conferidoTotal = conf.totalViagens;
+      byDriver.forEach((d, nome) => {
+        d.ciclosConcluidos = d.concluidas;
+        d.concluidas = (conf.porMotorista[nome] || {}).viagens || 0;
+      });
+      Object.values(conf.porMotorista).forEach((r) => {
+        if (!byDriver.has(r.nome)) byDriver.set(r.nome, { motorista: r.nome, meta, concluidas: r.viagens, ciclosConcluidos: r.viagens, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
+      });
+    } catch (_) {}
     const ranking = [...byDriver.values()].map((d) => ({
       ...d,
-      avgTotal: d.concluidas > 0 ? Math.round(d.totalMin / d.concluidas) : null,
-      avgCarreg: d.concluidas > 0 ? Math.round(d.carregMin / d.concluidas) : null,
-      avgTransito: d.concluidas > 0 ? Math.round(d.transitoMin / d.concluidas) : null,
-      avgDescarga: d.concluidas > 0 ? Math.round(d.descargaMin / d.concluidas) : null,
+      avgTotal: (d.ciclosConcluidos || d.concluidas) > 0 ? Math.round(d.totalMin / (d.ciclosConcluidos || d.concluidas)) : null,
+      avgCarreg: (d.ciclosConcluidos || d.concluidas) > 0 ? Math.round(d.carregMin / (d.ciclosConcluidos || d.concluidas)) : null,
+      avgTransito: (d.ciclosConcluidos || d.concluidas) > 0 ? Math.round(d.transitoMin / (d.ciclosConcluidos || d.concluidas)) : null,
+      avgDescarga: (d.ciclosConcluidos || d.concluidas) > 0 ? Math.round(d.descargaMin / (d.ciclosConcluidas || d.concluidas)) : null,
       avgRetorno: d.retornoCount > 0 ? Math.round(d.retornoMin / d.retornoCount) : null
     })).sort((a, b) => {
       if (b.concluidas !== a.concluidas) return b.concluidas - a.concluidas;
@@ -901,7 +917,7 @@ const Frota = (() => {
     return {
       meta,
       valid,
-      completedCount: completedTrips.length,
+      completedCount: conferidoTotal !== null ? conferidoTotal : completedTrips.length,
       inProgressCount: inProgressTrips.length,
       totalOccurrences,
       occurrenceLogs,

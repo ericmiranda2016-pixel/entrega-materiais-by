@@ -218,8 +218,9 @@ const Cockpit = (() => {
   // Meta de viagens = lançadas pelo operador + apoio concluído
   // (Modo Apoio, 14/12/2026). Ciclo normal não soma: sem duplicar.
   function totalViagensMeta(dayRecords) {
-    const { targetDate, targetShift } = getFilters();
-    return window.Util.contarViagensMeta(dayRecords, cachedCiclos(), targetDate, targetShift).total;
+    // Mesma base do relatorio (Eric 14/12 17:52): conferida
+    // (pares + correcoes + apoio). KPI da tela = PNG = motorista.
+    return resumoConferido(dayRecords).totalViagens;
   }
 
   // Base conferida do relatório PNG (14/12/2026): só par ciclo
@@ -1729,10 +1730,6 @@ const Cockpit = (() => {
         // Atraso nao vira texto sob o nome do motorista (decisao
         // Eric 14/12/2026, preservar integridade): o unico sinal
         // no relatorio e o numero do ciclo medio em vermelho.
-        if (!d.ciclosConcluidos) {
-          obsParts.push('ciclo médio sem registro');
-          obsZhParts.push('平均周期无记录');
-        }
         return {
           nome: d.nome,
           frota: d.frota ? `${d.frota} · TENDA 10` : 'FROTA SEM REGISTRO · 车辆无记录',
@@ -1826,23 +1823,6 @@ const Cockpit = (() => {
         });
     });
 
-    const worst = worstOpenLot(m);
-    if (worst) {
-      items.push({
-        hora: 'auto', tag: 'LOTE', tagZh: '批次',
-        texto: `Lote ${worst.name} · ${worst.model} a ${pctTxt(worst.pctNum / 100)} — ${worst.balance} paletes de saldo e ${worst.missingReceive} falta receber.`,
-        textoZh: `${worst.name}批次·${worst.model}完成${pctTxt(worst.pctNum / 100)} — 待发${worst.balance}托盘，待收货${worst.missingReceive}托盘。`
-      });
-    }
-
-    if (m.todayPallets > 0 || m.totalTrips > 0) {
-      items.push({
-        hora: 'auto', tag: 'RITMO', tagZh: '节奏',
-        texto: `Ritmo do turno: ${m.palletsPerHour} paletes/hora · ${m.totalTrips} viagem(ns) · ${m.todayPallets} paletes movimentados no dia.`,
-        textoZh: `本班节奏：每小时${m.palletsPerHour}托盘 · ${m.totalTrips}车次 · 当日共配送${m.todayPallets}托盘。`
-      });
-    }
-
     return items.slice(0, 6);
   }
 
@@ -1933,20 +1913,6 @@ const Cockpit = (() => {
         '阶段报告 · 尚未记录交接和最终报告'
       ]);
     }
-    // Reconciliação discreta no rodapé (altura dinâmica do footer no
-    // relatorio-png.js): lançadas (apontamentos) × ciclos concluídos.
-    if (m.reconciliacaoViagens) {
-      const rec = m.reconciliacaoViagens;
-      footer.push([
-        viagensReconciliacaoTexto(rec),
-        `已登记车次 ${rec.lancadas} · 已完成周期 ${rec.concluidos} · 差异 ${rec.diferenca}`
-      ]);
-    }
-    footer.push([
-      `Gerado automaticamente em ${formatNowStamp()} · Cockpit Entrega de Materiais`,
-      '自动生成 · 物料配送驾驶舱'
-    ]);
-
     return {
       ...reportHeaderData(
         m, m.shiftDisplay === 'Geral' ? 'Relatório do Turno' : `Relatório do ${m.shiftDisplay}`, '班次报告',

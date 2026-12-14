@@ -4250,6 +4250,7 @@ const DB = (() => {
     getLotProgress: () => readArray(LOT_PROGRESS_KEY, []),
     getCachedFrotasPatio: () => readArray(FROTAS_PATIO_CACHE_KEY, []),
     getCachedCiclosViagens: () => readArray(CICLOS_VIAGENS_CACHE_KEY, []),
+    getCachedApontamentos: () => window.Util.registrosComCorrecoes(getCache(), getCachedConfigFrota().correcoes_conferencia),
     getCachedConfigFrota,
     getCachedMotoristaEventos,
     getCachedAvarias

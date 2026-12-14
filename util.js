@@ -272,8 +272,9 @@
       if (!porHora.has(h)) porHora.set(h, { hora: h, paletes: 0, viagens: 0 });
       return porHora.get(h);
     };
+    var idsConferidas = new Set(resumoViagensConferidas(dayRecords, ciclos, { targetDate: targetDate, targetShift: targetShift }).viagemIdsConferidas);
     var primeiraHoraViagem = new Map();
-    (dayRecords || []).forEach(function (r, idx) {
+    (dayRecords || []).filter(function (r) { return idsConferidas.has(String(r.ID_Viagem || r.ID_Apontamento || '')); }).forEach(function (r, idx) {
       var d = new Date((r && r.DataHora) || '');
       if (Number.isNaN(d.getTime())) return;
       ensure(d.getHours()).paletes += Number(r.Qtd_Enviada) || 0;
