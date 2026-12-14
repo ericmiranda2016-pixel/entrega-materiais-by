@@ -587,7 +587,10 @@
      (cadastro); esse primeiro nome, normalizado sem acento/caixa,
      casa com o primeiro nome do motorista registrado/disponivel
      nas Frotas no turno, e viagens/paletes sao creditados ao nome
-     completo do registro. Homonimos (mesmo primeiro nome no
+     completo do registro. O universo de nomes completos inclui
+     tambem os presentes nos proprios registros (correcoes/apoio/
+     ciclos), para nao duplicar linha quando o motorista nao veio
+     no registro filtrado das Frotas. Homonimos (mesmo primeiro nome no
      turno): desempate pela frota do lancamento; se ainda ambiguo,
      mantem o nome lancado e sinaliza — nunca credita errado.
      Sem match: mantem o nome lancado. */
@@ -713,18 +716,35 @@
       if (!v.motorista && r.Motorista) v.motorista = r.Motorista;
       if (!v.frota && r.Frota) v.frota = r.Frota;
     });
-    var totalPaletes = 0;
-    viagensMap.forEach(function (v) {
-      totalPaletes += v.paletes;
-      var d = ensure(resolver(v.motorista, v.frota), v.frota);
-      if (d) { d.viagens += 1; d.paletes += v.paletes; if (v.correcao) d.correcoes += 1; }
-    });
     var apoioCiclos = (ciclos || []).filter(function (c) {
       return isCicloApoio(c)
         && String(c.status || '').toUpperCase() === 'CONCLUIDA'
         && noFiltro(c.data_ref, c.turno);
     }).map(function (c) {
       return Object.assign({}, c, { fimMs: parseTimeMs(c.fim_entrega || c.fim_retorno), inicioMs: parseTimeMs(c.inicio_carregamento) });
+    });
+    // Universo de nomes completos (Eric 14/12 18:14, duplicidade
+    // no Cockpit): alem do registro das Frotas, entram os nomes
+    // completos presentes nos proprios registros do filtro —
+    // correcoes diretas e apoio trazem o nome completo do
+    // motorista mesmo quando ele nao veio no patio/ciclos/eventos
+    // do filtro (data/turno/etapa). Primeiro nome unico nesse
+    // universo linka o lancamento curto ao nome completo, sem
+    // exigir frota igual; homonimo real continua com desempate
+    // por frota e ambiguidade sinalizada no resolver.
+    function registrarNomeCompleto(nome, frota) {
+      var completo = normNome(nome);
+      if (completo && normNomeChave(completo).split(' ').length > 1) {
+        registroMotoristas.push({ nome: completo, frota: frota });
+      }
+    }
+    viagensMap.forEach(function (v) { registrarNomeCompleto(v.motorista, v.frota); });
+    apoioCiclos.forEach(function (c) { registrarNomeCompleto(c.motorista, c.frota); });
+    var totalPaletes = 0;
+    viagensMap.forEach(function (v) {
+      totalPaletes += v.paletes;
+      var d = ensure(resolver(v.motorista, v.frota), v.frota);
+      if (d) { d.viagens += 1; d.paletes += v.paletes; if (v.correcao) d.correcoes += 1; }
     });
     apoioCiclos.forEach(function (c) {
       var d = ensure(resolver(c.motorista, c.frota), c.frota);
