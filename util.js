@@ -140,6 +140,92 @@
   }
 
 
+  /* ---- Skeleton de carregamento (Pacote 3, 14/12/2026) ----
+     Antes duplicado em app.js/cockpit.js. A versão do app tinha
+     atualização no lugar (DOM diff); a do Cockpit trocava o HTML
+     inteiro. opts.inPlace preserva o comportamento de cada tela. */
+  function skeletonRowsHtml(count) {
+    var rows = '';
+    for (var i = 0; i < (count || 3); i++) {
+      rows += '<div class="skeleton-row">' +
+        '<div class="skeleton u-d844ba94"></div>' +
+        '<div class="skeleton u-539cb5b9"></div>' +
+        '<div class="skeleton u-ca3f6533"></div></div>';
+    }
+    return '<div class="skeleton-wrap">' + rows + '</div>';
+  }
+
+  function skeletonKpisHtml() {
+    var cards = '';
+    for (var i = 0; i < 4; i++) {
+      cards += '<div class="skeleton-kpi">' +
+        '<div class="skeleton u-40dc8069"></div>' +
+        '<div class="skeleton u-b9e8349d"></div></div>';
+    }
+    return '<div class="skeleton-wrap skeleton-kpis">' + cards + '</div>';
+  }
+
+  // Mostra o esqueleto após 100 ms, só se o container estiver vazio.
+  function maybeShowSkeleton(container, variant) {
+    if (!container || container.childElementCount > 0 || container._skeletonTimer) return;
+    container._skeletonTimer = window.setTimeout(function () {
+      container._skeletonTimer = null;
+      if (!container || container.childElementCount > 0) return;
+      container.dataset.skeletonShownAt = String(Date.now());
+      container.innerHTML = variant === 'kpis' ? skeletonKpisHtml() : skeletonRowsHtml(3);
+    }, 100);
+  }
+
+  // Troca o esqueleto pelo conteúdo real com fade (mínimo 300 ms).
+  // opts.inPlace: mesma estrutura = preserva o DOM e só muda
+  // textos/larguras (padrão histórico do app.js; Cockpit não usava).
+  function setContainerHtml(container, html, opts) {
+    if (!container) return;
+    if (container._skeletonTimer) {
+      window.clearTimeout(container._skeletonTimer);
+      container._skeletonTimer = null;
+    }
+    var hasSkeleton = !!container.querySelector('.skeleton-wrap');
+    if (!hasSkeleton) {
+      if (opts && opts.inPlace) {
+        var tpl = document.createElement('template');
+        tpl.innerHTML = html;
+        var oldEls = container.querySelectorAll('*');
+        var newEls = tpl.content.querySelectorAll('*');
+        var sameShape = oldEls.length > 0 && oldEls.length === newEls.length &&
+          Array.from(oldEls).every(function (elm, i) {
+            return elm.tagName === newEls[i].tagName && elm.className === newEls[i].className;
+          });
+        if (sameShape) {
+          oldEls.forEach(function (elm, i) {
+            var next = newEls[i];
+            if (!elm.children.length && elm.textContent !== next.textContent) elm.textContent = next.textContent;
+            var w = next.style && next.style.width;
+            if (w && elm.style.width !== w) elm.style.width = w;
+            ['data-progress-index', 'data-component', 'disabled'].forEach(function (attr) {
+              var v = next.getAttribute(attr);
+              if (v === null) elm.removeAttribute(attr); else elm.setAttribute(attr, v);
+            });
+          });
+          return;
+        }
+      }
+      container.innerHTML = html;
+      return;
+    }
+    var shownAt = Number(container.dataset.skeletonShownAt || 0);
+    var wait = Math.max(0, 300 - (Date.now() - shownAt));
+    var swap = function () {
+      container.classList.add('content-fading');
+      window.setTimeout(function () {
+        container.innerHTML = html;
+        container.classList.remove('content-fading');
+      }, 180);
+    };
+    if (wait > 0) window.setTimeout(swap, wait);
+    else swap();
+  }
+
   window.Util = {
     escapeHtml: escapeHtml,
     copyText: copyText,
@@ -152,6 +238,10 @@
     DEFAULT_CATALOG: DEFAULT_CATALOG,
     normTurn: normTurn,
     lockedShiftInfo: lockedShiftInfo,
-    operationalDate: operationalDate
+    operationalDate: operationalDate,
+    skeletonRowsHtml: skeletonRowsHtml,
+    skeletonKpisHtml: skeletonKpisHtml,
+    maybeShowSkeleton: maybeShowSkeleton,
+    setContainerHtml: setContainerHtml
   };
 })();

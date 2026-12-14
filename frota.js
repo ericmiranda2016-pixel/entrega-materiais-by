@@ -654,26 +654,7 @@ const Frota = (() => {
     state.showPostDeliveryChoice = false;
     state.delayModalTarget = null;
 
-    if (typeof window.AppLogout === 'function') {
-      window.AppLogout(message);
-      return;
-    }
-
-    if (window.DB && typeof DB.stopRealtime === 'function') DB.stopRealtime();
-    if (window.DB && typeof DB.clearSession === 'function') DB.clearSession();
-
-    const appShell = document.getElementById('appShell');
-    const loginView = document.getElementById('loginView');
-    const loginPin = document.getElementById('loginPin');
-    const loginFeedback = document.getElementById('loginFeedback');
-
-    if (appShell) appShell.hidden = true;
-    if (loginView) loginView.hidden = false;
-    if (loginPin) {
-      loginPin.value = '';
-      setTimeout(() => loginPin.focus(), 0);
-    }
-    if (loginFeedback) loginFeedback.textContent = message;
+    window.AppLogout(message);
   }
 
   function getCatalogFrotas(shiftFilter = 'ALL') {

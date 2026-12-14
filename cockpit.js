@@ -2339,63 +2339,10 @@ const Cockpit = (() => {
     metaEl.textContent = `Data: ${formatBrDate(targetDate)} · ${turnText} · Coordenador: ${coord} · Liderança: ${lead} · ${lots.length} lote(s) · ${dayRecords.length} lançamento(s)`;
   }
 
-  // B5 (P4): esqueleto de carregamento — mesmo padrão do app.js (módulos
-  // separados não compartilham funções; o CSS é o mesmo, em index.html).
-  function skeletonRowsHtml(count = 3) {
-    let rows = '';
-    for (let i = 0; i < count; i++) {
-      rows += `<div class="skeleton-row">
-        <div class="skeleton u-d844ba94"></div>
-        <div class="skeleton u-539cb5b9"></div>
-        <div class="skeleton u-ca3f6533"></div>
-      </div>`;
-    }
-    return `<div class="skeleton-wrap">${rows}</div>`;
-  }
-
-  function skeletonKpisHtml() {
-    let cards = '';
-    for (let i = 0; i < 4; i++) {
-      cards += `<div class="skeleton-kpi">
-        <div class="skeleton u-40dc8069"></div>
-        <div class="skeleton u-b9e8349d"></div>
-      </div>`;
-    }
-    return `<div class="skeleton-wrap skeleton-kpis">${cards}</div>`;
-  }
-
-  // Mostra o esqueleto após 100 ms, só se o container ainda estiver vazio.
-  function maybeShowSkeleton(container, variant = 'rows') {
-    if (!container || container.childElementCount > 0 || container._skeletonTimer) return;
-    container._skeletonTimer = window.setTimeout(() => {
-      container._skeletonTimer = null;
-      if (!container || container.childElementCount > 0) return;
-      container.dataset.skeletonShownAt = String(Date.now());
-      container.innerHTML = variant === 'kpis' ? skeletonKpisHtml() : skeletonRowsHtml(3);
-    }, 100);
-  }
-
-  // Troca o esqueleto pelo conteúdo real com fade (mínimo visível 300 ms).
-  function setContainerHtml(container, html) {
-    if (!container) return;
-    if (container._skeletonTimer) {
-      window.clearTimeout(container._skeletonTimer);
-      container._skeletonTimer = null;
-    }
-    const hasSkeleton = !!container.querySelector('.skeleton-wrap');
-    if (!hasSkeleton) { container.innerHTML = html; return; }
-    const shownAt = Number(container.dataset.skeletonShownAt || 0);
-    const wait = Math.max(0, 300 - (Date.now() - shownAt));
-    const swap = () => {
-      container.classList.add('content-fading');
-      window.setTimeout(() => {
-        container.innerHTML = html;
-        container.classList.remove('content-fading');
-      }, 180);
-    };
-    if (wait > 0) window.setTimeout(swap, wait);
-    else swap();
-  }
+  // Skeleton compartilhado (util.js, Pacote 3); Cockpit mantém troca
+  // de HTML inteiro (sem atualização no lugar), como historicamente.
+  const maybeShowSkeleton = (container, variant) => window.Util.maybeShowSkeleton(container, variant);
+  const setContainerHtml = (container, html) => window.Util.setContainerHtml(container, html);
 
   // B5 (P4): chamado pelo app.js quando um sync começa.
   function showLoading() {
