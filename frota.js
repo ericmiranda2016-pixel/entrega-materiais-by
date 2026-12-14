@@ -876,28 +876,28 @@ const Frota = (() => {
       }
     });
 
-    // Viagens do motorista = base conferida do Cockpit/relatorio
-    // (pares + correcoes + apoio); ciclo sem lancamento nao conta
-    // ate corrigir, e a correcao reflete aqui na hora.
-    let conferidoTotal = null;
+    // Viagens do motorista = operador + correcoes + apoio (Eric
+    // 14/12 18:00), mesma base do Cockpit/relatorio. Medias de
+    // ciclo continuam sobre ciclos concluidos reais.
+    let totalOperador = null;
     try {
       const apontamentos = (typeof DB !== 'undefined' && DB.getCachedApontamentos) ? DB.getCachedApontamentos() : [];
-      const conf = window.Util.resumoViagensConferidas(apontamentos, state.ciclosViagens || [], { targetDate, targetShift: effectiveShift });
-      conferidoTotal = conf.totalViagens;
+      const resumo = window.Util.resumoViagensOperador(apontamentos, state.ciclosViagens || [], { targetDate, targetShift: effectiveShift });
+      totalOperador = resumo.totalViagens;
       byDriver.forEach((d, nome) => {
         d.ciclosConcluidos = d.concluidas;
-        d.concluidas = (conf.porMotorista[nome] || {}).viagens || 0;
+        d.concluidas = (resumo.porMotorista[nome] || {}).viagens || 0;
       });
-      Object.values(conf.porMotorista).forEach((r) => {
-        if (!byDriver.has(r.nome)) byDriver.set(r.nome, { motorista: r.nome, meta, concluidas: r.viagens, ciclosConcluidos: r.viagens, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
+      Object.values(resumo.porMotorista).forEach((r) => {
+        if (!byDriver.has(r.nome)) byDriver.set(r.nome, { motorista: r.nome, meta, concluidas: r.viagens, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
       });
     } catch (_) {}
     const ranking = [...byDriver.values()].map((d) => ({
       ...d,
-      avgTotal: (d.ciclosConcluidos || d.concluidas) > 0 ? Math.round(d.totalMin / (d.ciclosConcluidos || d.concluidas)) : null,
-      avgCarreg: (d.ciclosConcluidos || d.concluidas) > 0 ? Math.round(d.carregMin / (d.ciclosConcluidos || d.concluidas)) : null,
-      avgTransito: (d.ciclosConcluidos || d.concluidas) > 0 ? Math.round(d.transitoMin / (d.ciclosConcluidos || d.concluidas)) : null,
-      avgDescarga: (d.ciclosConcluidos || d.concluidas) > 0 ? Math.round(d.descargaMin / (d.ciclosConcluidas || d.concluidas)) : null,
+      avgTotal: (d.ciclosConcluidos || 0) > 0 ? Math.round(d.totalMin / d.ciclosConcluidos) : null,
+      avgCarreg: (d.ciclosConcluidos || 0) > 0 ? Math.round(d.carregMin / d.ciclosConcluidos) : null,
+      avgTransito: (d.ciclosConcluidos || 0) > 0 ? Math.round(d.transitoMin / d.ciclosConcluidos) : null,
+      avgDescarga: (d.ciclosConcluidos || 0) > 0 ? Math.round(d.descargaMin / d.ciclosConcluidos) : null,
       avgRetorno: d.retornoCount > 0 ? Math.round(d.retornoMin / d.retornoCount) : null
     })).sort((a, b) => {
       if (b.concluidas !== a.concluidas) return b.concluidas - a.concluidas;
@@ -917,7 +917,7 @@ const Frota = (() => {
     return {
       meta,
       valid,
-      completedCount: conferidoTotal !== null ? conferidoTotal : completedTrips.length,
+      completedCount: totalOperador !== null ? totalOperador : completedTrips.length,
       inProgressCount: inProgressTrips.length,
       totalOccurrences,
       occurrenceLogs,

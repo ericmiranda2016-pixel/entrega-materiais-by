@@ -218,18 +218,17 @@ const Cockpit = (() => {
   // Meta de viagens = lançadas pelo operador + apoio concluído
   // (Modo Apoio, 14/12/2026). Ciclo normal não soma: sem duplicar.
   function totalViagensMeta(dayRecords) {
-    // Mesma base do relatorio (Eric 14/12 17:52): conferida
-    // (pares + correcoes + apoio). KPI da tela = PNG = motorista.
-    return resumoConferido(dayRecords).totalViagens;
+    const { targetDate, targetShift } = getFilters();
+    return window.Util.contarViagensMeta(dayRecords, cachedCiclos(), targetDate, targetShift).total;
   }
 
-  // Base conferida do relatório PNG (14/12/2026): só par ciclo
-  // concluído x apontamento + apoio concluído. É a única fonte dos
-  // números de viagens/paletes do PNG (tabela de motoristas, KPI,
-  // ritmo, modelos e horas) — sem duplicar operador x motorista.
+  // Regra final (Eric 14/12 18:00): viagens = lancamentos dos
+  // operadores + correcoes diretas + apoio concluido, sem exigir
+  // ciclo. Mesma base do KPI, da linha do motorista e dos totais
+  // do PNG. Paletes = itens dos lancamentos; correcao/apoio = 0.
   function resumoConferido(dayRecords) {
     const { targetDate, targetShift } = getFilters();
-    return window.Util.resumoViagensConferidas(dayRecords, cachedCiclos(), { targetDate, targetShift });
+    return window.Util.resumoViagensOperador(dayRecords, cachedCiclos(), { targetDate, targetShift });
   }
 
   function viagensReconciliacao(dayRecords) {
@@ -1258,8 +1257,8 @@ const Cockpit = (() => {
 
   function computeMetrics(dayRecords, lots) {
     const { targetDate, targetShift } = getFilters();
-    // Totais do relatório = soma conferida (pares + apoio), nunca
-    // apontamentos crus: lançamento sem ciclo não entra no PNG.
+    // Totais do relatório = operador + correcoes + apoio (Eric
+    // 14/12 18:00), mesma base do KPI do Cockpit.
     const conferido = resumoConferido(dayRecords);
     const todayPallets = conferido.totalPaletes;
     const totalTrips = conferido.totalViagens;
@@ -1631,14 +1630,13 @@ const Cockpit = (() => {
         d.ocorrencias += entries.length || (c.houve_ocorrencia === 'Sim' ? 1 : 0);
       });
 
-    // Contagem conferida: par ciclo x apontamento credita viagem +
-    // paletes ao motorista DO CICLO; apoio credita só a viagem.
-    // Garante a linha de todo ciclo conferido mesmo se o filtro de
-    // data acima não o pegou (a linha continua nascendo do ciclo).
+    // Contagem do operador + correcoes + apoio credita viagem e
+    // paletes ao motorista do lancamento/correcao; apoio so viagem.
+    // Garante a linha mesmo sem ciclo nas Frotas.
     const conferido = (m && m.conferido) || resumoConferido(dayRecords);
-    conferido.pares.forEach((par) => {
-      const d = ensure(par.ciclo.motorista);
-      if (d && !d.frota && par.ciclo.frota) d.frota = par.ciclo.frota;
+    Object.values(conferido.porMotorista).forEach((resumo) => {
+      const d = ensure(resumo.nome);
+      if (d && !d.frota && resumo.frota) d.frota = resumo.frota;
     });
     conferido.apoioCiclos.forEach((ciclo) => {
       const d = ensure(ciclo.motorista);

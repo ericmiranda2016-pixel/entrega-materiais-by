@@ -244,9 +244,11 @@
   // filtro. Ciclo normal não soma aqui (quem lança é o operador),
   // então não há duplicação.
   function contarViagensMeta(dayRecords, ciclos, targetDate, targetShift) {
-    var lancadas = new Set((dayRecords || []).map(function (r) {
-      return r.ID_Viagem || r.ID_Apontamento;
-    })).size;
+    targetShift = targetShift ? normTurn(targetShift) : 'ALL';
+    var lancadas = new Set((dayRecords || [])
+      .filter(function (r) { return String(r.Status || '').toUpperCase() !== 'ESTORNADO'; })
+      .map(function (r) { return r.ID_Viagem || r.ID_Apontamento; })
+      .filter(Boolean)).size;
     var apoio = (ciclos || []).filter(function (c) {
       return isCicloApoio(c)
         && String(c.status || '').toUpperCase() === 'CONCLUIDA'
@@ -267,14 +269,14 @@
   // qtd 0: conta a viagem, não soma paletes. Ordem operacional:
   // 23h vem antes de 00h (Turno C atravessa a meia-noite).
   function ritmoPorHora(dayRecords, ciclos, targetDate, targetShift) {
+    targetShift = targetShift ? normTurn(targetShift) : 'ALL';
     var porHora = new Map();
     var ensure = function (h) {
       if (!porHora.has(h)) porHora.set(h, { hora: h, paletes: 0, viagens: 0 });
       return porHora.get(h);
     };
-    var idsConferidas = new Set(resumoViagensConferidas(dayRecords, ciclos, { targetDate: targetDate, targetShift: targetShift }).viagemIdsConferidas);
     var primeiraHoraViagem = new Map();
-    (dayRecords || []).filter(function (r) { return idsConferidas.has(String(r.ID_Viagem || r.ID_Apontamento || '')); }).forEach(function (r, idx) {
+    (dayRecords || []).filter(function (r) { return String((r && r.Status) || '').toUpperCase() !== 'ESTORNADO'; }).forEach(function (r, idx) {
       var d = new Date((r && r.DataHora) || '');
       if (Number.isNaN(d.getTime())) return;
       ensure(d.getHours()).paletes += Number(r.Qtd_Enviada) || 0;
@@ -566,6 +568,76 @@
       pares: conf.pares,
       apoioCiclos: conf.apoioCiclos,
       conferencia: conf
+    };
+  }
+
+
+  /* Regra final de viagens (Eric 14/12 18:00): contar as que os
+     operadores lancaram + correcoes diretas + apoio concluido, sem
+     exigir conferencia com ciclo. Correcao ja entra como registro
+     sintetico qtd 0 (registrosComCorrecoes, id deterministico):
+     conta 1 viagem, 0 paletes, creditada ao motorista corrigido.
+     Viagem com varios itens conta 1 (ID_Viagem distinto); paletes
+     somam os itens do lancamento. Mesma base: KPI/semafaro do
+     Cockpit, ritmo por hora, linha do motorista e totais do PNG,
+     viagens do motorista nas Frotas. */
+  function resumoViagensOperador(apontamentos, ciclos, opts) {
+    var options = opts || {};
+    var targetDate = options.targetDate || '';
+    var targetShift = options.targetShift ? normTurn(options.targetShift) : 'ALL';
+    function noFiltro(dataRef, turno) {
+      if (targetDate && dataRef !== targetDate) return false;
+      if (targetShift !== 'ALL' && normTurn(turno) !== targetShift) return false;
+      return true;
+    }
+    var porMotorista = {};
+    function ensure(nome, frota) {
+      var key = normNome(nome);
+      if (!key) return null;
+      if (!porMotorista[key]) porMotorista[key] = { nome: key, frota: normFrota(frota), viagens: 0, paletes: 0, apoio: 0, correcoes: 0 };
+      if (frota && !porMotorista[key].frota) porMotorista[key].frota = normFrota(frota);
+      return porMotorista[key];
+    }
+    var viagensMap = new Map();
+    (apontamentos || []).forEach(function (r) {
+      if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
+      var ms = parseTimeMs(r.DataHora);
+      var dataRef = dataOperacionalRegistro(r.Data_Ref, r.Turno, ms);
+      if (!noFiltro(dataRef, r.Turno)) return;
+      var id = String(r.ID_Viagem || r.ID_Apontamento || '');
+      if (!id) return;
+      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, paletes: 0, correcao: false });
+      var v = viagensMap.get(id);
+      v.paletes += Number(r.Qtd_Enviada) || 0;
+      if (r.Correcao_Config || isCorrecaoConferencia(r)) v.correcao = true;
+      if (!v.motorista && r.Motorista) v.motorista = r.Motorista;
+      if (!v.frota && r.Frota) v.frota = r.Frota;
+    });
+    var totalPaletes = 0;
+    viagensMap.forEach(function (v) {
+      totalPaletes += v.paletes;
+      var d = ensure(v.motorista, v.frota);
+      if (d) { d.viagens += 1; d.paletes += v.paletes; if (v.correcao) d.correcoes += 1; }
+    });
+    var apoioCiclos = (ciclos || []).filter(function (c) {
+      return isCicloApoio(c)
+        && String(c.status || '').toUpperCase() === 'CONCLUIDA'
+        && noFiltro(c.data_ref, c.turno);
+    }).map(function (c) {
+      return Object.assign({}, c, { fimMs: parseTimeMs(c.fim_entrega || c.fim_retorno), inicioMs: parseTimeMs(c.inicio_carregamento) });
+    });
+    apoioCiclos.forEach(function (c) {
+      var d = ensure(c.motorista, c.frota);
+      if (d) { d.viagens += 1; d.apoio += 1; }
+    });
+    return {
+      totalViagens: viagensMap.size + apoioCiclos.length,
+      totalPaletes: totalPaletes,
+      porMotorista: porMotorista,
+      viagemIds: [...viagensMap.keys()],
+      viagemIdsConferidas: [...viagensMap.keys()],
+      pares: [],
+      apoioCiclos: apoioCiclos
     };
   }
 
@@ -975,6 +1047,7 @@
     ritmoPorHora: ritmoPorHora,
     conferirViagens: conferirViagens,
     resumoViagensConferidas: resumoViagensConferidas,
+    resumoViagensOperador: resumoViagensOperador,
     motoristasDisponiveisRelatorio: motoristasDisponiveisRelatorio,
     CORRECAO_MARCADOR: CORRECAO_MARCADOR,
     isCorrecaoConferencia: isCorrecaoConferencia,
