@@ -576,6 +576,11 @@
     .history-top{display:flex;flex-wrap:wrap;gap:8px}
     .history-top>div{min-width:0;flex:1 1 200px}
     .history-top .u-f6e3d7fe{flex:none;text-align:right}
+    .settings-fold{margin-top:12px;border:1px solid var(--border);border-radius:14px;padding:0 14px;background:var(--surface-2)}
+    .settings-fold summary{min-height:52px;display:flex;align-items:center;font-weight:700;cursor:pointer;list-style:none}
+    .settings-fold summary::-webkit-details-marker{display:none}
+    .settings-fold summary::after{content:'▾';margin-left:auto;color:var(--muted)}
+    .settings-fold[open] summary::after{content:'▴'}
     .splash{background:#05080F!important;opacity:1}
     .splash-logo{background:#05080F;border:none!important;border-radius:0!important;
       width:100dvw!important;height:100dvh!important;max-width:none!important;object-fit:cover!important}
@@ -1239,7 +1244,7 @@
             </div>
           </form>
 
-          <div id="resourcesList" class="stack u-553a645f"></div>
+          <details class="settings-fold"><summary>Motoristas e frotas cadastrados</summary><div id="resourcesList" class="stack u-553a645f"></div></details>
         </article>
 
         <article class="card">
@@ -1309,7 +1314,7 @@
             </div>
           </form>
 
-          <div id="usersList" class="stack u-553a645f"></div>
+          <details class="settings-fold"><summary>Equipe cadastrada</summary><div id="usersList" class="stack u-553a645f"></div></details>
         </article>
 
         <p class="muted-small u-ccc2cab7">© 2026 Eric Miranda — Implementação, desenvolvido para a operação de Transferência de Materiais - BYD Auto Brasil<br>Responsável: Eric Miranda · Liderança: Daniela Menezes · Time: Entrega de Materiais — Turno B</p>
