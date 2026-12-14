@@ -108,8 +108,13 @@ window.Estoque = (() => {
     return Array.isArray(state.snapshot?.TB_Apontamentos) ? state.snapshot.TB_Apontamentos : [];
   }
 
+  // Comparação por modelo canônico: SA2 ≠ SA6 ≠ SA2/SA6 legado
+  // (Eric 14/12 17:10); grafia do lote ("27" x "SA6 27") funde.
+  function mesmoModelo(a, b) {
+    return window.Util.normalizarModeloBase(a) === window.Util.normalizarModeloBase(b);
+  }
   function buildLotKey(lot) {
-    return `${String(lot.Modelo_Base || '').trim().toUpperCase()}||${String(lot.Nome_Lote || '').trim()}`;
+    return window.Util.chaveLote(lot.Modelo_Base, lot.Nome_Lote);
   }
 
   function findSaldo(modelo, lote, componente) {
@@ -180,7 +185,7 @@ window.Estoque = (() => {
   function isLotFinished(lot) {
     const models = getModels();
     const modelObj = models.find(
-      (m) => String(m.Modelo_Base || '').trim().toUpperCase() === String(lot.Modelo_Base || '').trim().toUpperCase()
+      (m) => mesmoModelo(m.Modelo_Base, lot.Modelo_Base)
     );
     if (!modelObj || !Array.isArray(modelObj.Componentes) || !modelObj.Componentes.length) {
       const prog = getProgressLots().find(
@@ -234,7 +239,7 @@ window.Estoque = (() => {
     const models = getModels();
     lots.forEach((lot) => {
       const model = models.find(
-        (m) => String(m.Modelo_Base || '').toUpperCase() === String(lot.Modelo_Base || '').toUpperCase()
+        (m) => mesmoModelo(m.Modelo_Base, lot.Modelo_Base)
       );
       if (!model) return;
       (model.Componentes || []).forEach((comp) => {
@@ -330,7 +335,7 @@ window.Estoque = (() => {
     const items = [];
 
     lots.forEach((lot) => {
-      const model = models.find((m) => String(m.Modelo_Base).toUpperCase() === String(lot.Modelo_Base).toUpperCase());
+      const model = models.find((m) => mesmoModelo(m.Modelo_Base, lot.Modelo_Base));
       if (!model) return;
       let entrado = 0;
       let enviado = 0;
@@ -457,7 +462,7 @@ window.Estoque = (() => {
     let totalFaltaReceber = 0;
     lots.forEach((lot) => {
       const model = models.find(
-        (m) => String(m.Modelo_Base || '').toUpperCase() === String(lot.Modelo_Base || '').toUpperCase()
+        (m) => mesmoModelo(m.Modelo_Base, lot.Modelo_Base)
       );
       if (!model) return;
       (model.Componentes || []).forEach((comp) => {
@@ -872,7 +877,7 @@ window.Estoque = (() => {
     if (state.allocatingItem) return;
 
     const lots = getActiveLots().filter(
-      (l) => String(l.Modelo_Base || '').toUpperCase() === String(avulsoItem.Modelo_Base || '').toUpperCase()
+      (l) => mesmoModelo(l.Modelo_Base, avulsoItem.Modelo_Base)
     );
     if (!lots.length) {
       notify(`Nenhum lote ativo encontrado para o modelo ${avulsoItem.Modelo_Base}. Crie o lote primeiro.`, true);
@@ -892,7 +897,7 @@ window.Estoque = (() => {
           String(e.Status).toUpperCase() === 'ATIVO' &&
           !e._pendente &&
           String(e.Nome_Lote).toUpperCase() === 'AVULSO' &&
-          String(e.Modelo_Base).toUpperCase() === String(avulsoItem.Modelo_Base).toUpperCase() &&
+          mesmoModelo(e.Modelo_Base, avulsoItem.Modelo_Base) &&
           String(e.Componente).toLocaleLowerCase('pt-BR') === String(avulsoItem.Componente).toLocaleLowerCase('pt-BR') &&
           (Number(e.Qtd_Recebida) || 0) > 0
       )
@@ -918,7 +923,7 @@ window.Estoque = (() => {
     if (!chosenLotName) return;
 
     const targetLot = lots.find(
-      (l) => l.Nome_Lote.toLocaleLowerCase('pt-BR') === chosenLotName.trim().toLocaleLowerCase('pt-BR')
+      (l) => window.Util.mesmoLoteCanonico(l.Modelo_Base, l.Nome_Lote, avulsoItem.Modelo_Base, chosenLotName)
     );
     if (!targetLot) {
       notify('Lote não encontrado entre os lotes ativos deste modelo.', true);
@@ -941,7 +946,7 @@ window.Estoque = (() => {
     // divergência): barrar aqui evita enfileirar offline uma alocação
     // que o banco recusaria na sincronização depois dos estornos.
     const modelObj = getModels().find(
-      (m) => String(m.Modelo_Base || '').toUpperCase() === String(targetLot.Modelo_Base || '').toUpperCase()
+      (m) => mesmoModelo(m.Modelo_Base, targetLot.Modelo_Base)
     );
     const compCatalog = (modelObj?.Componentes || []).find(
       (c) => String(c.Nome).toLocaleLowerCase('pt-BR') === String(avulsoItem.Componente).toLocaleLowerCase('pt-BR')
@@ -1136,7 +1141,7 @@ window.Estoque = (() => {
 
     const activeModelName = isAvulso ? state.selectedModel : (selectedLot?.Modelo_Base || '');
     const activeModelObj = models.find(
-      (m) => String(m.Modelo_Base || '').toUpperCase() === String(activeModelName).toUpperCase()
+      (m) => mesmoModelo(m.Modelo_Base, activeModelName)
     ) || null;
 
     const compList = (activeModelObj?.Componentes || []).map((c) =>
@@ -1429,7 +1434,7 @@ window.Estoque = (() => {
         const div = divergences[Number(btn.getAttribute('data-est-fix-div'))];
         if (!div) return;
         state.mode = 'LOTE';
-        state.selectedLotKey = `${String(div.Modelo_Base || '').trim().toUpperCase()}||${String(div.Nome_Lote || '').trim()}`;
+        state.selectedLotKey = buildLotKey(div);
         state.selectedComponent = div.Componente;
         state.quantity = Number(div.Falta_Lancar_Entrada) || 0;
         state.origin = 'Acerto divergência piso';

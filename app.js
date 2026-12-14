@@ -71,8 +71,7 @@
       return DB.getQueue().some((item) =>
         ['criar_lote', 'salvar_lote'].includes(item.action) && (
           (lot.id && item.ID_Lote === lot.id) ||
-          (String(item.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === lot.name.toLocaleLowerCase('pt-BR') &&
-           normalizeModelKey(item.Modelo_Base) === normalizeModelKey(lot.model))
+          window.Util.mesmoLoteCanonico(item.Modelo_Base, item.Nome_Lote, lot.model, lot.name)
         )
       );
     } catch (_) {
@@ -925,8 +924,12 @@
       lotProgress = deriveLocalProgress();
     }
     if (hasAuthoritativeLots) {
+      // Chave canônica dos dois lados: montar "modelo|nome cru" aqui
+      // descartava o progresso de lote com nome não canônico
+      // (SA2/SA6 27 gravado como "27"/"SA6 27"): Cockpit mostrava
+      // Piso 0 com Est cheio, mesmo com enviado no banco.
       const allowedKeys = new Set(activeLots.map((lot) =>
-        `${normalizeModelKey(lot.model)}|${String(lot.name || '').trim().toLocaleLowerCase('pt-BR')}`
+        window.Util.chaveLote(lot.model, lot.name)
       ));
       lotProgress = lotProgress.filter((progress) => allowedKeys.has(progressKey(progress)));
     }
@@ -966,8 +969,10 @@
 
   function normalizeModelKey(model) {
     const normalized = window.Util.normalizarModeloBase(model);
-    if (normalized === 'SA2' || normalized === 'SA6' || normalized === 'SA2/SA6') return 'SA2/SA6';
-    return Object.keys(CATALOG).find((key) => key.toUpperCase() === normalized) || '';
+    if (!normalized) return '';
+    // Modelo criado no cadastro (fora do catálogo de reserva) é ele
+    // mesmo; a reserva continua só reserva.
+    return Object.keys(CATALOG).find((key) => key.toUpperCase() === normalized) || normalized;
   }
 
   function modelList() {
@@ -983,14 +988,15 @@
     const next = cloneCatalog(DEFAULT_CATALOG);
     models.forEach((item) => {
       const key = normalizeModelKey(item.Modelo_Base);
-      if (!key || !Array.isArray(item.Componentes) || item.Componentes.length < 3) return;
-      const components = item.Componentes.map((component) => ({
-        name: String(component.Nome || '').trim(),
-        meta: Number(component.Meta)
-      }));
-      const total = Number(item.Total_Meta);
-      if (components.some((component) => !component.name || !Number.isInteger(component.meta) || component.meta < 0)) return;
-      if (!Number.isInteger(total) || total <= 0) return;
+      if (!key || !Array.isArray(item.Componentes) || !item.Componentes.length) return;
+      const components = item.Componentes
+        .map((component) => ({
+          name: String(component.Nome || '').trim(),
+          meta: Number(component.Meta)
+        }))
+        .filter((component) => component.name && Number.isInteger(component.meta) && component.meta > 0);
+      if (!components.length || components.length > 4) return;
+      const total = components.reduce((sum, component) => sum + component.meta, 0);
       next[key] = { total, components };
     });
     CATALOG = next;
@@ -1269,10 +1275,9 @@
       progress ? Number(progress.Total_Enviado) || 0 : 0,
       itemSent,
       progress ? 0 : records.reduce((sum, record) => {
-        const sameLot = String(record.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') ===
-          String(lot.name || '').trim().toLocaleLowerCase('pt-BR');
-        const sameModel = normalizeModelKey(record.Modelo_Base) === normalizeModelKey(lot.model);
-        return sum + (sameLot && sameModel && record.Status !== 'ESTORNADO' ? Number(record.Qtd_Enviada) || 0 : 0);
+        const sameLot = window.Util.mesmoLoteCanonico(
+          record.Modelo_Base, record.Nome_Lote, lot.model, lot.name);
+        return sum + (sameLot && record.Status !== 'ESTORNADO' ? Number(record.Qtd_Enviada) || 0 : 0);
       }, 0)
     );
     return sent >= total;
@@ -1390,8 +1395,7 @@
     }
     setContainerHtml(container, pending.map((progress, progressIndex) => {
       const lot = activeLots.find((candidate) =>
-        candidate.name.toLocaleLowerCase('pt-BR') === String(progress.Nome_Lote || '').toLocaleLowerCase('pt-BR') &&
-        normalizeModelKey(candidate.model) === normalizeModelKey(progress.Modelo_Base)
+        window.Util.mesmoLoteCanonico(candidate.model, candidate.name, progress.Modelo_Base, progress.Nome_Lote)
       ) || {
         id: progress.ID_Lote || `SHEET-${progressIndex}`,
         name: progress.Nome_Lote,
@@ -1446,8 +1450,7 @@
     const progress = lotProgress[Number(button.dataset.progressIndex)];
     if (!progress) return;
     let lot = activeLots.find((candidate) =>
-      candidate.name.toLocaleLowerCase('pt-BR') === String(progress.Nome_Lote || '').toLocaleLowerCase('pt-BR') &&
-      normalizeModelKey(candidate.model) === normalizeModelKey(progress.Modelo_Base)
+      window.Util.mesmoLoteCanonico(candidate.model, candidate.name, progress.Modelo_Base, progress.Nome_Lote)
     );
     if (!lot) {
       lot = {
@@ -2128,14 +2131,17 @@
     }
     const totals = new Map();
     tripItems.forEach((item) => {
-      const key = `${normalizeModelKey(item.Modelo_Base)}|${item.Nome_Lote.toLocaleLowerCase('pt-BR')}|${item.Componente.toLocaleLowerCase('pt-BR')}`;
-      totals.set(key, (totals.get(key) || 0) + Number(item.Qtd_Enviada));
+      const key = window.Util.chaveComponenteLote(item.Modelo_Base, item.Nome_Lote, item.Componente);
+      const atual = totals.get(key) || { item, total: 0 };
+      atual.total += Number(item.Qtd_Enviada) || 0;
+      totals.set(key, atual);
     });
-    for (const [key, total] of totals) {
-      const [model, lotName, componentName] = key.split('|');
+    for (const { item, total } of totals.values()) {
+      const model = normalizeModelKey(item.Modelo_Base);
+      const lotName = window.Util.rotuloLote(item.Modelo_Base, item.Nome_Lote);
+      const componentName = String(item.Componente || '').trim().toLocaleLowerCase('pt-BR');
       const lot = activeLots.find((candidate) =>
-        normalizeModelKey(candidate.model) === model &&
-        candidate.name.toLocaleLowerCase('pt-BR') === lotName
+        window.Util.mesmoLoteCanonico(candidate.model, candidate.name, item.Modelo_Base, item.Nome_Lote)
       );
       const component = CATALOG[model]?.components.find((item) => item.name.toLocaleLowerCase('pt-BR') === componentName);
       if (!lot || !component || total > component.meta - sentForLotComponent(lot, component.name)) {
@@ -2555,26 +2561,35 @@
     return CATALOG[normalizeModelKey(model)]?.components || [];
   }
 
+  const NEW_MODEL_OPTION = '__NOVO_MODELO__';
   function renderModelSelect(selected = '') {
     const select = el('settingsModelSelect');
     const current = selected || select.value || Object.keys(CATALOG)[0];
-    select.replaceChildren(...Object.keys(CATALOG).map((model) => new Option(model, model)));
-    select.value = CATALOG[current] ? current : Object.keys(CATALOG)[0];
+    select.replaceChildren(
+      ...Object.keys(CATALOG).filter((m) => m !== 'SA2/SA6').map((model) => new Option(model, model)),
+      new Option('+ Novo modelo…', NEW_MODEL_OPTION)
+    );
+    select.value = current === NEW_MODEL_OPTION || CATALOG[current] ? current : Object.keys(CATALOG)[0];
     loadModelEditor();
   }
 
   function loadModelEditor() {
     const model = el('settingsModelSelect').value;
-    const definition = CATALOG[model];
+    const creating = model === NEW_MODEL_OPTION;
+    const definition = creating ? { total: 0, components: [] } : CATALOG[model];
+    const nameRow = el('newModelNameRow');
+    if (nameRow) nameRow.hidden = !creating;
+    if (creating && el('newModelName')) el('newModelName').value = '';
+    el('saveModelButton').textContent = creating ? 'Criar Modelo' : 'Salvar Metas do Modelo';
     const container = el('modelComponentsEditor');
     const slots = [0, 1, 2, 3].map((index) => {
       const existing = definition.components[index] || { name: '', meta: 0 };
-      const isOptional = index === 3;
+      const isOptional = index > 0;
       return `
       <div class="model-editor-grid">
         <label>
           <span class="field-label">Componente ${index + 1}${isOptional ? ' (Opcional)' : ''}</span>
-          <input class="control model-component-name" data-slot="${index}" maxlength="100" ${isOptional ? 'placeholder="Deixe vazio se usar 3"' : 'required'} value="${escapeHtml(existing.name)}">
+          <input class="control model-component-name" data-slot="${index}" maxlength="100" ${isOptional ? 'placeholder="Opcional"' : 'required'} value="${escapeHtml(existing.name)}">
         </label>
         <label>
           <span class="field-label">Meta</span>
@@ -2584,7 +2599,7 @@
     }).join('');
 
     container.innerHTML = slots + `
-      <p class="muted-small">O Componente 4 é opcional: preencha nome e meta apenas nos modelos que precisarem de 4 materiais.</p>
+      <p class="muted-small">De 1 a 4 componentes: preencha só os materiais do modelo, cada um com meta inteira maior que zero.</p>
       <label>
         <span class="field-label">Total_Meta</span>
         <input id="modelTotalInput" class="control" type="number" min="0" step="1" value="${definition.total}" readonly>
@@ -2601,7 +2616,7 @@
     const metas = [...document.querySelectorAll('.model-component-meta')];
     const total = metas.reduce((sum, input, index) => {
       const value = Number(input.value) || 0;
-      if (index === 3 && !names[index]?.value.trim() && value === 0) return sum;
+      if (!names[index]?.value.trim() && value === 0) return sum;
       return sum + value;
     }, 0);
     el('modelTotalInput').value = String(total);
@@ -2615,39 +2630,46 @@
       const nome = names[index].value.trim();
       const metaRaw = metas[index].value.trim();
       const meta = metaRaw === '' ? 0 : Number(metaRaw);
-      if (index === 3 && !nome && meta === 0) continue;
+      if (!nome && meta === 0) continue;
       components.push({ Nome: nome, Meta: meta, slot: index + 1 });
     }
+    const creating = el('settingsModelSelect').value === NEW_MODEL_OPTION;
     return {
-      Modelo_Base: el('settingsModelSelect').value,
+      Novo: creating,
+      Modelo_Base: creating ? (el('newModelName')?.value || '') : el('settingsModelSelect').value,
       Componentes: components,
       Total_Meta: components.reduce((sum, item) => sum + (Number(item.Meta) || 0), 0)
     };
   }
 
   async function saveModel() {
-    if (!isGeneralAdmin()) {
-      showToast('Somente ADMIN_GERAL pode alterar materiais e metas.');
+    // Cadastro de modelos aberto (Eric 14/12 17:12): ADMIN_GERAL e
+    // LIDER_TURNO criam/editam; Coordenador/Operador/Motorista não.
+    if (!isGeneralAdmin() && !isLeader()) {
+      showToast('Somente Admin Geral e Liderança podem cadastrar modelos e metas.');
       return;
     }
     const captured = captureModelForm();
-    if (captured.Componentes.length < 3 || captured.Componentes.some((item) => !item.Nome || !Number.isInteger(item.Meta) || item.Meta < 0)) {
-      showToast('Informe o nome e metas inteiras válidas (preencha o nome do Componente 4 ou zere a meta dele).', 4500);
+    const validacao = window.Util.validarCadastroModelo(
+      captured.Modelo_Base, captured.Componentes, modelList(), captured.Novo
+    );
+    if (!validacao.ok) {
+      showToast(validacao.erro, 5000);
       return;
     }
-    const cleanComponents = captured.Componentes.map(({ Nome, Meta }) => ({ Nome, Meta }));
     const payload = {
       action: 'salvar_modelo',
-      Modelo_Base: captured.Modelo_Base,
-      Componentes: cleanComponents,
-      Total_Meta: captured.Total_Meta
+      Novo: captured.Novo,
+      Modelo_Base: validacao.Modelo_Base,
+      Componentes: validacao.Componentes,
+      Total_Meta: validacao.Total_Meta
     };
     const button = el('saveModelButton');
     button.disabled = true;
     try {
       try {
         await DB.sendOrQueue(payload);
-        showToast('Modelo e metas atualizados em tempo real!');
+        showToast(captured.Novo ? `Modelo ${payload.Modelo_Base} criado e já disponível nos selects!` : 'Modelo e metas atualizados em tempo real!');
       } catch (error) {
         if (!queued(payload)) {
           if (goToLoginIfUnauthorized(error)) return;
@@ -2664,6 +2686,7 @@
       lotProgress = deriveLocalProgress();
       localStorage.setItem('Progresso_Lotes', JSON.stringify(lotProgress));
       renderModelSelect(updated.Modelo_Base);
+      el('newLotModel').replaceChildren(...Object.keys(CATALOG).filter((m) => m !== 'SA2/SA6').map((model) => new Option(model, model)));
       persistAdminCache();
       renderSelectedLot();
       refreshViews();
@@ -3704,8 +3727,7 @@
       return;
     }
     const hasStagedItems = tripItems.some((item) =>
-      String(item.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === lot.name.toLocaleLowerCase('pt-BR') &&
-      normalizeModelKey(item.Modelo_Base) === normalizeModelKey(lot.model)
+      window.Util.mesmoLoteCanonico(item.Modelo_Base, item.Nome_Lote, lot.model, lot.name)
     );
     if (hasStagedItems) {
       showToast('Remova os materiais deste lote da carga atual antes de excluí-lo.', 4500);
@@ -3713,8 +3735,7 @@
     }
     const hasActiveRecords = records.some((record) =>
       String(record.Status || '').toUpperCase() !== 'ESTORNADO' &&
-      String(record.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === lot.name.toLocaleLowerCase('pt-BR') &&
-      normalizeModelKey(record.Modelo_Base) === normalizeModelKey(lot.model)
+      window.Util.mesmoLoteCanonico(record.Modelo_Base, record.Nome_Lote, lot.model, lot.name)
     );
     if (hasActiveRecords) {
       showToast('Este lote possui lançamentos ativos. Estorne-os antes de excluir o lote.', 5000);
@@ -3737,8 +3758,7 @@
     try {
       activeLots = activeLots.filter((item) => !sameLot(item, lot));
       lotProgress = lotProgress.filter((progress) =>
-        !(String(progress.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === lot.name.toLocaleLowerCase('pt-BR') &&
-          normalizeModelKey(progress.Modelo_Base) === normalizeModelKey(lot.model))
+        !window.Util.mesmoLoteCanonico(progress.Modelo_Base, progress.Nome_Lote, lot.model, lot.name)
       );
       DB.removeLotFromLocal({ ID_Lote: lot.id, Nome_Lote: lot.name, Modelo_Base: lot.model });
       persistLots();
@@ -3779,7 +3799,7 @@
       showToast('Selecione um turno específico antes de abrir um lote.');
       return;
     }
-    el('newLotModel').replaceChildren(...Object.keys(CATALOG).map((model) => new Option(model, model)));
+    el('newLotModel').replaceChildren(...Object.keys(CATALOG).filter((m) => m !== 'SA2/SA6').map((model) => new Option(model, model)));
     el('newLotModel').value = 'EQE';
     el('newLotName').value = '';
     openSheet('batchModal', 'peek');
@@ -4184,7 +4204,7 @@
     armSplashBrandCeiling();
     loadGovernanceConfig();
     attachEvents();
-    Object.keys(CATALOG).forEach((model) => el('newLotModel').add(new Option(model, model)));
+    Object.keys(CATALOG).filter((m) => m !== 'SA2/SA6').forEach((model) => el('newLotModel').add(new Option(model, model)));
     renderOperationResources();
     renderLots();
     renderModelSelect();

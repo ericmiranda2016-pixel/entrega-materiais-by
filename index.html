@@ -1196,12 +1196,16 @@
           </form>
         </article>
 
-        <article class="card admin-general-only" hidden>
+        <article class="card admin-only" hidden>
           <h2 class="card-title">Modelos e Metas de Paletes</h2>
           <div class="action-row u-a7409f75">
             <select id="settingsModelSelect" class="control"></select>
             <button id="loadModelButton" class="button button-ghost" type="button">Carregar</button>
           </div>
+          <label id="newModelNameRow" hidden>
+            <span class="field-label">Nome do novo modelo</span>
+            <input id="newModelName" class="control" type="text" maxlength="20" placeholder="Ex.: SA6, EQE, PBP" autocomplete="off">
+          </label>
           <div id="modelComponentsEditor" class="stack"></div>
           <button id="saveModelButton" class="button button-primary u-4e2bc417" type="button">Salvar Metas do Modelo</button>
         </article>

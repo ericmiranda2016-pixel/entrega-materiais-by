@@ -100,7 +100,12 @@
   var DEFAULT_CATALOG = {
     EQE: { total: 233, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 38 }, { name: 'Caixarias', meta: 135 }] },
     HA2: { total: 240, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 60 }, { name: 'Escapamentos', meta: 120 }] },
-    'SA2/SA6': { total: 120, components: [{ name: 'Barcas', meta: 40 }, { name: 'Motores / Eixos', meta: 40 }, { name: 'Aramados de Caixas', meta: 40 }] },
+    // SA2 e SA6 são modelos distintos (Eric 14/12 17:10). Componentes/
+    // metas provisórios = os do SA2/SA6 atual no banco (60), aguardando
+    // confirmação do Eric; legado SA2/SA6 fica só para registros antigos.
+    SA2: { total: 60, components: [{ name: 'Barcas', meta: 20 }, { name: 'Aramados Caixarias', meta: 20 }, { name: 'Aramados Altos', meta: 20 }] },
+    SA6: { total: 60, components: [{ name: 'Barcas', meta: 20 }, { name: 'Aramados Caixarias', meta: 20 }, { name: 'Aramados Altos', meta: 20 }] },
+    'SA2/SA6': { total: 60, components: [{ name: 'Barcas', meta: 20 }, { name: 'Aramados Caixarias', meta: 20 }, { name: 'Aramados Altos', meta: 20 }] },
     SC3: { total: 120, components: [{ name: 'Aramados baixos', meta: 30 }, { name: 'Aramados altos', meta: 30 }, { name: 'Caixarias', meta: 60 }] },
     PBP: { total: 387, components: [{ name: 'Aramados altos e baixos', meta: 60 }, { name: 'Caixarias', meta: 87 }, { name: 'Jantes', meta: 240 }] }
   };
@@ -607,11 +612,11 @@
      "HBL 30", modelo colado no código alfabético). Nome_Lote novo
      grava já canônico; lote antigo ("562", "LOTE 01 - HA2") é
      reconhecido pela mesma chave, sem migração e sem duplicar. */
-  var MODELOS_BASE = ['EQE', 'HA2', 'SA2/SA6', 'SC3', 'PBP'];
+  var MODELOS_BASE = ['EQE', 'HA2', 'SA2', 'SA6', 'SC3', 'PBP'];
   function normalizarModeloBase(value) {
     var v = String(value || '').trim().toUpperCase().replace(/\s+/g, '');
     if (!v) return '';
-    if (v === 'SA2' || v === 'SA6' || v === 'SA2/SA6' || v === 'SA2SA6') return 'SA2/SA6';
+    if (v === 'SA2/SA6' || v === 'SA2SA6') return 'SA2/SA6'; // legado, distinto de SA2 e de SA6 até migrar
     for (var i = 0; i < MODELOS_BASE.length; i++) {
       if (v === MODELOS_BASE[i]) return MODELOS_BASE[i];
     }
@@ -644,7 +649,7 @@
     if (base && base.indexOf('/') === -1) {
       if (variante) modelos.push(base + variante);
       modelos.push(base);
-    } else if (base) modelos.push('SA2SA6', 'SA2', 'SA6');
+    } else if (base) modelos.push('SA2SA6');
     // Modelo repetido no fim: "01 HA2", "LOTE 01 - HA2".
     mudou = true;
     while (mudou && texto) {
@@ -888,6 +893,63 @@
     return base;
   }
 
+  /* Cadastro de modelos aberto (Eric 14/12 17:12): criar modelo novo
+     e editar componentes/metas. Validação única tela + camada de
+     dados. Nome normalizado maiúsculo sem espaços; modelo que começa
+     com base conhecida + resto (EQE2) é variação da base, não modelo
+     novo — recusado para não casar com o modelo errado. Componentes
+     1 a 4, meta inteira positiva, sem componente repetido. */
+  function chaveTextoCadastro(value) {
+    return String(value || '').trim().toLocaleLowerCase('pt-BR')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+  }
+  function validarCadastroModelo(nome, componentes, existentes, novo) {
+    var modelo = String(nome || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (!/^[A-Z0-9][A-Z0-9\/-]{1,19}$/.test(modelo)) {
+      return { ok: false, erro: 'Nome do modelo inválido: use letras e números, sem espaços (ex.: SA6, EQE, PBP).' };
+    }
+    if (modelo === 'AVULSO' || modelo === 'SA2/SA6') {
+      return { ok: false, erro: 'Este nome é reservado/legado e não pode ser cadastrado como modelo novo.' };
+    }
+    if (normalizarModeloBase(modelo) !== modelo) {
+      return { ok: false, erro: modelo + ' seria lido como variação de ' + normalizarModeloBase(modelo) + '. Escolha um nome que não comece com modelo existente.' };
+    }
+    var lista = Array.isArray(existentes) ? existentes : [];
+    var jaExiste = lista.some(function (m) {
+      return normalizarModeloBase(m && (m.Modelo_Base || m.modelo_base || m)) === modelo;
+    });
+    if (novo && jaExiste) {
+      return { ok: false, erro: 'Modelo ' + modelo + ' já existe. Selecione ele na lista para editar componentes e metas.' };
+    }
+    var brutos = Array.isArray(componentes) ? componentes : [];
+    var limpos = [];
+    var vistos = {};
+    for (var i = 0; i < brutos.length; i++) {
+      var nomeComp = String((brutos[i] && (brutos[i].Nome || brutos[i].name)) || '').trim().replace(/\s+/g, ' ');
+      var metaBruta = brutos[i] ? (brutos[i].Meta !== undefined ? brutos[i].Meta : brutos[i].meta) : '';
+      var meta = metaBruta === '' || metaBruta === null || metaBruta === undefined ? 0 : Number(metaBruta);
+      if (!nomeComp && meta === 0) continue;
+      if (!nomeComp) return { ok: false, erro: 'Componente ' + (i + 1) + ': informe o nome do material.' };
+      if (!Number.isInteger(meta) || meta <= 0) {
+        return { ok: false, erro: 'Componente "' + nomeComp + '": meta deve ser número inteiro maior que zero.' };
+      }
+      var chave = chaveTextoCadastro(nomeComp);
+      if (vistos[chave]) return { ok: false, erro: 'Componente repetido: "' + nomeComp + '". Cada material entra uma vez.' };
+      vistos[chave] = true;
+      limpos.push({ Nome: nomeComp, Meta: meta });
+    }
+    if (limpos.length < 1 || limpos.length > 4) {
+      return { ok: false, erro: 'Informe de 1 a 4 componentes com nome e meta.' };
+    }
+    return {
+      ok: true,
+      Modelo_Base: modelo,
+      Componentes: limpos,
+      Total_Meta: limpos.reduce(function (sum, c) { return sum + c.Meta; }, 0),
+      jaExiste: jaExiste
+    };
+  }
+
 
   window.Util = {
     escapeHtml: escapeHtml,
@@ -930,6 +992,7 @@
     normalizarCorrecoes: normalizarCorrecoes,
     mesclarCorrecao: mesclarCorrecao,
     correcoesParaRegistros: correcoesParaRegistros,
-    registrosComCorrecoes: registrosComCorrecoes
+    registrosComCorrecoes: registrosComCorrecoes,
+    validarCadastroModelo: validarCadastroModelo
   };
 })();

@@ -2666,10 +2666,20 @@ const DB = (() => {
       }
 
       if (payload.action === 'salvar_modelo') {
-        assertPermission(session, () => isAdmin, 'Somente ADMIN_GERAL pode alterar modelos e metas.');
-        const c = payload.Componentes || [];
+        // Cadastro aberto (Eric 14/12 17:12): ADMIN_GERAL e
+        // LIDER_TURNO criam modelo novo e editam componentes/metas.
+        assertPermission(session, () => isAdmin || isLeader, 'Somente Admin Geral e Liderança podem cadastrar modelos e metas.');
+        const existentesRows = await restRequest('modelos?select=modelo_base&limit=200');
+        const validacao = window.Util.validarCadastroModelo(
+          payload.Modelo_Base,
+          payload.Componentes || [],
+          Array.isArray(existentesRows) ? existentesRows : [],
+          Boolean(payload.Novo)
+        );
+        if (!validacao.ok) throw apiError(validacao.erro, 'INVALID_INPUT');
+        const c = validacao.Componentes;
         const row = {
-          modelo_base: String(payload.Modelo_Base).trim(),
+          modelo_base: validacao.Modelo_Base,
           componente1: c[0]?.Nome || '',
           meta1: Number(c[0]?.Meta) || 0,
           componente2: c[1]?.Nome || '',
@@ -2678,7 +2688,7 @@ const DB = (() => {
           meta3: Number(c[2]?.Meta) || 0,
           componente4: c[3]?.Nome || '',
           meta4: Number(c[3]?.Meta) || 0,
-          total_meta: Number(payload.Total_Meta) || 0,
+          total_meta: validacao.Total_Meta,
           updated_at: new Date().toISOString()
         };
         await restRequest('modelos?on_conflict=modelo_base', {
@@ -3349,8 +3359,8 @@ const DB = (() => {
 
   function sameLot(left, right) {
     if (left.ID_Lote && right.ID_Lote && left.ID_Lote === right.ID_Lote) return true;
-    return left.Nome_Lote.toLocaleLowerCase('pt-BR') === right.Nome_Lote.toLocaleLowerCase('pt-BR') &&
-      left.Modelo_Base.toUpperCase() === right.Modelo_Base.toUpperCase();
+    return window.Util.mesmoLoteCanonico(
+      left.Modelo_Base, left.Nome_Lote, right.Modelo_Base, right.Nome_Lote);
   }
 
   function removeLotFromLocal(lot) {
