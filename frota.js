@@ -7,7 +7,7 @@ const Frota = (() => {
   'use strict';
   const iconSvg = window.iconSvg;
 
-  const SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
+  const SINGLE_SHIFT_PROFILES = window.Util.SINGLE_SHIFT_PROFILES;
   const DEFAULT_LOCATIONS = ['Tenda 1', 'Tenda 10', 'Fábrica 1', 'Fábrica 8', 'Fábrica 14'];
   const CUSTOM_LOCAL_VALUE = '__OUTRO_LOCAL__';
 
@@ -163,24 +163,14 @@ const Frota = (() => {
 
   const todayStr = window.Util.todayStr;
 
-  function normTurn(value) {
-    const s = String(value || '').trim();
-    if (!s || /^todos/i.test(s) || /^geral$/i.test(s)) return 'ALL';
-    const m = s.match(/([ABC])$/i);
-    return m ? `Turno ${m[1].toUpperCase()}` : s;
-  }
+  const normTurn = window.Util.normTurn;
 
   function getLockedShiftInfo(session = state.session) {
     const s = session || (typeof DB !== 'undefined' && typeof DB.getSession === 'function' ? DB.getSession() : null);
-    const rawProfile = String(s?.Perfil || '').trim().toUpperCase();
-    const isLocked = SINGLE_SHIFT_PROFILES.includes(rawProfile);
-    const rawTurn = s?.Turno_Vinculado || s?.Turno || '';
-    const normalizedTurn = normTurn(rawTurn);
-    return {
-      isLocked,
-      profile: rawProfile,
-      lockedTurn: (isLocked && normalizedTurn !== 'ALL') ? normalizedTurn : ''
-    };
+    return window.Util.lockedShiftInfo({
+      profile: s?.Perfil || '',
+      turn: s?.Turno_Vinculado || s?.Turno || ''
+    });
   }
 
   function normalizeSessionTurn(sessionObj) {
@@ -215,13 +205,7 @@ const Frota = (() => {
   }
 
   function operationalDateStr(shiftValue, now = new Date()) {
-    const shift = normTurn(shiftValue);
-    const d = new Date(now.getTime());
-    const mins = d.getHours() * 60 + d.getMinutes();
-    if (shift === 'Turno C' && mins < 9 * 60) {
-      d.setDate(d.getDate() - 1);
-    }
-    return todayStr(d);
+    return window.Util.operationalDate(shiftValue, now, 9);
   }
 
   function getContextualOccurrences(status) {

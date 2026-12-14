@@ -514,12 +514,9 @@ const DB = (() => {
   // Data operacional do evento: Turno C de madrugada pertence ao dia em
   // que começou; na PASSAGEM a margem vai até 12:00 (sábado sai 08:35).
   function operationalDateForDriverEvent(turno, tipo, when = new Date()) {
-    const d = new Date(when.getTime());
+    // Margem da PASSAGEM até 12:00 é intencional (sábado sai 08:35).
     const key = String(turno || '').replace(/^Turno\s+/i, '').trim().toUpperCase();
-    const limite = tipo === 'PASSAGEM' ? 12 : 9;
-    if (key === 'C' && d.getHours() < limite) d.setDate(d.getDate() - 1);
-    const p = (n) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    return window.Util.operationalDate(key === 'C' ? 'Turno C' : 'ALL', when, tipo === 'PASSAGEM' ? 12 : 9);
   }
 
   function buildMotoristaEvento({ tipo, motorista, matricula, frota, turno, registradoEm }) {

@@ -7,13 +7,7 @@
   'use strict';
   const iconSvg = window.iconSvg;
 
-  const DEFAULT_CATALOG = {
-    EQE: { total: 233, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 38 }, { name: 'Caixarias', meta: 135 }] },
-    HA2: { total: 240, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 60 }, { name: 'Escapamentos', meta: 120 }] },
-    'SA2/SA6': { total: 120, components: [{ name: 'Barcas', meta: 40 }, { name: 'Motores / Eixos', meta: 40 }, { name: 'Aramados de Caixas', meta: 40 }] },
-    SC3: { total: 120, components: [{ name: 'Aramados baixos', meta: 30 }, { name: 'Aramados altos', meta: 30 }, { name: 'Caixarias', meta: 60 }] },
-    PBP: { total: 387, components: [{ name: 'Aramados altos e baixos', meta: 60 }, { name: 'Caixarias', meta: 87 }, { name: 'Jantes', meta: 240 }] }
-  };
+  const DEFAULT_CATALOG = window.Util.DEFAULT_CATALOG;
 
   const DEFAULT_GOVERNANCE_SHIFTS = {
     'Turno A': { coordinator: '', leadership: '' },
@@ -22,7 +16,7 @@
     Geral: { coordinator: 'Anderson Andrade', leadership: 'Daniela Menezes' }
   };
 
-  const SINGLE_SHIFT_PROFILES = ['OPERADOR', 'ESTOQUISTA', 'MOTORISTA', 'SUPORTE_TURNO', 'LIDER_TURNO'];
+  const SINGLE_SHIFT_PROFILES = window.Util.SINGLE_SHIFT_PROFILES;
 
   const LOTS_KEY = 'byd_active_lots_v1';
   const LOCAL_LOTS_KEY = 'byd_lotes';
@@ -1547,12 +1541,9 @@
   // calendário e sumia do filtro do turno (revisão 11/12).
   function dateRef(date = new Date(), shift = null) {
     const effective = shift || (session ? currentShift() : '');
-    const d = new Date(date.getTime());
-    if (turnKey(effective) === 'C' && d.getHours() * 60 + d.getMinutes() < 9 * 60) {
-      d.setDate(d.getDate() - 1);
-    }
-    const pad = (value) => String(value).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    // turnKey === 'C' preservado: só 'C'/'Turno C' exatos contam,
+    // diferente do normTurn (que aceita qualquer texto terminado em C).
+    return window.Util.operationalDate(turnKey(effective) === 'C' ? 'Turno C' : 'ALL', date, 9);
   }
 
   function nowParts() {

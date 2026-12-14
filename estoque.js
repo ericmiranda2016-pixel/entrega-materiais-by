@@ -7,7 +7,7 @@ window.Estoque = (() => {
   'use strict';
   const iconSvg = window.iconSvg;
 
-  const SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
+  const SINGLE_SHIFT_PROFILES = window.Util.SINGLE_SHIFT_PROFILES;
   const HANDOVER_STORAGE_KEY = 'byd_estoque_handover_v1';
 
   const state = {
@@ -29,36 +29,20 @@ window.Estoque = (() => {
     return String(n).padStart(2, '0');
   }
 
-  function normTurn(value) {
-    const s = String(value || '').trim();
-    if (!s || /^todos/i.test(s) || /^geral$/i.test(s)) return 'ALL';
-    const m = s.match(/([ABC])$/i);
-    return m ? `Turno ${m[1].toUpperCase()}` : s;
-  }
+  const normTurn = window.Util.normTurn;
 
   function getLockedShiftInfo(session = state.session) {
     const s = session || (typeof DB !== 'undefined' && typeof DB.getSession === 'function' ? DB.getSession() : null);
-    const rawProfile = String(s?.Perfil || '').trim().toUpperCase();
-    const isLocked = SINGLE_SHIFT_PROFILES.includes(rawProfile);
-    const rawTurn = s?.Turno_Vinculado || s?.Turno || '';
-    const normalizedTurn = normTurn(rawTurn);
-    return {
-      isLocked,
-      profile: rawProfile,
-      lockedTurn: (isLocked && normalizedTurn !== 'ALL') ? normalizedTurn : ''
-    };
+    return window.Util.lockedShiftInfo({
+      profile: s?.Perfil || '',
+      turn: s?.Turno_Vinculado || s?.Turno || ''
+    });
   }
 
   const formatBrDate = (isoDate) => window.Util.formatBrDate(isoDate, String(isoDate || ''));
 
   function operationalDateStr(shiftValue = '', date = new Date()) {
-    const d = new Date(date.getTime());
-    const shift = normTurn(shiftValue || getActiveShift());
-    const mins = d.getHours() * 60 + d.getMinutes();
-    if ((shift === 'Turno C' && mins < 9 * 60) || (!shift && d.getHours() < 9)) {
-      d.setDate(d.getDate() - 1);
-    }
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    return window.Util.operationalDate(shiftValue || getActiveShift(), date, 9);
   }
 
   const notify = (msg, isError = false) => window.Util.toast(msg, { duration: 3600, isError, clearTimer: true });

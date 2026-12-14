@@ -5,7 +5,9 @@
  */
 /* Utilitários puros compartilhados (Pacote 1 da auditoria de organização,
    14/12/2026): antes cada módulo copiava estas funções. Sem regra de
-   negócio aqui. Carregado após icons.js e antes de db.js. */
+   negócio aqui (Pacote 1). O Pacote 2 acrescentou as regras de
+   negócio compartilhadas ao final. Carregado após icons.js e
+   antes de db.js. */
 (function () {
   'use strict';
 
@@ -84,6 +86,60 @@
     return String(value || '').replace(/^Turno\s+/i, '').trim().toUpperCase();
   }
 
+  /* ---- Regras de negócio compartilhadas (Pacote 2, 14/12/2026) ----
+     Antes cada módulo copiava estas regras e algumas já divergiam.
+     Onde há divergência histórica, o parâmetro preserva o
+     comportamento de cada tela — igualar é decisão do Eric. */
+
+  // Perfis presos a um único turno. A ordem diferia no app.js;
+  // o conjunto é o mesmo e só é usado com includes().
+  var SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
+
+  // Catálogo padrão (fallback): as metas oficiais vêm do banco.
+  // Valores preservados como estavam em app.js/cockpit.js.
+  var DEFAULT_CATALOG = {
+    EQE: { total: 233, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 38 }, { name: 'Caixarias', meta: 135 }] },
+    HA2: { total: 240, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 60 }, { name: 'Escapamentos', meta: 120 }] },
+    'SA2/SA6': { total: 120, components: [{ name: 'Barcas', meta: 40 }, { name: 'Motores / Eixos', meta: 40 }, { name: 'Aramados de Caixas', meta: 40 }] },
+    SC3: { total: 120, components: [{ name: 'Aramados baixos', meta: 30 }, { name: 'Aramados altos', meta: 30 }, { name: 'Caixarias', meta: 60 }] },
+    PBP: { total: 387, components: [{ name: 'Aramados altos e baixos', meta: 60 }, { name: 'Caixarias', meta: 87 }, { name: 'Jantes', meta: 240 }] }
+  };
+
+  function normTurn(value) {
+    var s = String(value || '').trim();
+    if (!s || /^todos/i.test(s) || /^geral$/i.test(s)) return 'ALL';
+    var m = s.match(/([ABC])$/i);
+    return m ? 'Turno ' + m[1].toUpperCase() : s;
+  }
+
+  // Trava de turno. opts: profile, turn, forceLock.
+  // Divergência preservada: o Cockpit passa forceLock e turno/perfil
+  // vindos do contexto da tela; Estoque/Frotas passam só a sessão.
+  function lockedShiftInfo(opts) {
+    var options = opts || {};
+    var rawProfile = String(options.profile || '').trim().toUpperCase();
+    var isLocked = Boolean(options.forceLock) || SINGLE_SHIFT_PROFILES.indexOf(rawProfile) !== -1;
+    var normalizedTurn = normTurn(options.turn || '');
+    return {
+      isLocked: isLocked,
+      profile: rawProfile,
+      lockedTurn: (isLocked && normalizedTurn !== 'ALL') ? normalizedTurn : ''
+    };
+  }
+
+  // Data operacional: Turno C antes do corte pertence ao dia
+  // anterior. cutoffHour 9 = regra geral; 12 = passagem do
+  // motorista (margem intencional, sábado sai 08:35).
+  function operationalDate(shiftValue, date, cutoffHour) {
+    var d = new Date((date || new Date()).getTime());
+    var mins = d.getHours() * 60 + d.getMinutes();
+    if (normTurn(shiftValue) === 'Turno C' && mins < (cutoffHour || 9) * 60) {
+      d.setDate(d.getDate() - 1);
+    }
+    return todayStr(d);
+  }
+
+
   window.Util = {
     escapeHtml: escapeHtml,
     copyText: copyText,
@@ -91,6 +147,11 @@
     toast: toast,
     formatBrDate: formatBrDate,
     todayStr: todayStr,
-    turnKey: turnKey
+    turnKey: turnKey,
+    SINGLE_SHIFT_PROFILES: SINGLE_SHIFT_PROFILES,
+    DEFAULT_CATALOG: DEFAULT_CATALOG,
+    normTurn: normTurn,
+    lockedShiftInfo: lockedShiftInfo,
+    operationalDate: operationalDate
   };
 })();

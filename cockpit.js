@@ -7,15 +7,9 @@ const Cockpit = (() => {
   'use strict';
   const iconSvg = window.iconSvg;
 
-  const SINGLE_SHIFT_PROFILES = ['SUPORTE_TURNO', 'LIDER_TURNO', 'OPERADOR', 'ESTOQUISTA', 'MOTORISTA'];
+  const SINGLE_SHIFT_PROFILES = window.Util.SINGLE_SHIFT_PROFILES;
 
-  const DEFAULT_MODELS = {
-    EQE: { total: 233, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 38 }, { name: 'Caixarias', meta: 135 }] },
-    HA2: { total: 240, components: [{ name: 'Aramados baixos', meta: 60 }, { name: 'Aramados altos', meta: 60 }, { name: 'Escapamentos', meta: 120 }] },
-    'SA2/SA6': { total: 120, components: [{ name: 'Barcas', meta: 40 }, { name: 'Motores / Eixos', meta: 40 }, { name: 'Aramados de Caixas', meta: 40 }] },
-    SC3: { total: 120, components: [{ name: 'Aramados baixos', meta: 30 }, { name: 'Aramados altos', meta: 30 }, { name: 'Caixarias', meta: 60 }] },
-    PBP: { total: 387, components: [{ name: 'Aramados altos e baixos', meta: 60 }, { name: 'Caixarias', meta: 87 }, { name: 'Jantes', meta: 240 }] }
-  };
+  const DEFAULT_MODELS = window.Util.DEFAULT_CATALOG;
 
   const COMPONENT_ZH = {
     'aramados baixos': '低矮网箱',
@@ -78,13 +72,7 @@ const Cockpit = (() => {
   }
 
   function defaultOperationalDate(now = new Date()) {
-    const effective = effectiveDefaultShift();
-    const d = new Date(now.getTime());
-    const mins = d.getHours() * 60 + d.getMinutes();
-    if (effective === 'Turno C' && mins < 9 * 60) {
-      d.setDate(d.getDate() - 1);
-    }
-    return todayStr(d);
+    return window.Util.operationalDate(effectiveDefaultShift(), now, 9);
   }
 
   // Aplica o padrão automático da data, sem sobrescrever a escolha
@@ -132,24 +120,18 @@ const Cockpit = (() => {
     return Number.isNaN(d.getTime()) ? '' : todayStr(d);
   }
 
-  function normTurn(value) {
-    const s = String(value || '').trim();
-    if (!s || /^todos/i.test(s) || /^geral$/i.test(s)) return 'ALL';
-    const m = s.match(/([ABC])$/i);
-    return m ? `Turno ${m[1].toUpperCase()}` : s;
-  }
+  const normTurn = window.Util.normTurn;
 
   function getLockedShiftInfo() {
     const dbSession = (typeof DB !== 'undefined' && typeof DB.getSession === 'function') ? DB.getSession() : null;
-    const rawProfile = String(latestContext.profile || dbSession?.Perfil || '').trim().toUpperCase();
-    const isLocked = Boolean(latestContext.lockShiftFilter) || SINGLE_SHIFT_PROFILES.includes(rawProfile);
-    const rawTurn = latestContext.linkedShift || dbSession?.Turno_Vinculado || latestContext.shift || dbSession?.Turno || '';
-    const normalizedTurn = normTurn(rawTurn);
-    return {
-      isLocked,
-      profile: rawProfile,
-      lockedTurn: (isLocked && normalizedTurn !== 'ALL') ? normalizedTurn : ''
-    };
+    // Divergência histórica preservada: o Cockpit também lê o
+    // contexto da tela (lockShiftFilter/linkedShift/shift), não só
+    // a sessão como Estoque/Frotas. Igualar é decisão do Eric.
+    return window.Util.lockedShiftInfo({
+      profile: latestContext.profile || dbSession?.Perfil || '',
+      turn: latestContext.linkedShift || dbSession?.Turno_Vinculado || latestContext.shift || dbSession?.Turno || '',
+      forceLock: latestContext.lockShiftFilter
+    });
   }
 
   function syncShiftFilterUi() {
