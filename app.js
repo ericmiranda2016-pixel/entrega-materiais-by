@@ -31,8 +31,7 @@
   const TRIP_DRAFT_KEY = 'byd_trip_draft_v1';
 
   const el = (id) => document.getElementById(id);
-  const escapeHtml = (value) => String(value).replace(/[&<>"']/g,
-    (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[char]));
+  const escapeHtml = (value) => window.Util.escapeHtml(value, true);
   const safeJson = (key, fallback) => {
     try { return JSON.parse(localStorage.getItem(key) || 'null') || fallback; }
     catch (_) { return fallback; }
@@ -145,7 +144,6 @@
   let avariaPhotoObjectUrl = '';
   let avariasTurno = typeof DB.getCachedAvarias === 'function' ? DB.getCachedAvarias() : [];
   if (!Array.isArray(avariasTurno)) avariasTurno = [];
-  let currentToastTimer;
   let pollingTimer = null;
   // Polling de reserva com freio (otimização de egress, 11/12/2026):
   // sem realtime, sincroniza a cada 15 s → 30 s → 60 s (teto); quando
@@ -159,13 +157,7 @@
     ]));
   }
 
-  function showToast(message, duration = 3200) {
-    const toast = el('toast');
-    toast.textContent = message;
-    toast.classList.add('visible');
-    clearTimeout(currentToastTimer);
-    currentToastTimer = setTimeout(() => toast.classList.remove('visible'), duration);
-  }
+  const showToast = (message, duration = 3200) => window.Util.toast(message, { duration, clearTimer: true });
 
   function persistTripDraft() {
     try {
@@ -300,9 +292,7 @@
     return /^Turno\s+/i.test(shift) || shift === 'Geral' ? shift : `Turno ${shift}`;
   }
 
-  function turnKey(value) {
-    return String(value || '').replace(/^Turno\s+/i, '').trim().toUpperCase();
-  }
+  const turnKey = window.Util.turnKey;
 
   function scopedRecordsForShift() {
     if (!isSingleShiftProfile()) return records;
@@ -1650,29 +1640,7 @@
     ].join('\n');
   }
 
-  function copyTextFallback(text) {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.left = '-9999px';
-    document.body.appendChild(textarea);
-    textarea.select();
-    textarea.setSelectionRange(0, textarea.value.length);
-    let copied = false;
-    try { copied = document.execCommand('copy'); } catch (_) {}
-    textarea.remove();
-    return copied;
-  }
-
-  function copyText(text) {
-    if (!navigator.clipboard || !navigator.clipboard.writeText) return Promise.resolve(copyTextFallback(text));
-    try {
-      return navigator.clipboard.writeText(text).then(() => true).catch(() => copyTextFallback(text));
-    } catch (_) {
-      return Promise.resolve(copyTextFallback(text));
-    }
-  }
+  const copyText = window.Util.copyText;
 
   function downloadFile(file, filename) {
     const url = URL.createObjectURL(file);

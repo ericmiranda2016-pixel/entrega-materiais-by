@@ -112,8 +112,7 @@ const Frota = (() => {
   let tickerId = null;
   let tickCount = 0;
 
-  const esc = (v) => String(v ?? '').replace(/[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+  const esc = window.Util.escapeHtml;
 
   // Frotas enxuto (11/12/2026): seções recolhíveis no padrão do Cockpit
   // (details.cockpit-fold). O render recria o DOM, então o estado
@@ -162,10 +161,7 @@ const Frota = (() => {
     });
   }
 
-  function todayStr(date = new Date()) {
-    const p = (n) => String(n).padStart(2, '0');
-    return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
-  }
+  const todayStr = window.Util.todayStr;
 
   function normTurn(value) {
     const s = String(value || '').trim();
@@ -364,33 +360,8 @@ const Frota = (() => {
     } catch (_) {}
   }
 
-  function copyTextToClipboard(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
-    }
-    fallbackCopy(text);
-    return Promise.resolve();
-  }
-
-  function fallbackCopy(text) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); } catch (_) {}
-    ta.remove();
-  }
-
-  function toast(msg, duration = 3800) {
-    const el = document.getElementById('toast');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.add('visible');
-    setTimeout(() => el.classList.remove('visible'), duration);
-  }
+  const copyTextToClipboard = window.Util.copyText;
+  const toast = (msg, duration = 3800) => window.Util.toast(msg, { duration });
 
   // =========================================================================
   // CÁLCULO DOS 3 TEMPOS DO CICLO (SAÍDA/TRÂNSITO + ESPERA/DESCARGA + RETORNO)

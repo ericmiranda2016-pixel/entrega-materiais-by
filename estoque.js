@@ -23,14 +23,7 @@ window.Estoque = (() => {
     allocatingItem: null
   };
 
-  function esc(value) {
-    return String(value === null || value === undefined ? '' : value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  const esc = window.Util.escapeHtml;
 
   function pad(n) {
     return String(n).padStart(2, '0');
@@ -56,10 +49,7 @@ window.Estoque = (() => {
     };
   }
 
-  function formatBrDate(isoDate) {
-    const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
-    return m ? `${m[3]}/${m[2]}/${m[1]}` : String(isoDate || '');
-  }
+  const formatBrDate = (isoDate) => window.Util.formatBrDate(isoDate, String(isoDate || ''));
 
   function operationalDateStr(shiftValue = '', date = new Date()) {
     const d = new Date(date.getTime());
@@ -71,35 +61,9 @@ window.Estoque = (() => {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   }
 
-  function notify(msg, isError = false) {
-    const toast = document.getElementById('toast');
-    if (!toast) return;
-    toast.textContent = msg;
-    toast.style.borderColor = isError ? 'var(--danger)' : 'var(--byd-cyan)';
-    toast.classList.add('visible');
-    clearTimeout(toast._timer);
-    toast._timer = setTimeout(() => toast.classList.remove('visible'), 3600);
-  }
+  const notify = (msg, isError = false) => window.Util.toast(msg, { duration: 3600, isError, clearTimer: true });
 
-  function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
-    }
-    fallbackCopy(text);
-    return Promise.resolve();
-  }
-
-  function fallbackCopy(text) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); } catch (_) {}
-    ta.remove();
-  }
+  const copyText = window.Util.copyText;
 
   function readLocalHandover() {
     try {

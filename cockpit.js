@@ -52,18 +52,14 @@ const Cockpit = (() => {
   };
 
   const el = (id) => document.getElementById(id);
-  const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+  const escapeHtml = window.Util.escapeHtml;
 
   function translateComponentZh(name) {
     const key = String(name || '').trim().toLowerCase();
     return COMPONENT_ZH[key] || '物料组件';
   }
 
-  function todayStr(date = new Date()) {
-    const p = (n) => String(n).padStart(2, '0');
-    return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
-  }
+  const todayStr = window.Util.todayStr;
 
   // A1 (plano-mestre): data padrão do cockpit = data operacional do
   // turno em exibição, não a data do calendário. Mesma regra de
@@ -113,15 +109,7 @@ const Cockpit = (() => {
     }
   }
 
-  function formatBrDate(isoDate) {
-    const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
-    return m ? `${m[3]}/${m[2]}/${m[1]}` : '--/--/----';
-  }
-
-  function formatShortDate(isoDate) {
-    const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
-    return m ? `${m[3]}/${m[2]}` : '--/--';
-  }
+  const formatBrDate = (isoDate) => window.Util.formatBrDate(isoDate, '--/--/----');
 
   function formatNowStamp() {
     const d = new Date();
@@ -255,13 +243,7 @@ const Cockpit = (() => {
     return `Viagens lançadas ${rec.lancadas} · ciclos concluídos ${rec.concluidos} · diferença ${rec.diferenca}`;
   }
 
-  function showToast(msg) {
-    const toast = el('toast');
-    if (!toast) return;
-    toast.textContent = msg;
-    toast.classList.add('visible');
-    setTimeout(() => toast.classList.remove('visible'), 3600);
-  }
+  const showToast = (msg) => window.Util.toast(msg, { duration: 3600 });
 
   function dataUrlToBlob(dataUrl) {
     const parts = String(dataUrl || '').split(',');
@@ -559,25 +541,7 @@ const Cockpit = (() => {
     renderClosingCard();
   }
 
-  function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
-    }
-    fallbackCopy(text);
-    return Promise.resolve();
-  }
-
-  function fallbackCopy(text) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); } catch (_) {}
-    ta.remove();
-  }
+  const copyText = window.Util.copyText;
 
   // ---------------------------------------------------------------------
   // Botão único de passagem de turno (11/12/2026, decisão do Eric):

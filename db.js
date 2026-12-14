@@ -1050,9 +1050,7 @@ const DB = (() => {
     if (!checkFn()) throw apiError(message, 'FORBIDDEN');
   }
 
-  function turnKey(value) {
-    return String(value || '').replace(/^Turno\s+/i, '').trim().toUpperCase();
-  }
+  const turnKey = window.Util.turnKey;
 
   function normalizeShiftForSql(value) {
     const key = turnKey(value);
