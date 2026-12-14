@@ -2147,10 +2147,10 @@ const Frota = (() => {
 
             const slaPillHtml = cycle.isTrackedCycle
               ? (cycle.severity === 'CRITICAL'
-                ? `<span class="sla-pill u-22229dd7"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATRASADO +${formatDurationHM(cycle.totalMin - CYCLE_SLA_LIMIT_MIN)}</span>`
+                ? `<span class="sla-pill u-22229dd7">${iconSvg('triangle-alert', 14)} ATRASADO +<span class="frota-time-value">${formatDurationHM(cycle.totalMin - CYCLE_SLA_LIMIT_MIN)}</span></span>`
                 : (cycle.severity === 'WARN'
-                  ? `<span class="sla-pill u-17996e89"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATENÇÃO (${formatDurationHM(cycle.totalMin)})</span>`
-                  : `<span class="sla-pill u-7c9fd284"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> NO PRAZO</span>`))
+                  ? `<span class="sla-pill u-17996e89">${iconSvg('triangle-alert', 14)} ATENÇÃO (<span class="frota-time-value">${formatDurationHM(cycle.totalMin)}</span>)</span>`
+                  : `<span class="sla-pill u-7c9fd284">${iconSvg('circle-check', 14)} NO PRAZO</span>`))
               : '';
 
             // Bloco visual dos 3 tempos (quando a frota está em ciclo de entrega/retorno)
@@ -2186,21 +2186,21 @@ const Frota = (() => {
                 </div>
 
                 <div class="u-e9cf66e3">
-                  <span>${tripStartAt ? `Saída: <strong>${tripStartAt}</strong>` : ''}</span>
+                  <span>${tripStartAt ? `Saída: <strong class="frota-time-value">${tripStartAt}</strong>` : ''}</span>
                   <span>Etapa atual: <strong data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong></span>
                 </div>
               </div>` : `
               <div class="u-eed0e3d9">
                 ${isWaiting
-                  ? `<span>${startedAt ? `Estacionada às <strong>${startedAt}</strong>` : 'Aguardando início de turno'}</span>`
-                  : `<span>Na etapa desde <strong>${startedAt || '--:--'}</strong></span>
+                  ? `<span>${startedAt ? `Estacionada às <strong class="frota-time-value">${startedAt}</strong>` : 'Aguardando início de turno'}</span>`
+                  : `<span>Na etapa desde <strong class="frota-time-value">${startedAt || '--:--'}</strong></span>
                      <strong class="u-cb83cd8e" data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong>`}
               </div>`;
 
             const canCharge = !isReadOnlyCoordinator() && cycle.isTrackedCycle && (cycle.severity === 'CRITICAL' || cycle.severity === 'WARN');
 
             return `
-              <div style="padding:14px;border-radius:8px;border:2px solid ${cardBorder};background:${cardBg};display:flex;flex-direction:column;justify-content:space-between;gap:8px;box-shadow:var(--shadow-card)">
+              <div style="padding:14px;border-radius:8px;border:2px solid ${cardBorder};background:${cardBg};display:flex;flex-direction:column;justify-content:space-between;gap:8px;box-shadow:var(--shadow-card);min-width:0;max-width:100%;box-sizing:border-box;overflow:hidden">
                 <!-- Cabeçalho do Card: Frota + Status -->
                 <div>
                   <div class="u-5a5cc70f">
