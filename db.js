@@ -600,7 +600,8 @@ const DB = (() => {
       'Dia Turno A': 56,
       'Dia Turno B': 56,
       'Dia Turno C': 56,
-      correcoes_conferencia: []
+      correcoes_conferencia: [],
+      lotes_finalizados: []
     };
   }
 
@@ -613,6 +614,10 @@ const DB = (() => {
       }
       if (item.chave === 'correcoes_conferencia') {
         try { base.correcoes_conferencia = window.Util.normalizarCorrecoes(JSON.parse(item.valor)); } catch (_) {}
+        return;
+      }
+      if (item.chave === 'lotes_finalizados') {
+        try { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(JSON.parse(item.valor)); } catch (_) {}
         return;
       }
       const val = Number(item.valor);
@@ -2558,6 +2563,59 @@ const DB = (() => {
         assertLinhasAfetadas(updated, 'Lançamento não encontrado.');
         mirrorToSheets(payload);
         return { ok: true };
+      }
+
+      // Finalizar/reabrir lote (Eric 14/12 18:47): config_frota
+      // chave lotes_finalizados, sem migracao e sem criar viagem/
+      // palete. So Lideranca/Suporte/Admin; idempotente (toque
+      // duplo/replay da fila nao duplica nem erra).
+      if (['finalizar_lote', 'reabrir_lote'].includes(payload.action)) {
+        assertPermission(
+          session, () => isLeader || isSupport || isAdmin,
+          'Finalizar lote e so para Lideranca, Suporte ou Admin Geral.'
+        );
+        const canonico = window.Util.normalizarLote(
+          payload.Modelo_Base, assertTextoObrigatorio(payload.Nome_Lote, 'O lote')
+        );
+        if (!canonico) throw apiError('Informe o modelo e o codigo do lote.', 'INVALID_INPUT');
+        const rowsFin = await restRequest(
+          'config_frota?select=valor&chave=eq.lotes_finalizados&limit=1'
+        ).catch(() => []);
+        let listaFin = [];
+        try {
+          listaFin = window.Util.normalizarLotesFinalizados(
+            JSON.parse((Array.isArray(rowsFin) && rowsFin[0]?.valor) || '[]'));
+        } catch (_) { listaFin = []; }
+        let resultado;
+        if (payload.action === 'finalizar_lote') {
+          resultado = window.Util.mesclarLoteFinalizado(listaFin, {
+            modelo: canonico.modeloBase,
+            nome: canonico.nome,
+            turno: String(payload.Turno || session.Turno_Vinculado || ''),
+            finalizadoPor: String(session.Nome || ''),
+            matriculaFinalizadoPor: String(session.Matricula || ''),
+            finalizadoEm: new Date().toISOString(),
+            saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0)
+          });
+        } else {
+          resultado = window.Util.removerLoteFinalizado(listaFin, canonico.modeloBase, canonico.nome);
+        }
+        await restRequest('config_frota?on_conflict=chave', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: {
+            chave: 'lotes_finalizados',
+            valor: JSON.stringify(resultado.lista.slice(-500)),
+            atualizado_em: new Date().toISOString()
+          }
+        });
+        return {
+          ok: true,
+          lotes_finalizados: resultado.lista,
+          mensagem: payload.action === 'finalizar_lote'
+            ? `Lote ${canonico.nome} finalizado. Saldo restante nao vira viagem.`
+            : `Lote ${canonico.nome} reaberto.`
+        };
       }
 
       if (['salvar_lote', 'criar_lote'].includes(payload.action)) {

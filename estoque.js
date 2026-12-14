@@ -335,6 +335,10 @@ window.Estoque = (() => {
     const items = [];
 
     lots.forEach((lot) => {
+      // Lote finalizado pela lideranca nao passa pendente para o
+      // proximo turno (Eric 14/12 18:47).
+      if (window.Util.loteEstaFinalizado(
+        state.snapshot?.Config_Frota?.lotes_finalizados || [], lot.Modelo_Base, lot.Nome_Lote)) return;
       const model = models.find((m) => mesmoModelo(m.Modelo_Base, lot.Modelo_Base));
       if (!model) return;
       let entrado = 0;

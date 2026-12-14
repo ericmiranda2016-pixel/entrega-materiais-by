@@ -328,7 +328,8 @@
         Controle_Turnos: shiftControls,
         Estoque_Saldo: stockBalances,
         Entradas_Estoque: stockEntries,
-        Progresso_Lotes: lotProgress
+        Progresso_Lotes: lotProgress,
+        Config_Frota: DB.getCachedConfigFrota()
       };
     }
     return {
@@ -339,7 +340,8 @@
       Controle_Turnos: shiftControls,
       Estoque_Saldo: stockBalances,
       Entradas_Estoque: stockEntries,
-      Progresso_Lotes: lotProgress
+      Progresso_Lotes: lotProgress,
+      Config_Frota: DB.getCachedConfigFrota()
     };
   }
 
@@ -1262,7 +1264,18 @@
     return componentMetaSaldo(lot, component);
   }
 
+  function lotFinalizadoOperacao(modelo, nome) {
+    try {
+      const cfg = (typeof DB !== 'undefined' && DB.getCachedConfigFrota)
+        ? DB.getCachedConfigFrota() : null;
+      return window.Util.loteEstaFinalizado(cfg?.lotes_finalizados || [], modelo, nome);
+    } catch (_) { return false; }
+  }
+
   function lotIsComplete(lot) {
+    // Lote finalizado pela lideranca sai do select/pendentes da
+    // Operacao igual lote concluido (Eric 14/12 18:47).
+    if (lotFinalizadoOperacao(lot.model, lot.name)) return true;
     const progress = lotProgressFor(lot);
     const total = progress && Number(progress.Total_Meta) > 0
       ? Number(progress.Total_Meta)
@@ -1388,12 +1401,15 @@
 
   function renderPendingLots() {
     const container = el('pendingLotsList');
-    const pending = lotProgress.filter((progress) => !progressIsComplete(progress));
+    const pending = lotProgress.filter((progress) =>
+      !progressIsComplete(progress) &&
+      !lotFinalizadoOperacao(progress.Modelo_Base, progress.Nome_Lote));
     if (!pending.length) {
       setContainerHtml(container, '<div class="empty-state"><strong class="empty-state-title">Pátio zerado ✓</strong><p class="empty-state-text">Todos os lotes foram concluídos e baixados automaticamente.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">' + iconSvg('plus', 16) + ' Criar lote</button></div>');
       return;
     }
-    setContainerHtml(container, pending.map((progress, progressIndex) => {
+    setContainerHtml(container, pending.map((progress) => {
+      const progressIndex = lotProgress.indexOf(progress);
       const lot = activeLots.find((candidate) =>
         window.Util.mesmoLoteCanonico(candidate.model, candidate.name, progress.Modelo_Base, progress.Nome_Lote)
       ) || {

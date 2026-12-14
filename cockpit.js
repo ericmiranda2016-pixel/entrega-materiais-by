@@ -38,7 +38,6 @@ const Cockpit = (() => {
   // Botão único de passagem (11/12/2026): estado do painel de fechamento.
   const closingState = { open: false, busy: false, note: '', done: null };
   let conferenciaCardAberta = false;
-  let conferenciaDivergencias = [];
   let lastGeneratedPng = {
     dataUrl: '',
     filename: 'cockpit-byd.png',
@@ -249,11 +248,9 @@ const Cockpit = (() => {
 
   // Cartão de conferência de viagens (14/12/2026): evolução da linha
   // de reconciliação de totais. Apoio nasce conferido e nunca aparece
-  // como divergência. Correção guiada (mesmo dia, pacote aprovado):
-  // ciclo sem lançamento -> lançar viagem faltante pré-preenchida;
-  // lançamento sem ciclo -> corrigir a frota. Correção só Suporte/
-  // Liderança/Admin (decisão Eric 14/12 16:26); Coordenador (inclusive
-  // link direto) e Operador nunca veem botão.
+  // como divergência. Só alerta (decisão Eric 14/12 18:46): botões de
+  // corrigir viagem/frota retirados; correções já gravadas seguem
+  // contando nas viagens.
   function conferenciaCardHtml(dayRecords, reconciliacao) {
     const { targetDate, targetShift } = getFilters();
     const conf = window.Util.conferirViagens(dayRecords, cachedCiclos(), { targetDate, targetShift });
@@ -276,27 +273,8 @@ const Cockpit = (() => {
     if (!n) {
       return `<div class="conferencia-card ${cls}" role="status">${cabecalho}</div>`;
     }
-    conferenciaDivergencias = conf.divergencias;
-    const sessao = (typeof DB !== 'undefined' && DB.getSession) ? DB.getSession() : null;
-    const podeCorrigir = Boolean(sessao) &&
-      !(DB.isGuestSession && DB.isGuestSession()) &&
-      window.Util.podeCorrigirConferencia(sessao.Perfil);
-    const frotasPatio = podeCorrigir && DB.getCachedFrotasPatio
-      ? [...new Set(DB.getCachedFrotasPatio().map((f) => String(f.frota || '').trim().toUpperCase()).filter(Boolean))].sort()
-      : [];
-    const itens = conf.divergencias.map((d, idx) => {
-      let acao = '';
-      if (podeCorrigir && d.tipo === 'ciclo_sem_lancamento') {
-        acao = `<span class="conferencia-acoes"><button type="button" class="button button-cyan conferencia-btn" data-conf-acao="corrigir-viagem" data-conf-idx="${idx}">Corrigir — adicionar viagem ao motorista</button></span>`;
-      } else if (podeCorrigir && d.tipo === 'lancamento_sem_ciclo') {
-        const opcoes = frotasPatio.filter((f) => f !== d.viagem.frota)
-          .map((f) => `<option value="${escapeHtml(f)}">Frota ${escapeHtml(f)}</option>`).join('');
-        acao = opcoes
-          ? `<span class="conferencia-acoes"><select class="control conferencia-frota" data-conf-frota="${idx}" aria-label="Frota correta">${opcoes}</select><button type="button" class="button button-cyan conferencia-btn" data-conf-acao="corrigir-frota" data-conf-idx="${idx}">Corrigir frota</button></span>`
-          : '';
-      }
-      return `<li>${escapeHtml(d.motivo)}${acao}</li>`;
-    }).join('') + ambiguidades.map((a) => `<li>${escapeHtml(a.motivo)}</li>`).join('');
+    const itens = conf.divergencias.map((d) => `<li>${escapeHtml(d.motivo)}</li>`).join('')
+      + ambiguidades.map((a) => `<li>${escapeHtml(a.motivo)}</li>`).join('');
     return `<details class="conferencia-card ${cls}"${conferenciaCardAberta ? ' open' : ''}>
       <summary>${cabecalho}<span class="conferencia-chevron" aria-hidden="true">▾</span></summary>
       <ul class="conferencia-lista">${itens}</ul>
@@ -612,6 +590,54 @@ const Cockpit = (() => {
 
   function canCloseShift() {
     return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO'].includes(closingRole());
+  }
+
+  // Finalizar lote (Eric 14/12 18:47): mesma permissao da passagem
+  // (Lideranca/Suporte/Admin). Lista mora em config_frota
+  // (lotes_finalizados); finalizar nao cria viagem/palete, so tira
+  // o lote de pendentes/cobranca/gargalo. Reabrir desfaz.
+  function lotesFinalizados() {
+    try {
+      const cfg = (typeof DB !== 'undefined' && typeof DB.getCachedConfigFrota === 'function')
+        ? DB.getCachedConfigFrota() : null;
+      return window.Util.normalizarLotesFinalizados(cfg?.lotes_finalizados || []);
+    } catch (_) { return []; }
+  }
+  function lotFinalizado(lot) {
+    return window.Util.loteEstaFinalizado(lotesFinalizados(), lot.model, lot.name);
+  }
+  let finalizarLoteBusy = false;
+  async function handleFinalizarLote(btn) {
+    if (finalizarLoteBusy || !canCloseShift()) return;
+    const nome = btn.dataset.lotName || '';
+    const modelo = btn.dataset.lotModel || '';
+    const saldo = Math.max(0, Number(btn.dataset.saldo) || 0);
+    const reabrir = btn.dataset.finalizarAcao === 'reabrir';
+    const rotulo = window.Util.rotuloLote(modelo, nome);
+    const pergunta = reabrir
+      ? `Reabrir o lote ${rotulo}? Ele volta para pendentes e cobrança.`
+      : `Finalizar o lote ${rotulo}?\n\nSaldo restante: ${saldo} palete(s).\nEle sai de pendentes e da cobrança e o saldo NÃO vira viagem nem palete enviado. Viagens já lançadas não mudam.`;
+    if (!window.confirm(pergunta)) return;
+    finalizarLoteBusy = true;
+    btn.disabled = true;
+    try {
+      const res = await DB.sendOrQueue({
+        action: reabrir ? 'reabrir_lote' : 'finalizar_lote',
+        Nome_Lote: nome,
+        Modelo_Base: modelo,
+        Turno: getFilters().targetShift,
+        Saldo_Restante: saldo
+      });
+      showToast(res?.mensagem || (reabrir ? 'Lote reaberto.' : 'Lote finalizado.'));
+    } catch (err) {
+      showToast(isNetworkError(err)
+        ? 'Sem internet: ficou na fila do aparelho e será enviado ao reconectar.'
+        : `Não consegui ${reabrir ? 'reabrir' : 'finalizar'}: ${String((err && err.message) || err || 'erro desconhecido')}`);
+    } finally {
+      finalizarLoteBusy = false;
+      try { await DB.sincronizarLeitura(); } catch (_) {}
+      render();
+    }
   }
 
   function closingShift() {
@@ -1021,6 +1047,11 @@ const Cockpit = (() => {
       });
     }
 
+    const finalizados = lotesFinalizados();
+    map.forEach((lot) => {
+      lot.finalizado = window.Util.loteEstaFinalizado(finalizados, lot.model, lot.name);
+    });
+
     // Enriquece cada item com os dados do Estoque (Entrado_Total e Em_Estoque)
     map.forEach((lot) => {
       lot.items.forEach((it) => {
@@ -1042,6 +1073,7 @@ const Cockpit = (() => {
           if (!hasShiftActivity) return false;
         }
       }
+      if (lot.finalizado) return true;
       const hasDivergence = lot.items.some((c) => c.stock < 0);
       // Concluído por componente: excesso num item não quita falta em
       // outro (antes o agregado escondia o lote da lista).
@@ -1126,6 +1158,7 @@ const Cockpit = (() => {
     let worstItem = null;
     let worstGap = 0;
     lots.forEach((lot) => {
+      if (lot.finalizado) return;
       lot.items.forEach((it) => {
         if (it.stock < 0 && Math.abs(it.stock) > worstGap) {
           worstGap = Math.abs(it.stock);
@@ -1282,7 +1315,7 @@ const Cockpit = (() => {
       const stockPhysical = received - sent;
       const pctNum = meta > 0 ? Math.min(100, (sent / meta) * 100) : 0;
       const recvPctNum = meta > 0 ? Math.min(100, (received / meta) * 100) : 0;
-      const isDone = lotSentComplete(l.items);
+      const isDone = lotSentComplete(l.items) || Boolean(l.finalizado);
       if (isDone) doneLots += 1;
       totalMeta += meta;
       totalSent += sent;
@@ -1320,7 +1353,8 @@ const Cockpit = (() => {
             missingReceive: Math.max(0, cMeta - cRecv)
           };
         }),
-        status: isDone ? 'CONCLUÍDO / 已完成' : (sent > 0 ? 'EM ANDAMENTO / 进行中' : 'PENDENTE / 待发')
+        finalizado: Boolean(l.finalizado),
+        status: l.finalizado ? 'FINALIZADO / 已结束' : (isDone ? 'CONCLUÍDO / 已完成' : (sent > 0 ? 'EM ANDAMENTO / 进行中' : 'PENDENTE / 待发'))
       };
     });
 
@@ -1330,12 +1364,13 @@ const Cockpit = (() => {
     const openLotsBalance = openLots.reduce((s, r) => s + r.balance, 0);
 
     // Métricas específicas do Estoque / Cobrança de Recebimento
-    const chargeLots = lotRows.filter((r) => r.missingReceive > 0 || r.stockPhysical < 0);
-    const totalMissingReceive = lotRows.reduce((s, r) => s + r.missingReceive, 0);
+    const chargeLots = lotRows.filter((r) => !r.finalizado && (r.missingReceive > 0 || r.stockPhysical < 0));
+    const totalMissingReceive = lotRows.filter((r) => !r.finalizado).reduce((s, r) => s + r.missingReceive, 0);
     const totalStockPhysical = lotRows.reduce((s, r) => s + r.stockPhysical, 0);
 
     const divergences = [];
     lotRows.forEach((r) => {
+      if (r.finalizado) return;
       r.items.forEach((it) => {
         if (it.stock < 0) {
           divergences.push({
@@ -1368,7 +1403,7 @@ const Cockpit = (() => {
     // Total = soma dos saldos por lote/componente, nunca
     // max(0, metaTotal − enviadoTotal): excesso num lote não paga a
     // falta de outro. (totalMissingReceive acima já soma por lote.)
-    const balance = lotRows.reduce((s, r) => s + r.balance, 0);
+    const balance = lotRows.filter((r) => !r.finalizado).reduce((s, r) => s + r.balance, 0);
     const reconciliacaoViagens = viagensReconciliacao(dayRecords);
     const pendingLots = Math.max(0, lots.length - doneLots);
     const pctNum = totalMeta > 0 ? Math.min(100, (totalSent / totalMeta) * 100) : 0;
@@ -2524,6 +2559,7 @@ const Cockpit = (() => {
       totalMeta += l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
       totalSent += l.items.reduce((s, c) => s + c.sent, 0);
       totalReceived += l.items.reduce((s, c) => s + c.received, 0);
+      if (l.finalizado) return;
       const shortfalls = shortfallsByComponent(l.items);
       balance += shortfalls.balance;
       missingReceive += shortfalls.missingReceive;
@@ -2532,30 +2568,6 @@ const Cockpit = (() => {
     if (!grid.dataset.conferenciaBound) {
       grid.dataset.conferenciaBound = '1';
       grid.addEventListener('click', (event) => {
-        const btn = event.target.closest('[data-conf-acao]');
-        if (btn) {
-          const d = conferenciaDivergencias[Number(btn.dataset.confIdx)];
-          if (!d) return;
-          if (btn.dataset.confAcao === 'corrigir-viagem' && d.ciclo) {
-            const payload = window.Util.correcaoViagemPayload(d.ciclo);
-            if (payload) {
-              btn.disabled = true;
-              window.dispatchEvent(new CustomEvent('byd:corrigir-conferencia', {
-                detail: { tipo: 'corrigir-viagem', payload }
-              }));
-            }
-          } else if (btn.dataset.confAcao === 'corrigir-frota' && d.viagem) {
-            const select = grid.querySelector(`[data-conf-frota="${btn.dataset.confIdx}"]`);
-            const novaFrota = select ? select.value : '';
-            if (novaFrota && novaFrota !== d.viagem.frota) {
-              btn.disabled = true;
-              window.dispatchEvent(new CustomEvent('byd:corrigir-conferencia', {
-                detail: { tipo: 'corrigir-frota', viagem: d.viagem, novaFrota }
-              }));
-            }
-          }
-          return;
-        }
         const summary = event.target.closest('.conferencia-card summary');
         if (summary) conferenciaCardAberta = !summary.parentElement.open;
       });
@@ -2624,6 +2636,13 @@ const Cockpit = (() => {
   function renderLotProgress(lots) {
     const container = el('cockpitLotsGrid');
     if (!container) return;
+    if (!container.dataset.finalizarBound) {
+      container.dataset.finalizarBound = '1';
+      container.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-finalizar-acao]');
+        if (btn) handleFinalizarLote(btn);
+      });
+    }
 
     if (!lots.length) {
       setFoldSummary('cockpitLotsSummary', 'nenhum lote');
@@ -2631,8 +2650,8 @@ const Cockpit = (() => {
       return;
     }
 
-    const doneCount = lots.filter((lot) => lotSentComplete(lot.items)).length;
-    const divergentCount = lots.filter((lot) => lot.items.some((c) => c.stock < 0)).length;
+    const doneCount = lots.filter((lot) => lotSentComplete(lot.items) || lot.finalizado).length;
+    const divergentCount = lots.filter((lot) => !lot.finalizado && lot.items.some((c) => c.stock < 0)).length;
     if (divergentCount) {
       setFoldSummary('cockpitLotsSummary', `${lots.length} lote(s) · ${divergentCount} com divergência`, 'danger');
     } else {
@@ -2642,19 +2661,20 @@ const Cockpit = (() => {
       const score = (lot) => {
         const meta = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
         const sent = lot.items.reduce((s, c) => s + c.sent, 0);
-        const divergent = lot.items.some((c) => c.stock < 0) ? 1000 : 0;
+        const divergent = (!lot.finalizado && lot.items.some((c) => c.stock < 0)) ? 1000 : 0;
+        if (lot.finalizado) return -1000;
         const falta = meta > 0 ? (meta - sent) / meta : 0;
         return divergent + falta * 100;
       };
       return score(b) - score(a);
     });
     let gargalo = null;
-    lots.forEach((lot) => lot.items.forEach((c) => {
+    lots.forEach((lot) => { if (lot.finalizado) return; lot.items.forEach((c) => {
       const falta = Math.max(0, c.meta - c.sent);
       if (falta > 0 && (!gargalo || falta > gargalo.falta)) {
         gargalo = { lote: lot.name, modelo: lot.model, componente: c.name || c.component || '', falta, meta: c.meta, sent: c.sent };
       }
-    }));
+    }); });
     const gargaloHtml = gargalo ? `
       <article class="gargalo-card">
         <span class="gargalo-tag">Gargalo agora</span>
@@ -2667,15 +2687,16 @@ const Cockpit = (() => {
       const metaTotal = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
       const pctSent = metaTotal > 0 ? Math.min(100, Math.round((sentTotal / metaTotal) * 100)) : 0;
       const pctRecv = metaTotal > 0 ? Math.min(100, Math.round((recvTotal / metaTotal) * 100)) : 0;
-      const done = lotSentComplete(lot.items);
-      const divergent = lot.items.some((c) => c.stock < 0);
+      const done = lotSentComplete(lot.items) || lot.finalizado;
+      const divergent = !lot.finalizado && lot.items.some((c) => c.stock < 0);
+      const saldoRestante = shortfallsByComponent(lot.items).balance;
       const lotKey = lotKeyOf(lot.name, lot.model);
       const flashing = lotFlash.key === lotKey && Date.now() < lotFlash.until;
 
       return `
         <article class="pending-lot${divergent ? ' row-exception lot-divergent' : ''}${flashing ? ' lot-highlight-flash' : ''}" data-lot-key="${escapeHtml(lotKey)}" data-lot-name="${escapeHtml(lot.name)}" data-lot-model="${escapeHtml(lot.model)}">
           <div class="u-89e8b48d">
-            <strong class="u-8db14728">${escapeHtml(window.Util.rotuloLote(lot.model, lot.name))}${lot.shift ? ` (${escapeHtml(lot.shift)})` : ''}${divergent ? ` <span class="status-tag lot-divergence-badge">${iconSvg('triangle-alert', 12)} Divergência</span>` : ''}</strong>
+            <strong class="u-8db14728">${escapeHtml(window.Util.rotuloLote(lot.model, lot.name))}${lot.shift ? ` (${escapeHtml(lot.shift)})` : ''}${divergent ? ` <span class="status-tag lot-divergence-badge">${iconSvg('triangle-alert', 12)} Divergência</span>` : ''}${lot.finalizado ? ' <span class="status-tag ok">Finalizado</span>' : ''}</strong>
             <span class="status-tag ${done && !divergent ? 'ok' : ''}">Piso: ${sentTotal}/${metaTotal} (${pctSent}%) · Est: ${recvTotal}/${metaTotal} (${pctRecv}%)</span>
           </div>
           <div class="pending-track u-d51702bf"><span style="width:${pctSent}%"></span></div>
@@ -2693,6 +2714,7 @@ const Cockpit = (() => {
               </div>`;
             }).join('')}
           </div>
+          ${canCloseShift() ? `<button type="button" class="button ${lot.finalizado ? 'button-ghost' : ''}" data-finalizar-acao="${lot.finalizado ? 'reabrir' : 'finalizar'}" data-lot-name="${escapeHtml(lot.name)}" data-lot-model="${escapeHtml(lot.model)}" data-saldo="${saldoRestante}">${lot.finalizado ? 'Reabrir lote' : 'Finalizar lote'}</button>` : ''}
         </article>`;
     }).join(''));
   }
@@ -2795,7 +2817,9 @@ const Cockpit = (() => {
       const recv = l.items.reduce((s, c) => s + c.received, 0);
       const meta = l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
       const { balance: saldo, missingReceive: cobrar } = shortfallsByComponent(l.items);
-      return `• ${window.Util.rotuloLote(l.model, l.name)}: Piso ${sent}/${meta} (Falta/待发: ${saldo}) | Estoque ${recv}/${meta} (Cobrar/缺收: ${cobrar})`;
+      return l.finalizado
+        ? `• ${window.Util.rotuloLote(l.model, l.name)}: FINALIZADO (已结束) · Piso ${sent}/${meta} | Estoque ${recv}/${meta}`
+        : `• ${window.Util.rotuloLote(l.model, l.name)}: Piso ${sent}/${meta} (Falta/待发: ${saldo}) | Estoque ${recv}/${meta} (Cobrar/缺收: ${cobrar})`;
     });
 
     const text = [

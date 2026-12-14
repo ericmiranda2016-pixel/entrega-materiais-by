@@ -1107,6 +1107,56 @@
     return base;
   }
 
+
+  /* Finalizar lote (Eric 14/12 18:47): sem passagem de turno com
+     opcao de finalizar sem contabilizar viagens, a lideranca fecha
+     o lote pelo cartao. Mora em config_frota (chave
+     lotes_finalizados, JSON) — tabela lotes nao tem status alem de
+     ativo SIM/NAO, e inativar apagaria o lote do snapshot/historico.
+     Finalizar NAO cria viagem nem palete: saldo restante so sai de
+     pendentes/cobranca/gargalo. Reabrir remove da lista. */
+  function normalizarLotesFinalizados(lista) {
+    var porChave = {};
+    (Array.isArray(lista) ? lista : []).forEach(function (f) {
+      if (!f) return;
+      var canonico = normalizarLote(f.modelo || f.Modelo_Base, f.nome || f.Nome_Lote);
+      if (!canonico) return;
+      porChave[chaveLote(canonico.modeloBase, canonico.nome)] = {
+        modelo: canonico.modeloBase,
+        nome: canonico.nome,
+        turno: String(f.turno || ''),
+        finalizadoPor: String(f.finalizadoPor || ''),
+        matriculaFinalizadoPor: String(f.matriculaFinalizadoPor || ''),
+        finalizadoEm: String(f.finalizadoEm || ''),
+        saldoRestante: Math.max(0, Number(f.saldoRestante) || 0)
+      };
+    });
+    return Object.values(porChave);
+  }
+  function loteEstaFinalizado(lista, modelo, nome) {
+    var chave = chaveLote(modelo, nome);
+    return normalizarLotesFinalizados(lista).some(function (f) {
+      return chaveLote(f.modelo, f.nome) === chave;
+    });
+  }
+  function mesclarLoteFinalizado(lista, item) {
+    var atual = normalizarLotesFinalizados(lista);
+    var novo = normalizarLotesFinalizados([item])[0];
+    if (!novo) return { lista: atual, adicionado: false };
+    var chave = chaveLote(novo.modelo, novo.nome);
+    if (atual.some(function (f) { return chaveLote(f.modelo, f.nome) === chave; })) {
+      return { lista: atual, adicionado: false };
+    }
+    atual.push(novo);
+    return { lista: atual, adicionado: true };
+  }
+  function removerLoteFinalizado(lista, modelo, nome) {
+    var chave = chaveLote(modelo, nome);
+    var atual = normalizarLotesFinalizados(lista);
+    var filtrada = atual.filter(function (f) { return chaveLote(f.modelo, f.nome) !== chave; });
+    return { lista: filtrada, removido: filtrada.length !== atual.length };
+  }
+
   /* Cadastro de modelos aberto (Eric 14/12 17:12): criar modelo novo
      e editar componentes/metas. Validação única tela + camada de
      dados. Nome normalizado maiúsculo sem espaços; modelo que começa
@@ -1209,6 +1259,10 @@
     mesclarCorrecao: mesclarCorrecao,
     correcoesParaRegistros: correcoesParaRegistros,
     registrosComCorrecoes: registrosComCorrecoes,
-    validarCadastroModelo: validarCadastroModelo
+    validarCadastroModelo: validarCadastroModelo,
+    normalizarLotesFinalizados: normalizarLotesFinalizados,
+    loteEstaFinalizado: loteEstaFinalizado,
+    mesclarLoteFinalizado: mesclarLoteFinalizado,
+    removerLoteFinalizado: removerLoteFinalizado
   };
 })();
