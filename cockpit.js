@@ -250,8 +250,9 @@ const Cockpit = (() => {
   // de reconciliação de totais. Apoio nasce conferido e nunca aparece
   // como divergência. Correção guiada (mesmo dia, pacote aprovado):
   // ciclo sem lançamento -> lançar viagem faltante pré-preenchida;
-  // lançamento sem ciclo -> corrigir a frota. Coordenador (inclusive
-  // link direto) nunca vê botão: somente leitura.
+  // lançamento sem ciclo -> corrigir a frota. Correção só Suporte/
+  // Liderança/Admin (decisão Eric 14/12 16:26); Coordenador (inclusive
+  // link direto) e Operador nunca veem botão.
   function conferenciaCardHtml(dayRecords, reconciliacao) {
     const { targetDate, targetShift } = getFilters();
     const conf = window.Util.conferirViagens(dayRecords, cachedCiclos(), { targetDate, targetShift });
@@ -282,7 +283,7 @@ const Cockpit = (() => {
     const itens = conf.divergencias.map((d, idx) => {
       let acao = '';
       if (podeCorrigir && d.tipo === 'ciclo_sem_lancamento') {
-        acao = `<span class="conferencia-acoes"><button type="button" class="button button-cyan conferencia-btn" data-conf-acao="lancar-faltante" data-conf-idx="${idx}">Lançar viagem faltante</button></span>`;
+        acao = `<span class="conferencia-acoes"><button type="button" class="button button-cyan conferencia-btn" data-conf-acao="corrigir-viagem" data-conf-idx="${idx}">Corrigir — adicionar viagem ao motorista</button></span>`;
       } else if (podeCorrigir && d.tipo === 'lancamento_sem_ciclo') {
         const opcoes = frotasPatio.filter((f) => f !== d.viagem.frota)
           .map((f) => `<option value="${escapeHtml(f)}">Frota ${escapeHtml(f)}</option>`).join('');
@@ -2517,11 +2518,12 @@ const Cockpit = (() => {
         if (btn) {
           const d = conferenciaDivergencias[Number(btn.dataset.confIdx)];
           if (!d) return;
-          if (btn.dataset.confAcao === 'lancar-faltante' && d.ciclo) {
-            const correcao = window.Util.correcaoLancamentoFaltante(d.ciclo);
-            if (correcao) {
+          if (btn.dataset.confAcao === 'corrigir-viagem' && d.ciclo) {
+            const payload = window.Util.correcaoViagemPayload(d.ciclo);
+            if (payload) {
+              btn.disabled = true;
               window.dispatchEvent(new CustomEvent('byd:corrigir-conferencia', {
-                detail: { tipo: 'lancar-faltante', correcao }
+                detail: { tipo: 'corrigir-viagem', payload }
               }));
             }
           } else if (btn.dataset.confAcao === 'corrigir-frota' && d.viagem) {
@@ -2589,18 +2591,13 @@ const Cockpit = (() => {
         <span class="kpi-chip ${metaViagensDia > 0 && totalTrips >= metaViagensDia ? 'ok' : 'warn'}">${metaViagensDia > 0 && totalTrips >= metaViagensDia ? 'Meta batida' : 'Em andamento'}</span>
       </article>
       <div class="ritmo-card">
-        <div class="ritmo-title">Ritmo por hora · paletes enviados</div>
+        <div class="ritmo-title">Ritmo por hora · paletes enviados · viagens no topo</div>
         <div class="ritmo-bars">${(() => {
-          const porHora = new Map();
-          dayRecords.forEach((r) => {
-            const d = new Date(r.DataHora || '');
-            if (Number.isNaN(d.getTime())) return;
-            porHora.set(d.getHours(), (porHora.get(d.getHours()) || 0) + (Number(r.Qtd_Enviada) || 0));
-          });
-          const horas = [...porHora.keys()].sort((a, b) => a - b);
+          const { targetDate, targetShift } = getFilters();
+          const horas = window.Util.ritmoPorHora(dayRecords, cachedCiclos(), targetDate, targetShift);
           if (!horas.length) return '<small class="muted-small">Sem envios ainda neste filtro</small>';
-          const max = Math.max(...porHora.values(), 1);
-          return horas.map((h) => `<span class="ritmo-col" title="${h}h · ${porHora.get(h)} paletes"><span class="ritmo-bar" style="height:${Math.max(6, Math.round((porHora.get(h) / max) * 48))}px"></span><small>${h}h</small></span>`).join('');
+          const max = Math.max(...horas.map((h) => h.paletes), 1);
+          return horas.map((h) => `<span class="ritmo-col" title="${h.hora}h · ${h.paletes} paletes · ${h.viagens} viagem(ns)"><span class="ritmo-viagens">${h.viagens}</span><span class="ritmo-bar" style="height:${Math.max(6, Math.round((h.paletes / max) * 48))}px"></span><small>${h.hora}h</small></span>`).join('');
         })()}</div>
       </div>
       `);
@@ -2694,7 +2691,7 @@ const Cockpit = (() => {
 
     const byModel = new Map();
     let grandTotal = 0;
-    dayRecords.forEach((r) => {
+    dayRecords.filter((r) => !window.Util.isCorrecaoConferencia(r)).forEach((r) => {
       const model = normModel(r.Modelo_Base) || 'OUTROS';
       const qty = Number(r.Qtd_Enviada) || 0;
       byModel.set(model, (byModel.get(model) || 0) + qty);
@@ -2767,7 +2764,7 @@ const Cockpit = (() => {
 
     const modelLines = [];
     const byModel = new Map();
-    dayRecords.forEach((r) => {
+    dayRecords.filter((r) => !window.Util.isCorrecaoConferencia(r)).forEach((r) => {
       const m = normModel(r.Modelo_Base) || 'OUTROS';
       byModel.set(m, (byModel.get(m) || 0) + (Number(r.Qtd_Enviada) || 0));
     });
@@ -2814,14 +2811,15 @@ const Cockpit = (() => {
     setFoldSummary('cockpitAuditSummary', `${sorted.length} lançamento(s)`);
     tbody.innerHTML = sorted.map((r) => {
       const isVoid = String(r.Status || '').toUpperCase() === 'ESTORNADO';
+      const correcao = window.Util.isCorrecaoConferencia(r);
       return `<tr>
         <td>${escapeHtml(formatHour(r))}</td>
         <td>${escapeHtml(r.Turno || '')}</td>
-        <td><strong>${escapeHtml(r.Nome_Lote || '')}</strong> · ${escapeHtml(r.Componente || '')} (${escapeHtml(normModel(r.Modelo_Base))})</td>
+        <td>${correcao ? '<strong>Correção de viagem</strong> · sem material' : `<strong>${escapeHtml(r.Nome_Lote || '')}</strong> · ${escapeHtml(r.Componente || '')} (${escapeHtml(normModel(r.Modelo_Base))})`}</td>
         <td><strong>${Number(r.Qtd_Enviada) || 0}</strong></td>
         <td>${escapeHtml(r.Motorista || '')} / ${escapeHtml(r.Frota || '')}</td>
         <td>${escapeHtml(r.Operador || '')}</td>
-        <td><span class="status-tag ${isVoid ? 'void' : 'ok'}">${isVoid ? 'ESTORNADO' : 'ENTREGUE'}</span></td>
+        <td><span class="status-tag ${isVoid ? 'void' : 'ok'}">${isVoid ? 'ESTORNADO' : (correcao ? 'CORRIGIDO' : 'ENTREGUE')}</span></td>
       </tr>`;
     }).join('');
   }

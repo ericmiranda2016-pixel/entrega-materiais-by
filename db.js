@@ -2220,6 +2220,64 @@ const DB = (() => {
         return Array.isArray(rows) && rows.length ? rows[0] : null;
       };
 
+      // Correção da conferência (Eric 14/12 16:26): ciclo sem
+      // lançamento vira viagem na conta do motorista com UM toque,
+      // sem material. Caminho estreito e separado de criar_viagem:
+      // só Suporte/Liderança/Admin, qtd 0, lote/modelo/componente
+      // vazios (trigger de estoque ignora chave vazia), marcador +
+      // auditoria em observacao_auditoria. ID determinístico por
+      // ciclo (CORR-...) torna toque duplo/replay idempotente.
+      if (payload.action === 'corrigir_viagem_conferencia') {
+        assertPermission(
+          session, () => isLeader || isSupport || isAdmin,
+          'Correção de viagem é só para Suporte, Liderança ou Admin Geral.'
+        );
+        const idApontamento = assertTextoObrigatorio(payload.ID_Apontamento, 'O ID da correção');
+        if (!idApontamento.startsWith('CORR-')) {
+          throw apiError('ID de correção inválido.', 'INVALID_INPUT');
+        }
+        const turno = assertTurnoDaSessao(session, payload.Turno);
+        const dataRef = assertTextoObrigatorio(payload.Data_Ref, 'A data da correção');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRef)) {
+          throw apiError('Data da correção inválida.', 'INVALID_INPUT');
+        }
+        const dataHora = assertTextoObrigatorio(payload.DataHora, 'O horário do ciclo');
+        if (Number.isNaN(new Date(dataHora).getTime())) {
+          throw apiError('Horário do ciclo inválido.', 'INVALID_INPUT');
+        }
+        const existente = await fetchApontamento(idApontamento);
+        if (existente) {
+          if (String(existente.status || '').toUpperCase() === 'ESTORNADO') {
+            throw apiError('Esta correção já foi estornada e não pode ser recriada.', 'INVALID_INPUT');
+          }
+          return { ok: true, jaGravada: true, mensagem: 'Correção já estava gravada.' };
+        }
+        await restRequest('apontamentos?on_conflict=id_apontamento', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+          body: [{
+            id_apontamento: idApontamento,
+            id_viagem: String(payload.ID_Viagem || idApontamento),
+            data_hora: dataHora,
+            data_ref: dataRef,
+            hora_ref: assertTextoObrigatorio(payload.Hora_Ref, 'A hora do ciclo'),
+            operador: String(session.Nome || '').trim(),
+            matricula_operador: String(session.Matricula || ''),
+            turno,
+            nome_lote: '',
+            modelo_base: '',
+            componente: '',
+            qtd_enviada: 0,
+            motorista: assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase(),
+            frota: assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase(),
+            status: 'ENTREGUE',
+            motivo_estorno: '',
+            observacao_auditoria: `${window.Util.CORRECAO_MARCADOR} Viagem adicionada ao motorista sem material por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}${payload.Ciclo_Id ? ` · ciclo ${payload.Ciclo_Id}` : ''}`
+          }]
+        });
+        return { ok: true };
+      }
+
       if (['criar_viagem', 'criar_apontamento'].includes(payload.action)) {
         assertPermission(
           session, () => podeOperacao,
@@ -2361,6 +2419,9 @@ const DB = (() => {
         const existente = await fetchApontamento(idApontamento);
         if (!existente) throw apiError('Lançamento não encontrado.', 'NOT_FOUND');
         assertApontamentoDoTurno(existente);
+        if (window.Util.isCorrecaoConferencia(existente)) {
+          throw apiError('Correção de viagem não é editável: ela não tem material. Para desfazer, estorne a correção.', 'INVALID_INPUT');
+        }
         if (String(existente.status || '').toUpperCase() === 'ESTORNADO') {
           throw apiError('Lançamento estornado não pode ser editado. Lance uma nova viagem.', 'INVALID_INPUT');
         }
@@ -3301,6 +3362,7 @@ const DB = (() => {
     const sentByKey = new Map();
     (records || []).forEach((r) => {
       if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
+      if (window.Util.isCorrecaoConferencia(r)) return;
       const key = `${String(r.Modelo_Base || '').trim().toUpperCase()}|${String(r.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}|${String(r.Componente || '').trim().toLocaleLowerCase('pt-BR')}`;
       sentByKey.set(key, (sentByKey.get(key) || 0) + (Number(r.Qtd_Enviada) || 0));
     });
@@ -3329,6 +3391,7 @@ const DB = (() => {
     }
     (lots || []).forEach((lot) => ensure(lot.Nome_Lote, lot.Modelo_Base, lot));
     (records || []).forEach((r) => {
+      if (window.Util.isCorrecaoConferencia(r)) return;
       const progress = ensure(r.Nome_Lote, r.Modelo_Base, null);
       if (recordDateStr(r) === today) progress.MovidoHoje = true;
     });

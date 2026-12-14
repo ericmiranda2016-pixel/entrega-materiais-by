@@ -123,9 +123,6 @@
   let hasStockTracking = stockBalances.length > 0;
   let latestSnapshot = null;
   let tripItems = [];
-  // Correção guiada da conferência: lançamento faltante aguardando
-  // lote/componente/paletes, com frota/motorista/horário do ciclo.
-  let pendingCorrecaoViagem = null;
   let lastSavedTrip = [];
   let adminUsers = [];
   let allResources = DB.getCachedResources();
@@ -1644,6 +1641,7 @@
   function renderHistory() {
     const today = dateRef();
     const history = records.filter((record) =>
+      !window.Util.isCorrecaoConferencia(record) &&
       normalizeDate(record.Data_Ref, record.DataHora, record.Turno) === today &&
       (currentShift() === 'Geral' || turnKey(record.Turno) === turnKey(currentShift()))
     ).sort((a, b) => String(b.DataHora || '').localeCompare(String(a.DataHora || '')));
@@ -2122,16 +2120,10 @@
     const fleet = el('fleetInput').value.trim();
     const allowedDrivers = allowedResourcesForShift('MOTORISTA', currentShift()).map((d) => d.Nome);
     const allowedFleets = allowedResourcesForShift('FROTA', currentShift()).map((f) => f.Nome);
-    // Correção guiada: motorista/frota vêm do ciclo das Frotas e
-    // valem mesmo se o cadastro de recursos do turno divergir.
-    const correcaoAtiva = pendingCorrecaoViagem &&
-      driver === pendingCorrecaoViagem.motorista &&
-      fleet === pendingCorrecaoViagem.frota &&
-      turnKey(currentShift()) === turnKey(pendingCorrecaoViagem.turno);
-    if (!driver || (!allowedDrivers.includes(driver) && !correcaoAtiva)) {
+    if (!driver || !allowedDrivers.includes(driver)) {
       throw new Error('Selecione um motorista cadastrado para este turno.');
     }
-    if (!fleet || (!allowedFleets.includes(fleet) && !correcaoAtiva)) {
+    if (!fleet || !allowedFleets.includes(fleet)) {
       throw new Error('Selecione uma frota cadastrada para este turno.');
     }
     const totals = new Map();
@@ -2150,9 +2142,7 @@
         throw new Error(`O saldo de ${lotName} · ${componentName} mudou. Atualize os dados e revise a viagem.`);
       }
     }
-    const now = correcaoAtiva
-      ? { DataHora: pendingCorrecaoViagem.dataHoraIso, Data_Ref: pendingCorrecaoViagem.dataRef, Hora_Ref: pendingCorrecaoViagem.horaRef }
-      : nowParts();
+    const now = nowParts();
     const tripId = `TR-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
     return {
       action: 'criar_viagem',
@@ -2290,7 +2280,6 @@
         upsertProgressForRecord(record, Number(record.Qtd_Enviada));
       });
       lastSavedTrip = payload.itens;
-      pendingCorrecaoViagem = null;
       tripItems = [];
       quantity = 0;
       persistTripDraft();
@@ -3380,38 +3369,57 @@
   }
 
 
-  // Correção guiada da conferência (Cockpit -> Operação).
-  function prefillSelectValue(selectId, chipsId, value) {
-    const select = el(selectId);
-    if (!select || !value) return;
-    if (![...select.options].some((opt) => opt.value === value)) {
-      select.add(new Option(value, value));
-    }
-    select.value = value;
-    el(chipsId)?.querySelectorAll('.chip').forEach((chip) =>
-      chip.classList.toggle('selected', chip.dataset.choice === value));
-  }
-
-  function iniciarLancamentoFaltante(correcao) {
-    if (!correcao || !window.Util.podeCorrigirConferencia(profile()) || isCoordinator()) return;
-    if (turnKey(currentShift()) !== turnKey(correcao.turno)) {
-      showToast(`Correção é do ${correcao.turno}; seu turno atual é ${currentShift()}. Peça à liderança do turno do ciclo.`, 6000);
+  // Correção da conferência (Eric 14/12 16:26): só Suporte/
+  // Liderança/Admin, um toque + confirmação, sem formulário e sem
+  // material. O registro local entra no cache na hora (divergência
+  // some mesmo se cair na fila offline); ID determinístico evita
+  // duplicar em toque duplo/replay.
+  async function corrigirViagemDireto(payload) {
+    if (!payload || !window.Util.podeCorrigirConferencia(profile()) || isCoordinator()) {
+      refreshViews();
       return;
     }
-    pendingCorrecaoViagem = correcao;
-    mudarAba('operation');
-    // mudarAba pode animar a troca; preencher já e de novo após a
-    // ativação (renderOperationResources preserva a seleção).
-    const preencher = () => {
-      renderOperationResources();
-      prefillSelectValue('driverInput', 'driverChips', correcao.motorista);
-      prefillSelectValue('fleetInput', 'fleetChips', correcao.frota);
-      persistTripDraft();
+    const ok = window.confirm(
+      `Adicionar esta viagem à conta de ${payload.Motorista} (frota ${payload.Frota})?\n` +
+      'Sem material e sem paletes — só corrige a conferência e a viagem conta para o motorista.'
+    );
+    if (!ok) { refreshViews(); return; }
+    const record = {
+      ID_Apontamento: payload.ID_Apontamento,
+      ID_Viagem: payload.ID_Viagem,
+      DataHora: payload.DataHora,
+      Data_Ref: payload.Data_Ref,
+      Hora_Ref: payload.Hora_Ref,
+      Operador: currentOperator(),
+      Turno: payload.Turno,
+      Nome_Lote: '',
+      Modelo_Base: '',
+      Componente: '',
+      Qtd_Enviada: 0,
+      Motorista: payload.Motorista,
+      Frota: payload.Frota,
+      Status: 'ENTREGUE',
+      Motivo_Estorno: '',
+      Observacao_Auditoria: `${window.Util.CORRECAO_MARCADOR} Viagem adicionada ao motorista sem material`
     };
-    preencher();
-    setTimeout(preencher, 220);
-    showToast(`Viagem faltante: frota ${correcao.frota} · ${correcao.motorista} · ${correcao.horaRef.slice(0, 5)}. Complete lote, componente e paletes e grave a viagem.`, 7000);
-    setTimeout(() => scrollToEmptyTarget('activeLotSelect'), 260);
+    let fila = false;
+    try {
+      await DB.sendOrQueue(payload);
+    } catch (error) {
+      if (!queued(payload)) {
+        if (!goToLoginIfUnauthorized(error)) {
+          showToast(error.message || 'Não foi possível corrigir a viagem.', 6000);
+        }
+        refreshViews();
+        return;
+      }
+      fila = true;
+    }
+    addRecordToCache(record);
+    refreshViews();
+    showToast(fila
+      ? `Correção na fila offline: viagem de ${payload.Motorista} (frota ${payload.Frota}) entra ao reconectar.`
+      : `Corrigido: viagem adicionada à conta de ${payload.Motorista} (frota ${payload.Frota}), sem material.`, 6000);
   }
 
   async function corrigirFrotaLancamento(viagem, novaFrota) {
@@ -3979,20 +3987,9 @@
       else if (action === 'focus-resource') scrollToEmptyTarget('resourceName');
       else if (action === 'focus-stock-lot') scrollToEmptyTarget('estLotSelect');
     });
-    // Trocar motorista/frota cancela a correção guiada pendente:
-    // lançamento normal volta a nascer com o horário atual.
-    ['driverInput', 'fleetInput'].forEach((id) => {
-      el(id)?.addEventListener('change', () => {
-        if (pendingCorrecaoViagem &&
-            (el('driverInput').value !== pendingCorrecaoViagem.motorista ||
-             el('fleetInput').value !== pendingCorrecaoViagem.frota)) {
-          pendingCorrecaoViagem = null;
-        }
-      });
-    });
     window.addEventListener('byd:corrigir-conferencia', (event) => {
       const detail = event.detail || {};
-      if (detail.tipo === 'lancar-faltante') iniciarLancamentoFaltante(detail.correcao);
+      if (detail.tipo === 'corrigir-viagem') corrigirViagemDireto(detail.payload);
       else if (detail.tipo === 'corrigir-frota') corrigirFrotaLancamento(detail.viagem, detail.novaFrota);
     });
     window.addEventListener('byd:fila-offline-erro', (event) => {

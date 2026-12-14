@@ -251,6 +251,48 @@
     return { lancadas: lancadas, apoio: apoio, total: lancadas + apoio };
   }
 
+  // Ritmo por hora do Cockpit (pedido do Eric 14/12/2026): paletes
+  // enviados por hora (base atual do gráfico = apontamentos do
+  // filtro) + número de viagens feitas naquela hora em cima da
+  // barra. Viagem = ID_Viagem distinto (itens da mesma viagem não
+  // contam de novo; viagem com itens em horas diferentes conta na
+  // hora do primeiro item), mais apoio concluído na hora em que o
+  // ciclo fechou — mesma base de contarViagensMeta, sem duplicar
+  // operador x motorista. Correção de conferência é apontamento
+  // qtd 0: conta a viagem, não soma paletes. Ordem operacional:
+  // 23h vem antes de 00h (Turno C atravessa a meia-noite).
+  function ritmoPorHora(dayRecords, ciclos, targetDate, targetShift) {
+    var porHora = new Map();
+    var ensure = function (h) {
+      if (!porHora.has(h)) porHora.set(h, { hora: h, paletes: 0, viagens: 0 });
+      return porHora.get(h);
+    };
+    var primeiraHoraViagem = new Map();
+    (dayRecords || []).forEach(function (r, idx) {
+      var d = new Date((r && r.DataHora) || '');
+      if (Number.isNaN(d.getTime())) return;
+      ensure(d.getHours()).paletes += Number(r.Qtd_Enviada) || 0;
+      var id = String(r.ID_Viagem || r.ID_Apontamento || ('sem-id:' + idx));
+      if (!primeiraHoraViagem.has(id) || d < primeiraHoraViagem.get(id)) {
+        primeiraHoraViagem.set(id, d);
+      }
+    });
+    primeiraHoraViagem.forEach(function (d) { ensure(d.getHours()).viagens += 1; });
+    (ciclos || []).forEach(function (c) {
+      if (!isCicloApoio(c)
+        || String(c.status || '').toUpperCase() !== 'CONCLUIDA'
+        || c.data_ref !== targetDate
+        || (targetShift !== 'ALL' && normTurn(c.turno) !== targetShift)) return;
+      var d = new Date(c.fim_entrega || c.fim_retorno || c.inicio_carregamento || '');
+      if (!Number.isNaN(d.getTime())) ensure(d.getHours()).viagens += 1;
+    });
+    return [...porHora.values()].sort(function (a, b) {
+      var ka = a.hora < 12 ? a.hora + 24 : a.hora;
+      var kb = b.hora < 12 ? b.hora + 24 : b.hora;
+      return ka - kb;
+    });
+  }
+
   /* ---- Conferência de viagens (14/12/2026) ----
      Amarração ciclo do motorista x viagem do operador, só leitura.
      Viagem de apoio nasce conferida (lançada pelo motorista).
@@ -307,7 +349,7 @@
         v = {
           id: id, frota: normFrota(r.Frota), motorista: normNome(r.Motorista),
           turno: normTurn(r.Turno), dataRef: dataRef, horarioMs: ms,
-          paletes: 0, itens: []
+          paletes: 0, itens: [], correcao: isCorrecaoConferencia(r)
         };
         viagensMap.set(id, v);
       }
@@ -431,6 +473,9 @@
 
     viagensConferiveis.forEach(function (v) {
       if (viagensUsadas.has(v.id)) return;
+      // Correção órfã (ciclo sumiu/estornou) não vira divergência
+      // nova: ela não é lançamento do operador.
+      if (v.correcao) return;
       var emCurso = ciclosEmCurso.some(function (c) {
         return c.frota === v.frota && c.inicioMs !== null &&
           v.horarioMs >= c.inicioMs - JANELA_ANTES;
@@ -555,30 +600,52 @@
     return Object.values(porNome);
   }
 
-  /* ---- Correção guiada da conferência (14/12/2026) ----
-     Pacote aprovado pelo Eric: divergência não fica só visível.
-     Ciclo sem lançamento -> lançamento faltante nasce com frota,
-     motorista e horário do ciclo (fim da entrega, dentro da
-     janela -30/+60 min do confronto), operador completa
-     lote/componente/paletes no formulário normal da Operação.
+  /* ---- Correção da conferência (14/12/2026, ajuste do Eric) ----
+     Correção fica SÓ com Suporte, Liderança e Admin. Ciclo sem
+     lançamento: um toque + confirmação adiciona a viagem na conta
+     do motorista, SEM formulário de lote/componente/paletes e SEM
+     contabilizar material. Registro = apontamento de correção com
+     qtd 0, lote/modelo/componente vazios e marcador em
+     observacao_auditoria (sem migração): casa com o ciclo na
+     conferência (mesma frota, horário do fim do ciclo), conta 1
+     viagem conferida e 0 paletes, não mexe em lote/estoque/saldo.
+     ID determinístico por ciclo: toque duplo/replay não duplica.
      Lançamento sem ciclo -> corrigir a frota de TODOS os itens da
-     viagem reutilizando editar_apontamento (auditoria já grava
-     quem editou). Coordenador/estoquista/motorista não corrigem. */
+     viagem reutilizando editar_apontamento. Operador, estoquista,
+     motorista e Coordenador NÃO corrigem. */
+  var CORRECAO_MARCADOR = '[CORRECAO_CONFERENCIA]';
+  function isCorrecaoConferencia(record) {
+    if (!record) return false;
+    var obs = String(record.Observacao_Auditoria || record.observacao_auditoria || '');
+    if (obs.indexOf(CORRECAO_MARCADOR) === 0) return true;
+    var qtd = Number(record.Qtd_Enviada ?? record.qtd_enviada) || 0;
+    return qtd === 0 &&
+      !String(record.Nome_Lote || record.nome_lote || '').trim() &&
+      !String(record.Modelo_Base || record.modelo_base || '').trim() &&
+      String(record.ID_Apontamento || record.id_apontamento || '').indexOf('CORR-') === 0;
+  }
   function podeCorrigirConferencia(perfil) {
-    return ['OPERADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL']
+    return ['LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL']
       .includes(String(perfil || '').toUpperCase());
   }
-  function correcaoLancamentoFaltante(ciclo) {
+  function correcaoViagemPayload(ciclo) {
     if (!ciclo || !ciclo.frota || ciclo.fimMs === null || ciclo.fimMs === undefined) return null;
     var d = new Date(ciclo.fimMs);
     var p = function (n) { return String(n).padStart(2, '0'); };
+    var dataRef = ciclo.dataRef || operationalDate(ciclo.turno, d, 9);
+    var base = String(ciclo.id || (normFrota(ciclo.frota) + '-' + dataRef + '-' + ciclo.fimMs))
+      .replace(/[^A-Za-z0-9_-]/g, '-');
     return {
-      frota: normFrota(ciclo.frota),
-      motorista: normNome(ciclo.motorista),
-      turno: normTurn(ciclo.turno),
-      dataRef: ciclo.dataRef || operationalDate(ciclo.turno, d, 9),
-      dataHoraIso: d.toISOString(),
-      horaRef: p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+      action: 'corrigir_viagem_conferencia',
+      ID_Apontamento: 'CORR-' + base,
+      ID_Viagem: 'CORR-' + base,
+      Ciclo_Id: String(ciclo.id || ''),
+      Frota: normFrota(ciclo.frota),
+      Motorista: normNome(ciclo.motorista),
+      Turno: normTurn(ciclo.turno),
+      Data_Ref: dataRef,
+      DataHora: d.toISOString(),
+      Hora_Ref: p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
     };
   }
   function correcaoFrotaPayloads(viagem, novaFrota) {
@@ -620,11 +687,14 @@
     APOIO_DESTINO: APOIO_DESTINO,
     isCicloApoio: isCicloApoio,
     contarViagensMeta: contarViagensMeta,
+    ritmoPorHora: ritmoPorHora,
     conferirViagens: conferirViagens,
     resumoViagensConferidas: resumoViagensConferidas,
     motoristasDisponiveisRelatorio: motoristasDisponiveisRelatorio,
+    CORRECAO_MARCADOR: CORRECAO_MARCADOR,
+    isCorrecaoConferencia: isCorrecaoConferencia,
     podeCorrigirConferencia: podeCorrigirConferencia,
-    correcaoLancamentoFaltante: correcaoLancamentoFaltante,
+    correcaoViagemPayload: correcaoViagemPayload,
     correcaoFrotaPayloads: correcaoFrotaPayloads
   };
 })();
