@@ -376,6 +376,42 @@
       border-bottom:1px solid var(--hairline);vertical-align:top}
     .audit-table td:nth-child(4),.data-table td.num{text-align:right;font-weight:700}
     .cockpit-actions-wrap{display:flex;gap:8px;flex-wrap:wrap}
+    /* Frotas: durações HH:MM com largura fixa e grade simétrica no celular */
+    .frota-time-value{font-variant-numeric:tabular-nums;white-space:nowrap}
+    .frota-kpi-times{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:6px;text-align:center}
+    .frota-kpi-times>span{display:grid;gap:1px;min-width:0;font-size:11px;white-space:nowrap}
+    .frota-kpi-times strong{font-size:12.5px;color:var(--text);font-variant-numeric:tabular-nums}
+    .lead-time-list{display:grid;gap:8px;margin-top:10px;font-size:13px;font-variant-numeric:tabular-nums}
+    .lead-time-head,.lead-time-row{display:grid;align-items:center;gap:8px;
+      grid-template-columns:34px minmax(130px,1.5fr) 76px repeat(5,minmax(58px,.75fr)) 76px minmax(104px,1fr)}
+    .lead-time-head{padding:0 10px;font-family:var(--font-mono);font-size:11px;letter-spacing:.05em;
+      text-transform:uppercase;color:var(--muted)}
+    .lead-time-head>span:nth-child(n+3){text-align:center}
+    .lead-time-row{padding:10px;border:1px solid var(--hairline);border-radius:10px;background:var(--surface-2)}
+    .lead-time-row>*{min-width:0}
+    .lead-time-pos,.lead-time-trips,.lead-time-cell,.lead-time-delays{text-align:center;white-space:nowrap}
+    .lead-time-name{overflow-wrap:anywhere;line-height:1.25}
+    .lead-time-trips{display:grid;gap:1px}
+    .lead-time-trips small{font-size:10.5px;color:var(--muted);white-space:nowrap}
+    .lead-time-cell small,.lead-time-delays small{display:none}
+    .lead-time-status{display:flex;justify-content:flex-end}
+    .lead-time-status .status-tag{white-space:nowrap}
+    @media (max-width:720px){
+      .lead-time-head{display:none}
+      .lead-time-row{grid-template-columns:repeat(5,minmax(0,1fr));gap:8px 6px;padding:10px;
+        grid-template-areas:"pos name name trips trips" "status status delays delays delays" "carreg saida descarga retorno ciclo"}
+      .lead-time-pos{grid-area:pos;text-align:left}
+      .lead-time-name{grid-area:name}
+      .lead-time-trips{grid-area:trips;text-align:right;justify-items:end}
+      .lead-time-status{grid-area:status;justify-content:flex-start}
+      .lead-time-status .status-tag{font-size:10.5px;padding:4px 7px}
+      .lead-time-delays{grid-area:delays;display:flex;align-items:center;justify-content:flex-end;gap:6px;text-align:right}
+      .lead-time-cell{display:grid;gap:2px;padding-top:8px;border-top:1px solid var(--hairline);font-size:13px}
+      .lead-time-cell small,.lead-time-delays small{display:block;font-family:var(--font-mono);font-size:9px;
+        letter-spacing:.03em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+      .lt-carreg{grid-area:carreg}.lt-saida{grid-area:saida}.lt-descarga{grid-area:descarga}
+      .lt-retorno{grid-area:retorno}.lt-ciclo{grid-area:ciclo}
+    }
 
     /* ---------- Frotas / SLA ---------- */
     .sla-pill{display:inline-flex;align-items:center;gap:8px;padding:4px 8px;border-radius:6px;
@@ -840,7 +876,7 @@
     .u-d067ad81{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px;font-size:.82rem}
     .u-d11cf8d4{margin-top: 12px; display: block}
     .u-d1e949d3{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
-    .u-d356fef0{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;margin-top:12px}
+    .u-d356fef0{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:12px;margin-top:12px}
     .u-d4316970{margin-top:8px}
     .u-d51702bf{margin-bottom:8px}
     .u-d5254e7b{grid-template-columns: repeat(2, minmax(0, 1fr))}
@@ -865,7 +901,7 @@
     .u-eed0e3d9{margin-top:10px;padding:8px 10px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-size:.8rem}
     .u-f005b881{margin-top:2px}
     .u-f298c1e4{font-size:1.12rem;letter-spacing:-0.01em}
-    .u-f3b356f0{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center}
+    .u-f3b356f0{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;text-align:center}
     .u-f580140e{margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.04);font-size:.88rem}
     .u-f6e3d7fe{text-align:right}
     .u-fd91441e{font-size:1rem}

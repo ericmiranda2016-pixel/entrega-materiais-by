@@ -304,19 +304,26 @@ const Frota = (() => {
     return `${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
-  function formatSecondsMMSS(totalSeconds) {
-    const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = sec % 60;
+  // Durações da aba Frotas sempre em HH:MM (largura fixa, igual aos
+  // horários acima dos cards), sem mudar nenhum cálculo em minutos.
+  function formatDurationHM(totalMinutes) {
+    if (totalMinutes === null || totalMinutes === undefined || totalMinutes === '') return '--:--';
+    const min = Math.max(0, Math.round(Number(totalMinutes) || 0));
     const p = (n) => String(n).padStart(2, '0');
-    return h > 0 ? `${p(h)}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+    return `${p(Math.floor(min / 60))}:${p(min % 60)}`;
+  }
+
+  // Contador do ciclo/etapa também em HH:MM decorrido (ex.: 180 min
+  // corridos viram 03:00), nunca minutos:segundos nem minutos soltos.
+  function formatSecondsHM(totalSeconds) {
+    const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    return formatDurationHM(Math.floor(sec / 60));
   }
 
   function formatElapsed(isoStart, offsetSec = 0) {
     const ms = Date.now() - new Date(isoStart || '').getTime();
     const baseSec = Number.isNaN(ms) || ms < 0 ? 0 : Math.floor(ms / 1000);
-    return formatSecondsMMSS(baseSec + (Number(offsetSec) || 0));
+    return formatSecondsHM(baseSec + (Number(offsetSec) || 0));
   }
 
   function elapsedSeconds(isoStart) {
@@ -460,7 +467,7 @@ const Frota = (() => {
     if (newlyExceeded) {
       playBottleneckBeep();
       toast(
-        `ALERTA GARGALO (+${CYCLE_SLA_LIMIT_MIN}m): ${newlyExceeded.frota.frota} (${newlyExceeded.frota.motorista_atual || 'Motorista'}) atingiu ${newlyExceeded.cycle.totalMin} min!`,
+        `ALERTA GARGALO (+${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}): ${newlyExceeded.frota.frota} (${newlyExceeded.frota.motorista_atual || 'Motorista'}) atingiu ${formatDurationHM(newlyExceeded.cycle.totalMin)}!`,
         6000
       );
     }
@@ -534,13 +541,13 @@ const Frota = (() => {
         </div>
       </article>`;
     }
-    const sub = `Saída ${att.transitoMin}m + Descarga ${att.descargaMin}m + Retorno ${att.retornoMin}m · Maior retenção: ${esc(att.bottleneckStage)}`;
+    const sub = `Saída ${formatDurationHM(att.transitoMin)} + Descarga ${formatDurationHM(att.descargaMin)} + Retorno ${formatDurationHM(att.retornoMin)} · Maior retenção: ${esc(att.bottleneckStage)}`;
     if (att.kind === 'critical') {
       return `<article class="card card-hero attention-strip attention-critical">
         <div class="attention-strip-inner">
           <div>
             <div class="u-97a34db3">${esc(label)}</div>
-            <strong class="u-fd91441e">${iconSvg('siren', 18)} Frota ${esc(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${esc(att.motorista)}</strong>
+            <strong class="u-fd91441e">${iconSvg('siren', 18)} Frota ${esc(att.frota)} a ${formatDurationHM(att.totalMin)} — ${formatDurationHM(att.overMin)} acima do limite · ${esc(att.motorista)}</strong>
             <div class="u-00ac3a03">${sub}</div>
           </div>
           <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
@@ -551,7 +558,7 @@ const Frota = (() => {
       <div class="attention-strip-inner">
         <div>
           <div class="u-97a34db3">${esc(label)}</div>
-          <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Frota ${esc(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${esc(att.motorista)}</strong>
+          <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Frota ${esc(att.frota)} a ${formatDurationHM(att.totalMin)} do limite — faltam ${formatDurationHM(att.minLeft)} · ${esc(att.motorista)}</strong>
           <div class="u-00ac3a03">${sub}</div>
         </div>
         <button type="button" class="button" data-attention-action="frota">Ver frota</button>
@@ -1404,7 +1411,7 @@ const Frota = (() => {
         <div class="pending-track u-cca18063"><span style="width:${pctMeta}%"></span></div>
         <div class="u-2f5a90a2">
           <span>Ranking: <strong>${myRankPos > 0 ? `${myRankPos}º lugar` : '--'}</strong></span>
-          <span>Média: <strong>${myStats.avgTotal !== null ? `${myStats.avgTotal} min` : '--'}</strong></span>
+          <span>Média: <strong>${myStats.avgTotal !== null ? formatDurationHM(myStats.avgTotal) : '--:--'}</strong></span>
           <span>Ocorrências: <strong>${myStats.ocorrencias || 0}</strong></span>
         </div>`
     ) + foldHtml(
@@ -1425,7 +1432,7 @@ const Frota = (() => {
                 <div>
                   <strong>${medal} ${esc(r.motorista)}</strong>
                   <div class="u-bd4371a2">
-                    ${r.avgTotal !== null ? `Média: ${r.avgTotal} min` : 'Sem ciclo fechado'}
+                    ${r.avgTotal !== null ? `Média: ${formatDurationHM(r.avgTotal)}` : 'Sem ciclo fechado'}
                     ${r.emCurso > 0 ? ` · ${iconSvg('package', 12)} ${r.emCurso} em curso` : ''}
                     ${r.ocorrencias > 0 ? ` · ${iconSvg('triangle-alert', 12)} ${r.ocorrencias}` : ''}
                   </div>
@@ -1813,7 +1820,7 @@ const Frota = (() => {
 
       const viagensFeitas = myStats?.concluidas ?? 0;
       const metaTurno = myMeta ?? 6;
-      const mediaTxt = myStats?.avgTotal !== null ? ` · Média ${myStats.avgTotal}m` : '';
+      const mediaTxt = myStats?.avgTotal !== null ? ` · Média ${formatDurationHM(myStats.avgTotal)}` : '';
       const summaryMsg = `🅿️ Turno encerrado (${viagensFeitas}/${metaTurno} viagens${mediaTxt}). ${currentFrota.frota} em ${local}.`;
 
       runAction(
@@ -1965,7 +1972,7 @@ const Frota = (() => {
               ${criticalFrotas.map((r) => `
                 <div>
 - <strong>${esc(r.frotaObj.frota)}</strong> (${esc(r.frotaObj.motorista_atual || 'Motorista')}):
-                  <strong>${r.cycle.totalMin} min</strong> (Saída ${r.cycle.transitoMin}m + Desc. ${r.cycle.descargaMin}m + Ret. ${r.cycle.retornoMin}m) — Maior retenção: <strong>${esc(r.cycle.bottleneckStage)}</strong>.
+                  <strong>${formatDurationHM(r.cycle.totalMin)}</strong> (Saída ${formatDurationHM(r.cycle.transitoMin)} + Desc. ${formatDurationHM(r.cycle.descargaMin)} + Ret. ${formatDurationHM(r.cycle.retornoMin)}) — Maior retenção: <strong>${esc(r.cycle.bottleneckStage)}</strong>.
                 </div>
               `).join('')}
             </div>
@@ -1983,8 +1990,8 @@ const Frota = (() => {
             <h3 class="card-title">${iconSvg('siren', 18)} Cobrar & Justificar — ${esc(state.delayModalTarget.frota)}</h3>
             <p class="card-sub">
               Motorista: <strong>${esc(state.delayModalTarget.motorista)}</strong> ·
-              Total: <strong>${state.delayModalTarget.totalMin} min</strong>
-              (Saída ${state.delayModalTarget.transitoMin}m + Desc. ${state.delayModalTarget.descargaMin}m + Ret. ${state.delayModalTarget.retornoMin}m)
+              Total: <strong>${formatDurationHM(state.delayModalTarget.totalMin)}</strong>
+              (Saída ${formatDurationHM(state.delayModalTarget.transitoMin)} + Desc. ${formatDurationHM(state.delayModalTarget.descargaMin)} + Ret. ${formatDurationHM(state.delayModalTarget.retornoMin)})
             </p>
           </div>
           <button type="button" id="btnCloseDelayModal" class="button">Fechar</button>
@@ -2021,7 +2028,7 @@ const Frota = (() => {
         <div class="card-header">
           <div>
             <h2 class="card-title">${iconSvg('truck', 18)} Controle de Frotas & Radar de Gargalos · ${esc(shiftScopeLabel)}</h2>
-            <p class="card-sub">Monitoramento mobile da soma: <strong>1. Saída + 2. Descarga + 3. Retorno</strong> (Limite: ${CYCLE_SLA_LIMIT_MIN}m).</p>
+            <p class="card-sub">Monitoramento mobile da soma: <strong>1. Saída + 2. Descarga + 3. Retorno</strong> (Limite: ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}).</p>
           </div>
           <button type="button" id="btnToggleFrotaSound" class="button ${state.soundEnabled ? 'button-cyan' : 'button-ghost'} u-bb0425a5">
             ${iconSvg(state.soundEnabled ? 'bell' : 'bell-off', 16)} ${state.soundEnabled ? 'Som: ON' : 'Som: OFF'}
@@ -2071,8 +2078,8 @@ const Frota = (() => {
         ${(() => {
           const ativas = criticalFrotas.length + warnFrotas.length + okActiveFrotas.length;
           const pct = ativas ? Math.round((okActiveFrotas.length / ativas) * 100) : 100;
-          const estado = criticalFrotas.length ? ['danger','Frota atrasada', `${criticalFrotas.length} frota(s) acima do SLA de 50 min`]
-            : warnFrotas.length ? ['warn','Atenção ao ciclo', `${warnFrotas.length} frota(s) perto do limite de 50 min`]
+          const estado = criticalFrotas.length ? ['danger','Frota atrasada', `${criticalFrotas.length} frota(s) acima do SLA de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}`]
+            : warnFrotas.length ? ['warn','Atenção ao ciclo', `${warnFrotas.length} frota(s) perto do limite de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}`]
             : ['ok','Frotas no prazo', ativas ? 'Todas as frotas em ciclo dentro do SLA' : 'Nenhuma frota em ciclo agora'];
           return `<div class="semaforo-turno ${estado[0]}">
             <span class="semaforo-dot" aria-hidden="true"></span>
@@ -2088,9 +2095,9 @@ const Frota = (() => {
         </article>
         <article class="kpi-card">
           <div class="kpi-head"><div class="kpi-label">Ciclo Médio</div><span class="kpi-tile">${iconSvg('timer', 16)}</span></div>
-          <div class="kpi-value">${stats.avgCycleMin} min</div>
-          <span class="kpi-chip ${stats.avgCycleMin > 50 ? 'danger' : stats.avgCycleMin >= 40 ? 'warn' : 'ok'}">${stats.avgCycleMin > 50 ? 'Acima do SLA' : 'Meta ≤ 50 min'}</span>
-          <div class="kpi-sub">Saída: ${stats.avgTransitMin}m · Desc: ${stats.avgUnloadMin}m · Ret: ${stats.avgReturnMin}m</div>
+          <div class="kpi-value frota-time-value">${formatDurationHM(stats.avgCycleMin)}</div>
+          <span class="kpi-chip ${stats.avgCycleMin > 50 ? 'danger' : stats.avgCycleMin >= 40 ? 'warn' : 'ok'}">${stats.avgCycleMin > 50 ? 'Acima do SLA' : `Meta ≤ ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}`}</span>
+          <div class="kpi-sub frota-kpi-times"><span>Saída<strong>${formatDurationHM(stats.avgTransitMin)}</strong></span><span>Desc.<strong>${formatDurationHM(stats.avgUnloadMin)}</strong></span><span>Ret.<strong>${formatDurationHM(stats.avgReturnMin)}</strong></span></div>
         </article>
         <article class="kpi-card">
           <div class="kpi-head"><div class="kpi-label">Viagens · ${frotas.length} frotas</div><span class="kpi-tile">${iconSvg('truck', 16)}</span></div>
@@ -2141,9 +2148,9 @@ const Frota = (() => {
 
             const slaPillHtml = cycle.isTrackedCycle
               ? (cycle.severity === 'CRITICAL'
-                ? `<span class="sla-pill u-22229dd7"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATRASADO +${cycle.totalMin - CYCLE_SLA_LIMIT_MIN}m</span>`
+                ? `<span class="sla-pill u-22229dd7"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATRASADO +${formatDurationHM(cycle.totalMin - CYCLE_SLA_LIMIT_MIN)}</span>`
                 : (cycle.severity === 'WARN'
-                  ? `<span class="sla-pill u-17996e89"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATENÇÃO (${cycle.totalMin}m)</span>`
+                  ? `<span class="sla-pill u-17996e89"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> ATENÇÃO (${formatDurationHM(cycle.totalMin)})</span>`
                   : `<span class="sla-pill u-7c9fd284"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> NO PRAZO</span>`))
               : '';
 
@@ -2151,30 +2158,30 @@ const Frota = (() => {
             const threeStagesBlockHtml = cycle.isTrackedCycle ? `
               <div class="u-c53228ba">
                 <div class="u-a719ec1b">
-                  <span class="u-347f9765">Ciclo Total (Meta ≤ ${CYCLE_SLA_LIMIT_MIN}m)</span>
+                  <span class="u-347f9765">Ciclo Total (Meta ≤ ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)})</span>
                   <div class="sla-ring sla-ring-${cycle.severity.toLowerCase()}" data-sla-ring="${esc(f.etapa_inicio)}" data-sla-offset="${cycle.priorSec}">
                     <svg class="sla-ring-svg" viewBox="0 0 104 104" aria-hidden="true">
                       <circle class="sla-ring-track" cx="52" cy="52" r="46"></circle>
                       <circle class="sla-ring-progress" cx="52" cy="52" r="46" stroke-dasharray="289.03" stroke-dashoffset="${slaRingOffset(cycle.pctSla)}"></circle>
                     </svg>
-                    <strong class="sla-ring-time" data-frota-timer="${esc(f.etapa_inicio)}" data-frota-offset="${cycle.priorSec}">${formatSecondsMMSS(cycle.totalSec)}</strong>
+                    <strong class="sla-ring-time" data-frota-timer="${esc(f.etapa_inicio)}" data-frota-offset="${cycle.priorSec}">${formatSecondsHM(cycle.totalSec)}</strong>
                   </div>
                 </div>
 
                 <div class="u-f3b356f0">
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'EM_ROTA' ? 'var(--warning)' : 'var(--border)'}">
                     <div class="u-1c537ee2">1. SAÍDA</div>
-                    <strong class="u-58180d3d">${cycle.transitoMin} min</strong>
+                    <strong class="u-58180d3d frota-time-value">${formatDurationHM(cycle.transitoMin)}</strong>
                     <div class="pending-track u-ac9513a3"><span style="width:${Math.min(100, Math.round((cycle.transitoMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:var(--warning)"></span></div>
                   </div>
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'DESCARREGANDO' ? 'var(--byd-blue-text)' : 'var(--border)'}">
                     <div class="u-1c537ee2">2. DESCARGA</div>
-                    <strong style="font-size:.88rem;color:${cycle.descargaMin >= 25 ? 'var(--danger-text)' : 'inherit'}">${cycle.descargaMin} min</strong>
+                    <strong class="frota-time-value" style="font-size:.88rem;color:${cycle.descargaMin >= 25 ? 'var(--danger-text)' : 'inherit'}">${formatDurationHM(cycle.descargaMin)}</strong>
                     <div class="pending-track u-ac9513a3"><span style="width:${Math.min(100, Math.round((cycle.descargaMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:var(--byd-blue-text)"></span></div>
                   </div>
                   <div style="padding:6px 4px;border-radius:8px;background:var(--surface);border:1px solid ${f.status === 'RETORNANDO' ? 'var(--byd-cyan-text)' : 'var(--border)'}">
                     <div class="u-1c537ee2">3. RETORNO</div>
-                    <strong class="u-58180d3d">${cycle.retornoMin} min</strong>
+                    <strong class="u-58180d3d frota-time-value">${formatDurationHM(cycle.retornoMin)}</strong>
                     <div class="pending-track u-ac9513a3"><span style="width:${Math.min(100, Math.round((cycle.retornoMin / CYCLE_SLA_LIMIT_MIN) * 100))}%;background:var(--byd-cyan-text)"></span></div>
                   </div>
                 </div>
@@ -2261,7 +2268,7 @@ const Frota = (() => {
 
       <details class="card cockpit-fold u-8b81daf2" data-fold-id="gestao-atrasadas"${state.openFolds.has('gestao-atrasadas') ? ' open' : ''}>
         <summary>
-          <span class="cockpit-fold-title">${iconSvg('siren', 18)} Viagens Encerradas Acima de ${CYCLE_SLA_LIMIT_MIN} min</span>
+          <span class="cockpit-fold-title">${iconSvg('siren', 18)} Viagens Encerradas Acima de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}</span>
           <span class="cockpit-fold-summary${stats.delayedTrips.length ? ' fold-summary-danger' : ''}">${stats.delayedTrips.length} viagem(ns)</span>
           ${FOLD_CHEVRON}
         </summary>
@@ -2273,10 +2280,10 @@ const Frota = (() => {
               <div class="u-8a97b50f">
                 <div class="u-0ac045cc">
                   <strong>${iconSvg('truck', 14)} ${esc(dt.frota)} · ${iconSvg('hard-hat', 14)} ${esc(dt.motorista)}</strong>
-                  <span class="status-tag void">Total: ${dt.total} min</span>
+                  <span class="status-tag void">Total: ${formatDurationHM(dt.total)}</span>
                 </div>
                 <div class="u-e23251a8">
-                  Rota: <strong>${esc(dt.rota)}</strong> · Etapas: Saída <strong>${dt.transito}m</strong> + Desc. <strong>${dt.descarga}m</strong> + Ret. <strong>${dt.retorno}m</strong>
+                  Rota: <strong>${esc(dt.rota)}</strong> · Etapas: Saída <strong>${formatDurationHM(dt.transito)}</strong> + Desc. <strong>${formatDurationHM(dt.descarga)}</strong> + Ret. <strong>${formatDurationHM(dt.retorno)}</strong>
                 </div>
                 <div class="u-5b71a412">
                   Gargalo principal: <strong>${esc(dt.maiorEtapa)}</strong>
@@ -2296,45 +2303,33 @@ const Frota = (() => {
           ${FOLD_CHEVRON}
         </summary>
         <div class="cockpit-fold-body">
-        <div class="table-wrap u-5371db16">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Pos.</th>
-                <th>Motorista</th>
-                <th>Viagens</th>
-                <th>Carreg.</th>
-                <th>1. Saída</th>
-                <th>2. Descarga</th>
-                <th>3. Retorno</th>
-                <th>Ciclo (3 Etapas)</th>
-                <th>Atrasos ≥50m</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${stats.ranking.length ? stats.ranking.map((r, i) => {
-                const rowMeta = r.meta || stats.meta;
-                return `
-                <tr>
-                  <td><strong>${i + 1}º</strong></td>
-                  <td><strong>${esc(r.motorista)}</strong></td>
-                  <td><strong>${r.concluidas}/${rowMeta}</strong>${r.emCurso > 0 ? ` <small>(+${r.emCurso} em curso)</small>` : ''}</td>
-                  <td>${r.avgCarreg !== null ? `${r.avgCarreg} min` : '--'}</td>
-                  <td>${r.avgTransito !== null ? `${r.avgTransito} min` : '--'}</td>
-                  <td>${r.avgDescarga !== null ? `${r.avgDescarga} min` : '--'}</td>
-                  <td>${r.avgRetorno !== null ? `${r.avgRetorno} min` : '--'}</td>
-                  <td><strong>${r.avgTotal !== null ? `${r.avgTotal} min` : '--'}</strong></td>
-                  <td>${r.atrasos50 > 0 ? `<span class="u-fe5f684b">${iconSvg('siren', 12)} ${r.atrasos50}</span>` : '0'}</td>
-                  <td>
-                    <span class="status-tag ${r.concluidas >= rowMeta ? 'ok' : ''}">
-                      ${r.concluidas >= rowMeta ? 'META BATIDA' : (r.concluidas > 0 || r.emCurso > 0 ? 'EM ANDAMENTO' : 'AGUARDANDO')}
-                    </span>
-                  </td>
-                </tr>`;
-              }).join('') : '<tr><td colspan="10"><div class="empty-state"><strong class="empty-state-title">Sem motoristas</strong><p class="empty-state-text">Sem motoristas cadastrados neste filtro.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div></td></tr>'}
-            </tbody>
-          </table>
+        <div class="lead-time-list" role="table" aria-label="Lead Time por motorista em horas e minutos">
+          <div class="lead-time-head" role="row">
+            <span>Pos.</span><span>Motorista</span><span>Viagens</span>
+            <span>Carreg.</span><span>1. Saída</span><span>2. Descarga</span><span>3. Retorno</span><span>Ciclo</span>
+            <span>Atrasos ≥${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}</span><span>Status</span>
+          </div>
+          ${stats.ranking.length ? stats.ranking.map((r, i) => {
+            const rowMeta = r.meta || stats.meta;
+            const ltCell = (area, label, value, strong = false) => `<span class="lead-time-cell lt-${area}"><small>${label}</small>${strong ? `<strong>${formatDurationHM(value)}</strong>` : formatDurationHM(value)}</span>`;
+            return `
+            <div class="lead-time-row" role="row">
+              <span class="lead-time-pos"><strong>${i + 1}º</strong></span>
+              <span class="lead-time-name"><strong>${esc(r.motorista)}</strong></span>
+              <span class="lead-time-trips"><strong>${r.concluidas}/${rowMeta}</strong>${r.emCurso > 0 ? `<small>+${r.emCurso} em curso</small>` : ''}</span>
+              ${ltCell('carreg', 'Carreg.', r.avgCarreg)}
+              ${ltCell('saida', '1. Saída', r.avgTransito)}
+              ${ltCell('descarga', '2. Desc.', r.avgDescarga)}
+              ${ltCell('retorno', '3. Retorno', r.avgRetorno)}
+              ${ltCell('ciclo', 'Ciclo', r.avgTotal, true)}
+              <span class="lead-time-delays"><small>Atrasos ≥${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}</small>${r.atrasos50 > 0 ? `<span class="u-fe5f684b">${iconSvg('siren', 12)} ${r.atrasos50}</span>` : '0'}</span>
+              <span class="lead-time-status">
+                <span class="status-tag ${r.concluidas >= rowMeta ? 'ok' : ''}">
+                  ${r.concluidas >= rowMeta ? 'META BATIDA' : (r.concluidas > 0 || r.emCurso > 0 ? 'EM ANDAMENTO' : 'AGUARDANDO')}
+                </span>
+              </span>
+            </div>`;
+          }).join('') : '<div class="empty-state"><strong class="empty-state-title">Sem motoristas</strong><p class="empty-state-text">Sem motoristas cadastrados neste filtro.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>'}
         </div>
         </div>
       </details>
@@ -2452,8 +2447,8 @@ const Frota = (() => {
       const msg = [
         `⚠️ *COBRANÇA DE CICLO · FROTA ${t.frota}* (${shiftDisplay})`,
         `👷 Motorista: *${t.motorista}*`,
-        `⏱️ Tempo acumulado: *${t.totalMin} min* (Limite: ${CYCLE_SLA_LIMIT_MIN} min)`,
-        `📊 Etapas: Saída ${t.transitoMin}m | Espera/Descarga ${t.descargaMin}m | Retorno ${t.retornoMin}m`,
+        `⏱️ Tempo acumulado: *${formatDurationHM(t.totalMin)}* (Limite: ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)})`,
+        `📊 Etapas: Saída ${formatDurationHM(t.transitoMin)} | Espera/Descarga ${formatDurationHM(t.descargaMin)} | Retorno ${formatDurationHM(t.retornoMin)}`,
         `📍 Maior retenção: *${t.bottleneckStage}*`,
         `Qual o status atual e motivo do atraso para retorno?`
       ].join('\n');
@@ -2466,7 +2461,7 @@ const Frota = (() => {
       const detail = (document.getElementById('frotaCustomDelayInput')?.value || '').trim();
       const timeTag = formatTimeHM(new Date().toISOString());
       const baseText = detail ? `${state.selectedDelayReason} (${detail})` : state.selectedDelayReason;
-      const newEntry = `[${timeTag || '--:--'} · COBRANÇA ${t.totalMin}m] ${baseText}`;
+      const newEntry = `[${timeTag || '--:--'} · COBRANÇA ${formatDurationHM(t.totalMin)}] ${baseText}`;
 
       const activeTrip = t.id_viagem
         ? (state.ciclosViagens || []).find((c) => c.id_viagem === t.id_viagem)
