@@ -1303,8 +1303,8 @@ const DB = (() => {
       if (payload.action === 'registrar_entrada') {
         assertPermission(
           session,
-          () => isEstoquista || isAdmin || isLeader || isSupport,
-          'Apenas Estoquista, Liderança ou Admin podem registrar entradas no estoque.'
+          () => isEstoquista || isOperador || isAdmin || isLeader || isSupport,
+          'Apenas Estoquista, Operador, Liderança, Suporte ou Admin podem registrar entradas no estoque.'
         );
 
         const qtd = assertQuantidadeInteiraPositiva(payload.Qtd_Recebida, 'A quantidade recebida');
@@ -1419,8 +1419,8 @@ const DB = (() => {
       if (payload.action === 'estornar_entrada') {
         assertPermission(
           session,
-          () => isEstoquista || isAdmin || isLeader || isSupport,
-          'Apenas Estoquista, Liderança ou Admin podem estornar entradas de estoque.'
+          () => isEstoquista || isOperador || isAdmin || isLeader || isSupport,
+          'Apenas Estoquista, Operador, Liderança, Suporte ou Admin podem estornar entradas de estoque.'
         );
 
         const idEntrada = String(payload.ID_Entrada || '').trim();

@@ -38,6 +38,7 @@ const Cockpit = (() => {
   // Botão único de passagem (11/12/2026): estado do painel de fechamento.
   const closingState = { open: false, busy: false, note: '', done: null };
   let conferenciaCardAberta = false;
+  let conferenciaDivergencias = [];
   let lastGeneratedPng = {
     dataUrl: '',
     filename: 'cockpit-byd.png',
@@ -246,8 +247,11 @@ const Cockpit = (() => {
   }
 
   // Cartão de conferência de viagens (14/12/2026): evolução da linha
-  // de reconciliação de totais. Só enxergar — sem botão de ação nesta
-  // fase. Apoio nasce conferido e nunca aparece como divergência.
+  // de reconciliação de totais. Apoio nasce conferido e nunca aparece
+  // como divergência. Correção guiada (mesmo dia, pacote aprovado):
+  // ciclo sem lançamento -> lançar viagem faltante pré-preenchida;
+  // lançamento sem ciclo -> corrigir a frota. Coordenador (inclusive
+  // link direto) nunca vê botão: somente leitura.
   function conferenciaCardHtml(dayRecords, reconciliacao) {
     const { targetDate, targetShift } = getFilters();
     const conf = window.Util.conferirViagens(dayRecords, cachedCiclos(), { targetDate, targetShift });
@@ -267,8 +271,27 @@ const Cockpit = (() => {
     if (!n) {
       return `<div class="conferencia-card ${cls}" role="status">${cabecalho}</div>`;
     }
-    const itens = conf.divergencias.map((d) =>
-      `<li>${escapeHtml(d.motivo)}</li>`).join('');
+    conferenciaDivergencias = conf.divergencias;
+    const sessao = (typeof DB !== 'undefined' && DB.getSession) ? DB.getSession() : null;
+    const podeCorrigir = Boolean(sessao) &&
+      !(DB.isGuestSession && DB.isGuestSession()) &&
+      window.Util.podeCorrigirConferencia(sessao.Perfil);
+    const frotasPatio = podeCorrigir && DB.getCachedFrotasPatio
+      ? [...new Set(DB.getCachedFrotasPatio().map((f) => String(f.frota || '').trim().toUpperCase()).filter(Boolean))].sort()
+      : [];
+    const itens = conf.divergencias.map((d, idx) => {
+      let acao = '';
+      if (podeCorrigir && d.tipo === 'ciclo_sem_lancamento') {
+        acao = `<span class="conferencia-acoes"><button type="button" class="button button-cyan conferencia-btn" data-conf-acao="lancar-faltante" data-conf-idx="${idx}">Lançar viagem faltante</button></span>`;
+      } else if (podeCorrigir && d.tipo === 'lancamento_sem_ciclo') {
+        const opcoes = frotasPatio.filter((f) => f !== d.viagem.frota)
+          .map((f) => `<option value="${escapeHtml(f)}">Frota ${escapeHtml(f)}</option>`).join('');
+        acao = opcoes
+          ? `<span class="conferencia-acoes"><select class="control conferencia-frota" data-conf-frota="${idx}" aria-label="Frota correta">${opcoes}</select><button type="button" class="button button-cyan conferencia-btn" data-conf-acao="corrigir-frota" data-conf-idx="${idx}">Corrigir frota</button></span>`
+          : '';
+      }
+      return `<li>${escapeHtml(d.motivo)}${acao}</li>`;
+    }).join('');
     return `<details class="conferencia-card ${cls}"${conferenciaCardAberta ? ' open' : ''}>
       <summary>${cabecalho}<span class="conferencia-chevron" aria-hidden="true">▾</span></summary>
       <ul class="conferencia-lista">${itens}</ul>
@@ -2490,6 +2513,29 @@ const Cockpit = (() => {
     if (!grid.dataset.conferenciaBound) {
       grid.dataset.conferenciaBound = '1';
       grid.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-conf-acao]');
+        if (btn) {
+          const d = conferenciaDivergencias[Number(btn.dataset.confIdx)];
+          if (!d) return;
+          if (btn.dataset.confAcao === 'lancar-faltante' && d.ciclo) {
+            const correcao = window.Util.correcaoLancamentoFaltante(d.ciclo);
+            if (correcao) {
+              window.dispatchEvent(new CustomEvent('byd:corrigir-conferencia', {
+                detail: { tipo: 'lancar-faltante', correcao }
+              }));
+            }
+          } else if (btn.dataset.confAcao === 'corrigir-frota' && d.viagem) {
+            const select = grid.querySelector(`[data-conf-frota="${btn.dataset.confIdx}"]`);
+            const novaFrota = select ? select.value : '';
+            if (novaFrota && novaFrota !== d.viagem.frota) {
+              btn.disabled = true;
+              window.dispatchEvent(new CustomEvent('byd:corrigir-conferencia', {
+                detail: { tipo: 'corrigir-frota', viagem: d.viagem, novaFrota }
+              }));
+            }
+          }
+          return;
+        }
         const summary = event.target.closest('.conferencia-card summary');
         if (summary) conferenciaCardAberta = !summary.parentElement.open;
       });

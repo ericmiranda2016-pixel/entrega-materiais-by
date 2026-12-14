@@ -123,6 +123,9 @@
   let hasStockTracking = stockBalances.length > 0;
   let latestSnapshot = null;
   let tripItems = [];
+  // Correção guiada da conferência: lançamento faltante aguardando
+  // lote/componente/paletes, com frota/motorista/horário do ciclo.
+  let pendingCorrecaoViagem = null;
   let lastSavedTrip = [];
   let adminUsers = [];
   let allResources = DB.getCachedResources();
@@ -2119,10 +2122,16 @@
     const fleet = el('fleetInput').value.trim();
     const allowedDrivers = allowedResourcesForShift('MOTORISTA', currentShift()).map((d) => d.Nome);
     const allowedFleets = allowedResourcesForShift('FROTA', currentShift()).map((f) => f.Nome);
-    if (!driver || !allowedDrivers.includes(driver)) {
+    // Correção guiada: motorista/frota vêm do ciclo das Frotas e
+    // valem mesmo se o cadastro de recursos do turno divergir.
+    const correcaoAtiva = pendingCorrecaoViagem &&
+      driver === pendingCorrecaoViagem.motorista &&
+      fleet === pendingCorrecaoViagem.frota &&
+      turnKey(currentShift()) === turnKey(pendingCorrecaoViagem.turno);
+    if (!driver || (!allowedDrivers.includes(driver) && !correcaoAtiva)) {
       throw new Error('Selecione um motorista cadastrado para este turno.');
     }
-    if (!fleet || !allowedFleets.includes(fleet)) {
+    if (!fleet || (!allowedFleets.includes(fleet) && !correcaoAtiva)) {
       throw new Error('Selecione uma frota cadastrada para este turno.');
     }
     const totals = new Map();
@@ -2141,7 +2150,9 @@
         throw new Error(`O saldo de ${lotName} · ${componentName} mudou. Atualize os dados e revise a viagem.`);
       }
     }
-    const now = nowParts();
+    const now = correcaoAtiva
+      ? { DataHora: pendingCorrecaoViagem.dataHoraIso, Data_Ref: pendingCorrecaoViagem.dataRef, Hora_Ref: pendingCorrecaoViagem.horaRef }
+      : nowParts();
     const tripId = `TR-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
     return {
       action: 'criar_viagem',
@@ -2279,6 +2290,7 @@
         upsertProgressForRecord(record, Number(record.Qtd_Enviada));
       });
       lastSavedTrip = payload.itens;
+      pendingCorrecaoViagem = null;
       tripItems = [];
       quantity = 0;
       persistTripDraft();
@@ -3367,6 +3379,74 @@
     pill.style.width = `${active.offsetWidth}px`;
   }
 
+
+  // Correção guiada da conferência (Cockpit -> Operação).
+  function prefillSelectValue(selectId, chipsId, value) {
+    const select = el(selectId);
+    if (!select || !value) return;
+    if (![...select.options].some((opt) => opt.value === value)) {
+      select.add(new Option(value, value));
+    }
+    select.value = value;
+    el(chipsId)?.querySelectorAll('.chip').forEach((chip) =>
+      chip.classList.toggle('selected', chip.dataset.choice === value));
+  }
+
+  function iniciarLancamentoFaltante(correcao) {
+    if (!correcao || !window.Util.podeCorrigirConferencia(profile()) || isCoordinator()) return;
+    if (turnKey(currentShift()) !== turnKey(correcao.turno)) {
+      showToast(`Correção é do ${correcao.turno}; seu turno atual é ${currentShift()}. Peça à liderança do turno do ciclo.`, 6000);
+      return;
+    }
+    pendingCorrecaoViagem = correcao;
+    mudarAba('operation');
+    // mudarAba pode animar a troca; preencher já e de novo após a
+    // ativação (renderOperationResources preserva a seleção).
+    const preencher = () => {
+      renderOperationResources();
+      prefillSelectValue('driverInput', 'driverChips', correcao.motorista);
+      prefillSelectValue('fleetInput', 'fleetChips', correcao.frota);
+      persistTripDraft();
+    };
+    preencher();
+    setTimeout(preencher, 220);
+    showToast(`Viagem faltante: frota ${correcao.frota} · ${correcao.motorista} · ${correcao.horaRef.slice(0, 5)}. Complete lote, componente e paletes e grave a viagem.`, 7000);
+    setTimeout(() => scrollToEmptyTarget('activeLotSelect'), 260);
+  }
+
+  async function corrigirFrotaLancamento(viagem, novaFrota) {
+    if (!viagem || !window.Util.podeCorrigirConferencia(profile()) || isCoordinator()) return;
+    const payloads = window.Util.correcaoFrotaPayloads(viagem, novaFrota);
+    if (!payloads.length) {
+      showToast('Nada para corrigir: confira a frota selecionada.', 5000);
+      refreshViews();
+      return;
+    }
+    let fila = false;
+    try {
+      for (const payload of payloads) {
+        try {
+          await DB.sendOrQueue(payload);
+        } catch (error) {
+          if (!queued(payload)) throw error;
+          fila = true;
+        }
+        const record = records.find((r) => r.ID_Apontamento === payload.ID_Apontamento);
+        if (record) record.Frota = payload.Frota;
+      }
+      DB.setCache(records);
+      refreshViews();
+      showToast(fila
+        ? `Correção de frota na fila offline (${payloads.length} item(ns) -> frota ${novaFrota}).`
+        : `Frota corrigida para ${novaFrota} em ${payloads.length} item(ns) da viagem.`, 6000);
+    } catch (error) {
+      if (!goToLoginIfUnauthorized(error)) {
+        showToast(error.message || 'Não foi possível corrigir a frota.', 6000);
+      }
+      refreshViews();
+    }
+  }
+
   function mudarAba(view) {
     if (!session) {
       showLogin('Faça login para acessar o sistema.');
@@ -3898,6 +3978,22 @@
       else if (action === 'scroll-components') scrollToEmptyTarget('componentGrid');
       else if (action === 'focus-resource') scrollToEmptyTarget('resourceName');
       else if (action === 'focus-stock-lot') scrollToEmptyTarget('estLotSelect');
+    });
+    // Trocar motorista/frota cancela a correção guiada pendente:
+    // lançamento normal volta a nascer com o horário atual.
+    ['driverInput', 'fleetInput'].forEach((id) => {
+      el(id)?.addEventListener('change', () => {
+        if (pendingCorrecaoViagem &&
+            (el('driverInput').value !== pendingCorrecaoViagem.motorista ||
+             el('fleetInput').value !== pendingCorrecaoViagem.frota)) {
+          pendingCorrecaoViagem = null;
+        }
+      });
+    });
+    window.addEventListener('byd:corrigir-conferencia', (event) => {
+      const detail = event.detail || {};
+      if (detail.tipo === 'lancar-faltante') iniciarLancamentoFaltante(detail.correcao);
+      else if (detail.tipo === 'corrigir-frota') corrigirFrotaLancamento(detail.viagem, detail.novaFrota);
     });
     window.addEventListener('byd:fila-offline-erro', (event) => {
       const detail = event.detail || {};

@@ -316,6 +316,7 @@
       if (ms !== null && (v.horarioMs === null || ms < v.horarioMs)) v.horarioMs = ms;
       v.paletes += Number(r.Qtd_Enviada) || 0;
       v.itens.push({
+        idApontamento: String(r.ID_Apontamento || ''),
         lote: String(r.Nome_Lote || ''), modelo: String(r.Modelo_Base || ''),
         componente: String(r.Componente || ''), paletes: Number(r.Qtd_Enviada) || 0
       });
@@ -335,6 +336,7 @@
       return {
         id: String(c.id_viagem || ''), frota: normFrota(c.frota),
         motorista: normNome(c.motorista), turno: normTurn(c.turno),
+        dataRef: dataOperacionalRegistro(c.data_ref, c.turno, inicioMs),
         status: String(c.status || '').toUpperCase(), apoio: isCicloApoio(c),
         inicioMs: inicioMs, fimMs: fimMs, bruto: c
       };
@@ -553,6 +555,51 @@
     return Object.values(porNome);
   }
 
+  /* ---- Correção guiada da conferência (14/12/2026) ----
+     Pacote aprovado pelo Eric: divergência não fica só visível.
+     Ciclo sem lançamento -> lançamento faltante nasce com frota,
+     motorista e horário do ciclo (fim da entrega, dentro da
+     janela -30/+60 min do confronto), operador completa
+     lote/componente/paletes no formulário normal da Operação.
+     Lançamento sem ciclo -> corrigir a frota de TODOS os itens da
+     viagem reutilizando editar_apontamento (auditoria já grava
+     quem editou). Coordenador/estoquista/motorista não corrigem. */
+  function podeCorrigirConferencia(perfil) {
+    return ['OPERADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL']
+      .includes(String(perfil || '').toUpperCase());
+  }
+  function correcaoLancamentoFaltante(ciclo) {
+    if (!ciclo || !ciclo.frota || ciclo.fimMs === null || ciclo.fimMs === undefined) return null;
+    var d = new Date(ciclo.fimMs);
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    return {
+      frota: normFrota(ciclo.frota),
+      motorista: normNome(ciclo.motorista),
+      turno: normTurn(ciclo.turno),
+      dataRef: ciclo.dataRef || operationalDate(ciclo.turno, d, 9),
+      dataHoraIso: d.toISOString(),
+      horaRef: p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+    };
+  }
+  function correcaoFrotaPayloads(viagem, novaFrota) {
+    var frota = normFrota(novaFrota);
+    if (!viagem || !frota || frota === normFrota(viagem.frota)) return [];
+    return (viagem.itens || [])
+      .filter(function (i) { return i.idApontamento; })
+      .map(function (i) {
+        return {
+          action: 'editar_apontamento',
+          ID_Apontamento: i.idApontamento,
+          Nome_Lote: i.lote,
+          Modelo_Base: i.modelo,
+          Componente: i.componente,
+          Qtd_Enviada: i.paletes,
+          Motorista: viagem.motorista,
+          Frota: frota
+        };
+      });
+  }
+
   window.Util = {
     escapeHtml: escapeHtml,
     copyText: copyText,
@@ -575,6 +622,9 @@
     contarViagensMeta: contarViagensMeta,
     conferirViagens: conferirViagens,
     resumoViagensConferidas: resumoViagensConferidas,
-    motoristasDisponiveisRelatorio: motoristasDisponiveisRelatorio
+    motoristasDisponiveisRelatorio: motoristasDisponiveisRelatorio,
+    podeCorrigirConferencia: podeCorrigirConferencia,
+    correcaoLancamentoFaltante: correcaoLancamentoFaltante,
+    correcaoFrotaPayloads: correcaoFrotaPayloads
   };
 })();
