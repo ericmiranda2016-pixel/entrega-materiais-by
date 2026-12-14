@@ -108,6 +108,60 @@ window.Estoque = (() => {
     return Array.isArray(state.snapshot?.TB_Apontamentos) ? state.snapshot.TB_Apontamentos : [];
   }
 
+  // Finalizar material (Eric 14/12 18:56): por lote+componente,
+  // lista em config_frota (materiais_finalizados). Finalizado sai
+  // de cobranca/divergencia/pendentes e nao aceita lancamento novo
+  // (sem viagem fantasma); reabrir desfaz.
+  function materiaisFinalizados() {
+    const lista = state.snapshot?.Config_Frota?.materiais_finalizados
+      || (typeof DB !== 'undefined' && DB.getCachedConfigFrota
+        ? DB.getCachedConfigFrota().materiais_finalizados : []);
+    return window.Util.normalizarMateriaisFinalizados(lista || []);
+  }
+  function materialFinalizado(modelo, lote, componente) {
+    return window.Util.materialEstaFinalizado(materiaisFinalizados(), modelo, lote, componente);
+  }
+  function canFinalizarMaterial() {
+    const role = String(state.session?.Perfil || '').toUpperCase();
+    return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ESTOQUISTA'].includes(role);
+  }
+  let finalizarMaterialBusy = false;
+  async function handleFinalizarMaterial(btn) {
+    if (finalizarMaterialBusy || !canFinalizarMaterial()) return;
+    const modelo = btn.getAttribute('data-mat-model') || '';
+    const lote = btn.getAttribute('data-mat-lot') || '';
+    const componente = btn.getAttribute('data-mat-comp') || '';
+    const saldo = Math.max(0, Number(btn.getAttribute('data-mat-saldo')) || 0);
+    const emEstoque = Number(btn.getAttribute('data-mat-estoque')) || 0;
+    const reabrir = btn.getAttribute('data-mat-acao') === 'reabrir';
+    const rotulo = window.Util.rotuloLote(modelo, lote);
+    const pergunta = reabrir
+      ? `Reabrir o material ${componente} do lote ${rotulo}? Ele volta para cobrança, pendentes e aceita lançamento.`
+      : `Finalizar o material ${componente} do lote ${rotulo}?\n\nFalta enviar: ${saldo} palete(s) · Em estoque: ${emEstoque}.\nEle sai de cobrança, divergência e pendentes, NÃO gera viagem nem palete e lançamento novo fica bloqueado até reabrir.`;
+    if (!window.confirm(pergunta)) return;
+    finalizarMaterialBusy = true;
+    btn.disabled = true;
+    try {
+      const res = await DB.sendOrQueue({
+        action: reabrir ? 'reabrir_material' : 'finalizar_material',
+        Nome_Lote: lote,
+        Modelo_Base: modelo,
+        Componente: componente,
+        Turno: getActiveShift(),
+        Saldo_Restante: saldo,
+        Em_Estoque: emEstoque
+      });
+      notify(res?.mensagem || (reabrir ? 'Material reaberto.' : 'Material finalizado.'));
+    } catch (err) {
+      notify(err.code === 'NETWORK_ERROR'
+        ? 'Sem internet: ficou na fila do aparelho e será enviado ao reconectar.'
+        : `Não consegui ${reabrir ? 'reabrir' : 'finalizar'}: ${err.message || 'erro desconhecido'}`, true);
+    } finally {
+      finalizarMaterialBusy = false;
+      try { await refreshFromBackend(); } catch (_) { render(); }
+    }
+  }
+
   // Comparação por modelo canônico: SA2 ≠ SA6 ≠ SA2/SA6 legado
   // (Eric 14/12 17:10); grafia do lote ("27" x "SA6 27") funde.
   function mesmoModelo(a, b) {
@@ -171,6 +225,7 @@ window.Estoque = (() => {
     // isso o pré-preenchimento era cortado e a divergência nunca baixava.
     const tetoEntrada = Math.max(faltaReceber, Math.max(0, enviado - entrado));
     return {
+      finalizado: materialFinalizado(modelo, lote, compCatalog.Nome),
       nome: compCatalog.Nome,
       meta,
       entrado,
@@ -202,9 +257,11 @@ window.Estoque = (() => {
     modelObj.Componentes.forEach((comp) => {
       const m = getComponentMetrics(lot.Modelo_Base, lot.Nome_Lote, comp);
       totalMeta += m.meta;
-      totalEntrado += m.entrado;
-      totalEnviado += m.enviado;
-      if (m.emEstoque < 0) hasNegativeStock = true;
+      // Material finalizado conta como concluido: nao segura o lote
+      // aberto nem gera divergencia (Eric 14/12 18:56).
+      totalEntrado += m.finalizado ? Math.max(m.entrado, m.meta) : m.entrado;
+      totalEnviado += m.finalizado ? Math.max(m.enviado, m.meta) : m.enviado;
+      if (!m.finalizado && m.emEstoque < 0) hasNegativeStock = true;
     });
 
     if (totalMeta <= 0) return false;
@@ -246,7 +303,7 @@ window.Estoque = (() => {
         const m = getComponentMetrics(lot.Modelo_Base, lot.Nome_Lote, comp);
         const key = window.Util.chaveComponenteLote(lot.Modelo_Base, lot.Nome_Lote, comp.Nome);
         seen.add(key);
-        if (m.emEstoque < 0) {
+        if (!m.finalizado && m.emEstoque < 0) {
           list.push({
             Modelo_Base: lot.Modelo_Base,
             Nome_Lote: lot.Nome_Lote,
@@ -267,7 +324,7 @@ window.Estoque = (() => {
       const entrado = Number(s.Entrado_Total) || 0;
       const enviado = Number(s.Enviado_Total) || 0;
       const emEstoque = entrado - enviado;
-      if (emEstoque < 0) {
+      if (emEstoque < 0 && !materialFinalizado(s.Modelo_Base, s.Nome_Lote, s.Componente)) {
         list.push({
           Modelo_Base: s.Modelo_Base,
           Nome_Lote: s.Nome_Lote,
@@ -352,8 +409,10 @@ window.Estoque = (() => {
         entrado += m.entrado;
         enviado += m.enviado;
         emEstoque += m.emEstoque;
-        saldoConcluir += Math.max(0, m.meta - m.enviado);
-        faltaReceber += m.faltaReceber;
+        if (!m.finalizado) {
+          saldoConcluir += Math.max(0, m.meta - m.enviado);
+          faltaReceber += m.faltaReceber;
+        }
       });
 
       // Se o turno zerou o saldo do piso, nada fica pendente para o próximo turno
@@ -364,9 +423,13 @@ window.Estoque = (() => {
         ? lotTurn
         : (localHandover?.turno || latestClosed?.Turno || 'Turno Anterior');
 
+      const temDivergencia = (model.Componentes || []).some((c) => {
+        const mm = getComponentMetrics(lot.Modelo_Base, lot.Nome_Lote, c);
+        return !mm.finalizado && mm.emEstoque < 0;
+      });
       let veredito = 'AINDA RECEBE';
       let badgeClass = 'status-tag';
-      if (emEstoque < 0) {
+      if (temDivergencia) {
         veredito = 'DIVERGÊNCIA ENTRADA';
         badgeClass = 'status-tag void';
       } else if (entrado === 0 && enviado === 0) {
@@ -472,7 +535,7 @@ window.Estoque = (() => {
       (model.Componentes || []).forEach((comp) => {
         const m = getComponentMetrics(lot.Modelo_Base, lot.Nome_Lote, comp);
         totalEmEstoquePatio += m.emEstoque;
-        totalFaltaReceber += m.faltaReceber;
+        if (!m.finalizado) totalFaltaReceber += m.faltaReceber;
       });
     });
     return { totalEmEstoquePatio, totalFaltaReceber };
@@ -750,6 +813,10 @@ window.Estoque = (() => {
       notify('Selecione o componente recebido.', true);
       return;
     }
+    if (!isAvulso && materialFinalizado(modeloBase, nomeLote, componente)) {
+      notify(`Material finalizado: ${window.Util.rotuloLote(modeloBase, nomeLote)} · ${componente}. Lançamento bloqueado até reabrir o material.`, true);
+      return;
+    }
     if (qtd <= 0) {
       notify('Informe uma quantidade maior que zero.', true);
       return;
@@ -931,6 +998,10 @@ window.Estoque = (() => {
     );
     if (!targetLot) {
       notify('Lote não encontrado entre os lotes ativos deste modelo.', true);
+      return;
+    }
+    if (materialFinalizado(targetLot.Modelo_Base, targetLot.Nome_Lote, avulsoItem.Componente)) {
+      notify(`Material finalizado no lote ${targetLot.Nome_Lote}: alocação bloqueada até reabrir o material. Nada foi alterado no AVULSO.`, true);
       return;
     }
 
@@ -1150,15 +1221,15 @@ window.Estoque = (() => {
 
     const compList = (activeModelObj?.Componentes || []).map((c) =>
       isAvulso
-        ? { nome: c.Nome, meta: 0, entrado: 0, enviado: 0, emEstoque: 0, faltaReceber: 9999, faltaEnviar: 0, tetoEntrada: 9999 }
+        ? { nome: c.Nome, finalizado: false, meta: 0, entrado: 0, enviado: 0, emEstoque: 0, faltaReceber: 9999, faltaEnviar: 0, tetoEntrada: 9999 }
         : getComponentMetrics(activeModelName, selectedLot?.Nome_Lote || '', c)
     );
 
     const validSelected = compList.find(
-      (c) => c.nome === state.selectedComponent && (isAvulso || c.tetoEntrada > 0)
+      (c) => c.nome === state.selectedComponent && (isAvulso || (!c.finalizado && c.tetoEntrada > 0))
     );
     if (!validSelected) {
-      const firstAvailable = compList.find((c) => isAvulso || c.tetoEntrada > 0);
+      const firstAvailable = compList.find((c) => isAvulso || (!c.finalizado && c.tetoEntrada > 0));
       state.selectedComponent = firstAvailable ? firstAvailable.nome : '';
     }
 
@@ -1311,7 +1382,7 @@ window.Estoque = (() => {
 
         <div class="component-grid u-63651383">
           ${compList.length ? compList.map((c) => {
-            const disabled = !isAvulso && c.tetoEntrada <= 0;
+            const disabled = !isAvulso && (c.finalizado || c.tetoEntrada <= 0);
             const selected = c.nome === state.selectedComponent && !disabled;
             const stockStatus = c.emEstoque < 0
               ? `<span class="u-94d79f07">${iconSvg('triangle-alert', 14)} Estoque: ${c.emEstoque}</span>`
@@ -1323,7 +1394,7 @@ window.Estoque = (() => {
                 data-est-comp="${esc(c.nome)}"
                 ${disabled ? 'disabled' : ''}>
                 <div class="u-9e9761dc">
-                  <span class="component-name">${esc(c.nome)}</span>
+                  <span class="component-name">${esc(c.nome)}${c.finalizado ? ' <span class="status-tag ok">Finalizado</span>' : ''}</span>
                   ${!isAvulso ? stockStatus : ''}
                 </div>
                 ${!isAvulso ? `
@@ -1337,6 +1408,26 @@ window.Estoque = (() => {
           }).join('') : '<div class="empty-state"><strong class="empty-state-title">Nenhum lote selecionado</strong><p class="empty-state-text">Selecione um lote em aberto para listar os componentes.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="focus-stock-lot">Escolher lote</button></div>'}
         </div>
       </article>
+
+      ${!isAvulso && selectedLot && compList.length && canFinalizarMaterial() ? `
+        <article class="card">
+          <div class="card-header u-642634d5">
+            <h3 class="card-title">Finalizar material · ${esc(window.Util.rotuloLote(selectedLot.Modelo_Base, selectedLot.Nome_Lote))}</h3>
+          </div>
+          <p class="muted-small u-6ecbc86b">Material que acabou não cobra, não diverge e não aceita lançamento novo — sem viagem fantasma. Reabrir desfaz.</p>
+          <div class="stack">
+            ${compList.map((c) => `
+              <div class="trip-item u-21f78854">
+                <div class="u-3f9f96c6">
+                  <p class="trip-item-title">${esc(c.nome)}${c.finalizado ? ' <span class="status-tag ok">Finalizado</span>' : ''}</p>
+                  <p class="trip-item-meta">Falta enviar: <strong>${c.faltaEnviar}</strong> · Em estoque: <strong>${c.emEstoque}</strong> · Falta receber: <strong>${c.faltaReceber}</strong></p>
+                </div>
+                <button type="button" class="button ${c.finalizado ? 'button-ghost' : ''} u-6d567387" data-mat-acao="${c.finalizado ? 'reabrir' : 'finalizar'}" data-mat-model="${esc(selectedLot.Modelo_Base)}" data-mat-lot="${esc(selectedLot.Nome_Lote)}" data-mat-comp="${esc(c.nome)}" data-mat-saldo="${c.faltaEnviar}" data-mat-estoque="${c.emEstoque}">${c.finalizado ? 'Reabrir material' : 'Finalizar material'}</button>
+              </div>
+            `).join('')}
+          </div>
+        </article>
+      ` : ''}
 
       <!-- PASSO 3: QUANTIDADE + ORIGEM -->
       <article class="card">
@@ -1527,6 +1618,10 @@ window.Estoque = (() => {
 
     container.querySelectorAll('[data-est-void]').forEach((btn) => {
       btn.addEventListener('click', () => handleVoidEntry(btn.getAttribute('data-est-void')));
+    });
+
+    container.querySelectorAll('[data-mat-acao]').forEach((btn) => {
+      btn.addEventListener('click', () => handleFinalizarMaterial(btn));
     });
 
     container.querySelectorAll('[data-est-alloc]').forEach((btn) => {

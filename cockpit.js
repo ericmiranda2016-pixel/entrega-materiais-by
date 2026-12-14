@@ -189,6 +189,10 @@ const Cockpit = (() => {
     (items || []).forEach((c) => {
       const meta = Number(c.meta) || 0;
       metaByComponent += meta;
+      // Material finalizado (Eric 14/12 18:56) nao cobra nem fica
+      // pendente: saldo/falta dele zeram aqui, em todo lugar que
+      // usa esta soma (KPI, cobranca, PNG, lote concluido).
+      if (c.finalizado) return;
       balance += Math.max(0, meta - (Number(c.sent) || 0));
       missingReceive += Math.max(0, meta - (Number(c.received) || 0));
     });
@@ -605,6 +609,13 @@ const Cockpit = (() => {
   }
   function lotFinalizado(lot) {
     return window.Util.loteEstaFinalizado(lotesFinalizados(), lot.model, lot.name);
+  }
+  function materiaisFinalizados() {
+    try {
+      const cfg = (typeof DB !== 'undefined' && typeof DB.getCachedConfigFrota === 'function')
+        ? DB.getCachedConfigFrota() : null;
+      return window.Util.normalizarMateriaisFinalizados(cfg?.materiais_finalizados || []);
+    } catch (_) { return []; }
   }
   let finalizarLoteBusy = false;
   async function handleFinalizarLote(btn) {
@@ -1048,8 +1059,12 @@ const Cockpit = (() => {
     }
 
     const finalizados = lotesFinalizados();
+    const matsFinalizados = materiaisFinalizados();
     map.forEach((lot) => {
       lot.finalizado = window.Util.loteEstaFinalizado(finalizados, lot.model, lot.name);
+      lot.items.forEach((it) => {
+        it.finalizado = window.Util.materialEstaFinalizado(matsFinalizados, lot.model, lot.name, it.name);
+      });
     });
 
     // Enriquece cada item com os dados do Estoque (Entrado_Total e Em_Estoque)
@@ -1074,7 +1089,7 @@ const Cockpit = (() => {
         }
       }
       if (lot.finalizado) return true;
-      const hasDivergence = lot.items.some((c) => c.stock < 0);
+      const hasDivergence = lot.items.some((c) => !c.finalizado && c.stock < 0);
       // Concluído por componente: excesso num item não quita falta em
       // outro (antes o agregado escondia o lote da lista).
       const shortfalls = shortfallsByComponent(lot.items);
@@ -1159,8 +1174,9 @@ const Cockpit = (() => {
     let worstGap = 0;
     lots.forEach((lot) => {
       if (lot.finalizado) return;
+      // material finalizado nao dispara faixa de divergencia
       lot.items.forEach((it) => {
-        if (it.stock < 0 && Math.abs(it.stock) > worstGap) {
+        if (!it.finalizado && it.stock < 0 && Math.abs(it.stock) > worstGap) {
           worstGap = Math.abs(it.stock);
           worstLot = lot;
           worstItem = it;
@@ -1349,8 +1365,9 @@ const Cockpit = (() => {
             sent: cSent,
             received: cRecv,
             stock: cRecv - cSent,
-            balance: Math.max(0, cMeta - cSent),
-            missingReceive: Math.max(0, cMeta - cRecv)
+            finalizado: Boolean(c.finalizado),
+            balance: c.finalizado ? 0 : Math.max(0, cMeta - cSent),
+            missingReceive: c.finalizado ? 0 : Math.max(0, cMeta - cRecv)
           };
         }),
         finalizado: Boolean(l.finalizado),
@@ -1364,7 +1381,7 @@ const Cockpit = (() => {
     const openLotsBalance = openLots.reduce((s, r) => s + r.balance, 0);
 
     // Métricas específicas do Estoque / Cobrança de Recebimento
-    const chargeLots = lotRows.filter((r) => !r.finalizado && (r.missingReceive > 0 || r.stockPhysical < 0));
+    const chargeLots = lotRows.filter((r) => !r.finalizado && (r.missingReceive > 0 || r.items.some((it) => !it.finalizado && it.stock < 0)));
     const totalMissingReceive = lotRows.filter((r) => !r.finalizado).reduce((s, r) => s + r.missingReceive, 0);
     const totalStockPhysical = lotRows.reduce((s, r) => s + r.stockPhysical, 0);
 
@@ -1372,7 +1389,7 @@ const Cockpit = (() => {
     lotRows.forEach((r) => {
       if (r.finalizado) return;
       r.items.forEach((it) => {
-        if (it.stock < 0) {
+        if (!it.finalizado && it.stock < 0) {
           divergences.push({
             lotLabel: r.label,
             component: it.name,
@@ -2057,12 +2074,12 @@ const Cockpit = (() => {
         ? {
           nome: it.name, zh: it.zh,
           vals: `enviado ${it.sent}/${it.meta} · saldo ${it.balance}`,
-          alerta: it.stock < 0
+          alerta: !it.finalizado && it.stock < 0
         }
         : {
           nome: it.name, zh: it.zh,
           vals: `recebido ${it.received}/${it.meta} · falta ${it.missingReceive}`,
-          alerta: it.stock < 0
+          alerta: !it.finalizado && it.stock < 0
         });
   }
 
@@ -2651,7 +2668,7 @@ const Cockpit = (() => {
     }
 
     const doneCount = lots.filter((lot) => lotSentComplete(lot.items) || lot.finalizado).length;
-    const divergentCount = lots.filter((lot) => !lot.finalizado && lot.items.some((c) => c.stock < 0)).length;
+    const divergentCount = lots.filter((lot) => !lot.finalizado && lot.items.some((c) => !c.finalizado && c.stock < 0)).length;
     if (divergentCount) {
       setFoldSummary('cockpitLotsSummary', `${lots.length} lote(s) · ${divergentCount} com divergência`, 'danger');
     } else {
@@ -2661,7 +2678,7 @@ const Cockpit = (() => {
       const score = (lot) => {
         const meta = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
         const sent = lot.items.reduce((s, c) => s + c.sent, 0);
-        const divergent = (!lot.finalizado && lot.items.some((c) => c.stock < 0)) ? 1000 : 0;
+        const divergent = (!lot.finalizado && lot.items.some((c) => !c.finalizado && c.stock < 0)) ? 1000 : 0;
         if (lot.finalizado) return -1000;
         const falta = meta > 0 ? (meta - sent) / meta : 0;
         return divergent + falta * 100;
@@ -2670,6 +2687,7 @@ const Cockpit = (() => {
     });
     let gargalo = null;
     lots.forEach((lot) => { if (lot.finalizado) return; lot.items.forEach((c) => {
+      if (c.finalizado) return;
       const falta = Math.max(0, c.meta - c.sent);
       if (falta > 0 && (!gargalo || falta > gargalo.falta)) {
         gargalo = { lote: lot.name, modelo: lot.model, componente: c.name || c.component || '', falta, meta: c.meta, sent: c.sent };
@@ -2688,7 +2706,7 @@ const Cockpit = (() => {
       const pctSent = metaTotal > 0 ? Math.min(100, Math.round((sentTotal / metaTotal) * 100)) : 0;
       const pctRecv = metaTotal > 0 ? Math.min(100, Math.round((recvTotal / metaTotal) * 100)) : 0;
       const done = lotSentComplete(lot.items) || lot.finalizado;
-      const divergent = !lot.finalizado && lot.items.some((c) => c.stock < 0);
+      const divergent = !lot.finalizado && lot.items.some((c) => !c.finalizado && c.stock < 0);
       const saldoRestante = shortfallsByComponent(lot.items).balance;
       const lotKey = lotKeyOf(lot.name, lot.model);
       const flashing = lotFlash.key === lotKey && Date.now() < lotFlash.until;
@@ -2702,12 +2720,12 @@ const Cockpit = (() => {
           <div class="pending-track u-d51702bf"><span style="width:${pctSent}%"></span></div>
           <div class="u-229b3053">
             ${lot.items.map((c) => {
-              const saldoPiso = Math.max(0, c.meta - c.sent);
-              const faltaRec = Math.max(0, c.meta - c.received);
+              const saldoPiso = c.finalizado ? 0 : Math.max(0, c.meta - c.sent);
+              const faltaRec = c.finalizado ? 0 : Math.max(0, c.meta - c.received);
               const stockVal = c.received - c.sent;
               return `<div>
                 <div class="u-e2589263">
-                  <span>${escapeHtml(c.name)}</span>
+                  <span>${escapeHtml(c.name)}${c.finalizado ? ' <span class="status-tag ok">Finalizado</span>' : ''}</span>
                   <span>Piso: <strong>${c.sent}/${c.meta}</strong> (Falta ${saldoPiso}) · Est: <strong style="${stockVal < 0 ? 'color:var(--danger-text)' : ''}">${stockVal}</strong> (Cobrar ${faltaRec})</span>
                 </div>
                 <div class="item-track"><span style="width:${c.meta > 0 ? Math.min(100, Math.round((c.sent / c.meta) * 100)) : 0}%"></span></div>

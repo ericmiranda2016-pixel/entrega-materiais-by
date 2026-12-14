@@ -601,7 +601,8 @@ const DB = (() => {
       'Dia Turno B': 56,
       'Dia Turno C': 56,
       correcoes_conferencia: [],
-      lotes_finalizados: []
+      lotes_finalizados: [],
+      materiais_finalizados: []
     };
   }
 
@@ -618,6 +619,10 @@ const DB = (() => {
       }
       if (item.chave === 'lotes_finalizados') {
         try { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(JSON.parse(item.valor)); } catch (_) {}
+        return;
+      }
+      if (item.chave === 'materiais_finalizados') {
+        try { base.materiais_finalizados = window.Util.normalizarMateriaisFinalizados(JSON.parse(item.valor)); } catch (_) {}
         return;
       }
       const val = Number(item.valor);
@@ -1159,6 +1164,30 @@ const DB = (() => {
       .reduce((sum, r) => sum + (Number(r.qtd_enviada) || 0), 0);
   }
 
+  // Materiais finalizados (Eric 14/12 18:56): lista em config_frota,
+  // chave materiais_finalizados. Leitura direta do banco na hora de
+  // gravar: aparelho com cache velho nao lanca viagem fantasma em
+  // material ja finalizado por outro aparelho.
+  async function fetchMateriaisFinalizados() {
+    const rows = await restRequest(
+      'config_frota?select=valor&chave=eq.materiais_finalizados&limit=1'
+    ).catch(() => []);
+    try {
+      return window.Util.normalizarMateriaisFinalizados(
+        JSON.parse((Array.isArray(rows) && rows[0]?.valor) || '[]'));
+    } catch (_) { return []; }
+  }
+  async function assertMaterialNaoFinalizado(modelo, nomeLote, componente) {
+    const lista = await fetchMateriaisFinalizados();
+    if (window.Util.materialEstaFinalizado(lista, modelo, nomeLote, componente)) {
+      throw apiError(
+        `Material finalizado: ${window.Util.rotuloLote(modelo, nomeLote)} · ${componente}. ` +
+        'Lançamento bloqueado para não gerar viagem fantasma. Reabra o material no Estoque se ele voltou.',
+        'INVALID_INPUT'
+      );
+    }
+  }
+
   // PATCH/DELETE que não atinge linha nenhuma NÃO é sucesso.
   function assertLinhasAfetadas(rows, mensagemNaoEncontrado) {
     if (!Array.isArray(rows) || rows.length === 0) {
@@ -1359,6 +1388,7 @@ const DB = (() => {
           // Grava com o nome como está no lote (linkage do trigger),
           // mesmo se o operador digitou outra variação do código.
           nomeLote = String(loteAtivo.nome_lote || nomeLote).trim();
+          await assertMaterialNaoFinalizado(modeloBase, nomeLote, compCatalog.Nome);
 
           const stockId = buildStockKeyId(modeloBase, nomeLote, compCatalog.Nome);
           const saldoRows = await restRequest(`estoque_saldo?select=entrado_total,enviado_total,meta&id=eq.${encodeURIComponent(stockId)}&limit=1`);
@@ -2418,6 +2448,7 @@ const DB = (() => {
           item.nome_lote = String(lote.nome_lote || item.nome_lote).trim();
           const { componente: compCatalog } = await fetchComponenteCatalogo(item.modelo_base, item.componente);
           item.componente = compCatalog.Nome;
+          await assertMaterialNaoFinalizado(item.modelo_base, item.nome_lote, compCatalog.Nome);
           const meta = Number(compCatalog.Meta) || 0;
           if (meta > 0) {
             const enviadoAtual = await fetchEnviadoTotal(item.nome_lote, item.modelo_base, compCatalog.Nome);
@@ -2477,6 +2508,7 @@ const DB = (() => {
           throw apiError(`Lote "${nomeLote}" (${modeloBase}) não está ativo ou não foi encontrado.`, 'NOT_FOUND');
         }
         const { componente: compCatalog } = await fetchComponenteCatalogo(modeloBase, componente);
+        await assertMaterialNaoFinalizado(modeloBase, String(lote.nome_lote || nomeLote), compCatalog.Nome);
         const meta = Number(compCatalog.Meta) || 0;
         if (meta > 0) {
           const enviadoOutros = await fetchEnviadoTotal(
@@ -2615,6 +2647,56 @@ const DB = (() => {
           mensagem: payload.action === 'finalizar_lote'
             ? `Lote ${canonico.nome} finalizado. Saldo restante nao vira viagem.`
             : `Lote ${canonico.nome} reaberto.`
+        };
+      }
+
+      // Finalizar/reabrir material (Eric 14/12 18:56): config_frota
+      // chave materiais_finalizados, sem migracao e sem criar
+      // viagem/palete. Lideranca/Suporte/Admin/Estoquista;
+      // idempotente (toque duplo/replay nao duplica nem erra).
+      if (['finalizar_material', 'reabrir_material'].includes(payload.action)) {
+        assertPermission(
+          session, () => isLeader || isSupport || isAdmin || isEstoquista,
+          'Finalizar material e so para Lideranca, Suporte, Admin Geral ou Estoquista.'
+        );
+        const canonicoMat = window.Util.normalizarLote(
+          payload.Modelo_Base, assertTextoObrigatorio(payload.Nome_Lote, 'O lote')
+        );
+        if (!canonicoMat) throw apiError('Informe o modelo e o codigo do lote.', 'INVALID_INPUT');
+        const componenteMat = assertTextoObrigatorio(payload.Componente, 'O material');
+        const listaMat = await fetchMateriaisFinalizados();
+        let resultadoMat;
+        if (payload.action === 'finalizar_material') {
+          resultadoMat = window.Util.mesclarMaterialFinalizado(listaMat, {
+            modelo: canonicoMat.modeloBase,
+            nome: canonicoMat.nome,
+            componente: componenteMat,
+            turno: String(payload.Turno || session.Turno_Vinculado || ''),
+            finalizadoPor: String(session.Nome || ''),
+            matriculaFinalizadoPor: String(session.Matricula || ''),
+            finalizadoEm: new Date().toISOString(),
+            saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0),
+            emEstoque: Number(payload.Em_Estoque) || 0
+          });
+        } else {
+          resultadoMat = window.Util.removerMaterialFinalizado(
+            listaMat, canonicoMat.modeloBase, canonicoMat.nome, componenteMat);
+        }
+        await restRequest('config_frota?on_conflict=chave', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: {
+            chave: 'materiais_finalizados',
+            valor: JSON.stringify(resultadoMat.lista.slice(-1000)),
+            atualizado_em: new Date().toISOString()
+          }
+        });
+        return {
+          ok: true,
+          materiais_finalizados: resultadoMat.lista,
+          mensagem: payload.action === 'finalizar_material'
+            ? `Material finalizado: ${canonicoMat.nome} · ${componenteMat}. Nao gera viagem nem cobranca.`
+            : `Material reaberto: ${canonicoMat.nome} · ${componenteMat}.`
         };
       }
 

@@ -1157,6 +1157,64 @@
     return { lista: filtrada, removido: filtrada.length !== atual.length };
   }
 
+  /* Finalizar material/componente no Estoque (Eric 14/12 18:56):
+     igual finalizar lote, mas por lote+componente. Material que
+     acabou de verdade nao fica cobrando recebimento, nao aparece
+     como pendente/divergencia e nao aceita lancamento novo — e
+     isso que evita a viagem fantasma (operador lancando material
+     que ja nao existe so para fechar a meta). Mora em config_frota
+     (chave materiais_finalizados, JSON), sem migracao, com
+     auditoria de quem/quando/saldo. Finalizar NAO cria viagem nem
+     palete; reabrir remove da lista e libera lancamento. */
+  function normalizarMateriaisFinalizados(lista) {
+    var porChave = {};
+    (Array.isArray(lista) ? lista : []).forEach(function (f) {
+      if (!f) return;
+      var canonico = normalizarLote(f.modelo || f.Modelo_Base, f.nome || f.Nome_Lote);
+      var componente = String(f.componente || f.Componente || '').trim().replace(/\s+/g, ' ');
+      if (!canonico || !componente) return;
+      porChave[chaveComponenteLote(canonico.modeloBase, canonico.nome, componente)] = {
+        modelo: canonico.modeloBase,
+        nome: canonico.nome,
+        componente: componente,
+        turno: String(f.turno || ''),
+        finalizadoPor: String(f.finalizadoPor || ''),
+        matriculaFinalizadoPor: String(f.matriculaFinalizadoPor || ''),
+        finalizadoEm: String(f.finalizadoEm || ''),
+        saldoRestante: Math.max(0, Number(f.saldoRestante) || 0),
+        emEstoque: Number(f.emEstoque) || 0
+      };
+    });
+    return Object.values(porChave);
+  }
+  function materialEstaFinalizado(lista, modelo, nome, componente) {
+    var chave = chaveComponenteLote(modelo, nome, componente);
+    return normalizarMateriaisFinalizados(lista).some(function (f) {
+      return chaveComponenteLote(f.modelo, f.nome, f.componente) === chave;
+    });
+  }
+  function mesclarMaterialFinalizado(lista, item) {
+    var atual = normalizarMateriaisFinalizados(lista);
+    var novo = normalizarMateriaisFinalizados([item])[0];
+    if (!novo) return { lista: atual, adicionado: false };
+    var chave = chaveComponenteLote(novo.modelo, novo.nome, novo.componente);
+    if (atual.some(function (f) {
+      return chaveComponenteLote(f.modelo, f.nome, f.componente) === chave;
+    })) {
+      return { lista: atual, adicionado: false };
+    }
+    atual.push(novo);
+    return { lista: atual, adicionado: true };
+  }
+  function removerMaterialFinalizado(lista, modelo, nome, componente) {
+    var chave = chaveComponenteLote(modelo, nome, componente);
+    var atual = normalizarMateriaisFinalizados(lista);
+    var filtrada = atual.filter(function (f) {
+      return chaveComponenteLote(f.modelo, f.nome, f.componente) !== chave;
+    });
+    return { lista: filtrada, removido: filtrada.length !== atual.length };
+  }
+
   /* Cadastro de modelos aberto (Eric 14/12 17:12): criar modelo novo
      e editar componentes/metas. Validação única tela + camada de
      dados. Nome normalizado maiúsculo sem espaços; modelo que começa
@@ -1263,6 +1321,10 @@
     normalizarLotesFinalizados: normalizarLotesFinalizados,
     loteEstaFinalizado: loteEstaFinalizado,
     mesclarLoteFinalizado: mesclarLoteFinalizado,
-    removerLoteFinalizado: removerLoteFinalizado
+    removerLoteFinalizado: removerLoteFinalizado,
+    normalizarMateriaisFinalizados: normalizarMateriaisFinalizados,
+    materialEstaFinalizado: materialEstaFinalizado,
+    mesclarMaterialFinalizado: mesclarMaterialFinalizado,
+    removerMaterialFinalizado: removerMaterialFinalizado
   };
 })();

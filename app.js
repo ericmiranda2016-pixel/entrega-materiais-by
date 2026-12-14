@@ -1257,6 +1257,7 @@
   }
 
   function componentMetaSaldo(lot, component) {
+    if (materialFinalizadoOperacao(lot.model, lot.name, component.name)) return 0;
     return Math.max(0, component.meta - sentForLotComponent(lot, component.name) - stagedQuantity(lot, component.name));
   }
 
@@ -1269,6 +1270,17 @@
       const cfg = (typeof DB !== 'undefined' && DB.getCachedConfigFrota)
         ? DB.getCachedConfigFrota() : null;
       return window.Util.loteEstaFinalizado(cfg?.lotes_finalizados || [], modelo, nome);
+    } catch (_) { return false; }
+  }
+
+  // Material finalizado no Estoque (Eric 14/12 18:56): saldo zero
+  // na Operacao e lancamento bloqueado — sem viagem fantasma.
+  function materialFinalizadoOperacao(modelo, nome, componente) {
+    try {
+      const cfg = (typeof DB !== 'undefined' && DB.getCachedConfigFrota)
+        ? DB.getCachedConfigFrota() : null;
+      return window.Util.materialEstaFinalizado(
+        cfg?.materiais_finalizados || [], modelo, nome, componente);
     } catch (_) { return false; }
   }
 
@@ -1293,7 +1305,12 @@
         return sum + (sameLot && record.Status !== 'ESTORNADO' ? Number(record.Qtd_Enviada) || 0 : 0);
       }, 0)
     );
-    return sent >= total;
+    if (sent >= total) return true;
+    const definition = CATALOG[normalizeModelKey(lot.model)];
+    return Boolean(definition && definition.components.length &&
+      definition.components.every((component) =>
+        materialFinalizadoOperacao(lot.model, lot.name, component.name) ||
+        sentForLotComponent(lot, component.name) >= component.meta));
   }
 
   function progressIsComplete(progress) {
@@ -1305,7 +1322,11 @@
       ? progress.Itens.reduce((sum, item) => sum + (Number(item.Enviado) || 0), 0)
       : 0;
     const sent = Math.max(Number(progress.Total_Enviado) || 0, sentFromItems);
-    return total > 0 && sent >= total;
+    if (total > 0 && sent >= total) return true;
+    return Array.isArray(progress.Itens) && progress.Itens.length > 0 &&
+      progress.Itens.every((item) =>
+        materialFinalizadoOperacao(progress.Modelo_Base, progress.Nome_Lote, item.Componente) ||
+        (Number(item.Enviado) || 0) >= (Number(item.Meta) || 0));
   }
 
   function renderSelectedLot() {
@@ -1341,7 +1362,7 @@
         : '';
       return `
       <button class="component-button${component.name === selectedComponent ? ' selected' : ''}" type="button" data-component="${escapeHtml(component.name)}" ${faltaLote <= 0 ? 'disabled' : ''}>
-        <span class="component-name">${escapeHtml(component.name)}</span>
+        <span class="component-name">${escapeHtml(component.name)}${materialFinalizadoOperacao(lot.model, lot.name, component.name) ? ' <span class="status-tag ok">Finalizado</span>' : ''}</span>
         <span class="component-target"><span class="meta-unit">META ${component.meta}</span> · <span class="meta-unit">ENVIADO ${sentForLotComponent(lot, component.name)}</span> · <span class="meta-unit">SALDO ${faltaLote}</span>${stockTag}</span>
       </button>`;
     }).join('');
@@ -1408,7 +1429,15 @@
       setContainerHtml(container, '<div class="empty-state"><strong class="empty-state-title">Pátio zerado ✓</strong><p class="empty-state-text">Todos os lotes foram concluídos e baixados automaticamente.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">' + iconSvg('plus', 16) + ' Criar lote</button></div>');
       return;
     }
-    setContainerHtml(container, pending.map((progress) => {
+    const pendingVisiveis = pending.filter((progress) =>
+      (Array.isArray(progress.Itens) ? progress.Itens : []).some((item) =>
+        Number(item.Saldo) > 0 &&
+        !materialFinalizadoOperacao(progress.Modelo_Base, progress.Nome_Lote, item.Componente)));
+    if (!pendingVisiveis.length) {
+      setContainerHtml(container, '<div class="empty-state"><strong class="empty-state-title">Pátio zerado ✓</strong><p class="empty-state-text">Todos os lotes foram concluídos e baixados automaticamente.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="new-batch">' + iconSvg('plus', 16) + ' Criar lote</button></div>');
+      return;
+    }
+    setContainerHtml(container, pendingVisiveis.map((progress) => {
       const progressIndex = lotProgress.indexOf(progress);
       const lot = activeLots.find((candidate) =>
         window.Util.mesmoLoteCanonico(candidate.model, candidate.name, progress.Modelo_Base, progress.Nome_Lote)
@@ -1418,7 +1447,10 @@
         model: progress.Modelo_Base,
         shift: progress.Turno_Vinculado
       };
-      const components = Array.isArray(progress.Itens) ? progress.Itens.filter((item) => Number(item.Saldo) > 0) : [];
+      const components = Array.isArray(progress.Itens)
+        ? progress.Itens.filter((item) => Number(item.Saldo) > 0 &&
+            !materialFinalizadoOperacao(progress.Modelo_Base, progress.Nome_Lote, item.Componente))
+        : [];
       const hasDivergence = hasStockTracking && components.some((item) => stockAvailableForLotComponent(lot, item.Componente) < 0);
       return `<article class="pending-lot${hasDivergence ? ' row-exception' : ''}">
         <h3 class="pending-lot-title">${escapeHtml(window.Util.rotuloLote(progress.Modelo_Base, progress.Nome_Lote))}${progress.Turno_Vinculado ? ` · ${escapeHtml(progress.Turno_Vinculado)}` : ''}</h3>
@@ -2113,6 +2145,9 @@
     if (currentShift() === 'Geral') throw new Error('Selecione um turno específico antes de gravar o lançamento.');
     if (!lot) throw new Error('Crie ou selecione um lote ativo.');
     if (!component) throw new Error('Selecione um componente do catálogo.');
+    if (materialFinalizadoOperacao(lot.model, lot.name, component.name)) {
+      throw new Error(`Material finalizado: ${window.Util.rotuloLote(lot.model, lot.name)} · ${component.name}. Lançamento bloqueado até reabrir o material no Estoque.`);
+    }
     if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade de paletes maior que zero.');
     const saldo = componentSaldo(lot, component);
     if (quantity > saldo) throw new Error(`Quantidade excede o saldo pendente do lote (${saldo} paletes).`);
@@ -2153,6 +2188,9 @@
       totals.set(key, atual);
     });
     for (const { item, total } of totals.values()) {
+      if (materialFinalizadoOperacao(item.Modelo_Base, item.Nome_Lote, item.Componente)) {
+        throw new Error(`Material finalizado: ${window.Util.rotuloLote(item.Modelo_Base, item.Nome_Lote)} · ${item.Componente}. Remova o item da viagem ou reabra o material no Estoque.`);
+      }
       const model = normalizeModelKey(item.Modelo_Base);
       const lotName = window.Util.rotuloLote(item.Modelo_Base, item.Nome_Lote);
       const componentName = String(item.Componente || '').trim().toLocaleLowerCase('pt-BR');
