@@ -209,20 +209,30 @@ const Cockpit = (() => {
   // no PNG. Aqui só expõe lançadas × ciclos no filtro atual.
   // diferença = lançadas − ciclos (com sinal: negativo = ciclo sem
   // lançamento correspondente no filtro).
+  function cachedCiclos() {
+    return (typeof DB !== 'undefined' && typeof DB.getCachedCiclosViagens === 'function')
+      ? (DB.getCachedCiclosViagens() || []) : [];
+  }
+
+  // Meta de viagens = lançadas pelo operador + apoio concluído
+  // (Modo Apoio, 14/12/2026). Ciclo normal não soma: sem duplicar.
+  function totalViagensMeta(dayRecords) {
+    const { targetDate, targetShift } = getFilters();
+    return window.Util.contarViagensMeta(dayRecords, cachedCiclos(), targetDate, targetShift).total;
+  }
+
   function viagensReconciliacao(dayRecords) {
     const { targetDate, targetShift } = getFilters();
-    const lancadas = new Set((dayRecords || []).map((r) => r.ID_Viagem || r.ID_Apontamento)).size;
-    const ciclos = (typeof DB !== 'undefined' && typeof DB.getCachedCiclosViagens === 'function')
-      ? (DB.getCachedCiclosViagens() || []) : [];
-    const concluidos = ciclos.filter((c) =>
+    const contagem = window.Util.contarViagensMeta(dayRecords, cachedCiclos(), targetDate, targetShift);
+    const concluidos = cachedCiclos().filter((c) =>
       c.data_ref === targetDate &&
       (targetShift === 'ALL' || normTurn(c.turno) === targetShift) &&
       c.status === 'CONCLUIDA').length;
-    return { lancadas, concluidos, diferenca: lancadas - concluidos };
+    return { lancadas: contagem.total, apoio: contagem.apoio, concluidos, diferenca: contagem.total - concluidos };
   }
 
   function viagensReconciliacaoTexto(rec) {
-    return `Viagens lançadas ${rec.lancadas} · ciclos concluídos ${rec.concluidos} · diferença ${rec.diferenca}`;
+    return `Viagens lançadas ${rec.lancadas}${rec.apoio ? ` (inclui ${rec.apoio} de apoio)` : ''} · ciclos concluídos ${rec.concluidos} · diferença ${rec.diferenca}`;
   }
 
   const showToast = (msg) => window.Util.toast(msg, { duration: 3600 });
@@ -1168,7 +1178,7 @@ const Cockpit = (() => {
   function computeMetrics(dayRecords, lots) {
     const { targetDate, targetShift } = getFilters();
     const todayPallets = dayRecords.reduce((s, r) => s + (Number(r.Qtd_Enviada) || 0), 0);
-    const totalTrips = new Set(dayRecords.map((r) => r.ID_Viagem || r.ID_Apontamento)).size;
+    const totalTrips = totalViagensMeta(dayRecords);
 
     let totalMeta = 0;
     let totalSent = 0;
@@ -2365,7 +2375,7 @@ const Cockpit = (() => {
     if (!grid) return;
 
     const totalPallets = dayRecords.reduce((s, r) => s + (Number(r.Qtd_Enviada) || 0), 0);
-    const totalTrips = new Set(dayRecords.map((r) => r.ID_Viagem || r.ID_Apontamento)).size;
+    const totalTrips = totalViagensMeta(dayRecords);
     const activeDrivers = new Set(dayRecords.map((r) => String(r.Motorista || '').trim().toUpperCase()).filter(Boolean)).size;
 
     let totalMeta = 0;
@@ -2606,7 +2616,7 @@ const Cockpit = (() => {
     const responsible = latestContext.operator || '—';
 
     const totalPallets = dayRecords.reduce((s, r) => s + (Number(r.Qtd_Enviada) || 0), 0);
-    const totalTrips = new Set(dayRecords.map((r) => r.ID_Viagem || r.ID_Apontamento)).size;
+    const totalTrips = totalViagensMeta(dayRecords);
 
     const modelLines = [];
     const byModel = new Map();

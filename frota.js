@@ -89,6 +89,7 @@ const Frota = (() => {
     maintLocal: '',
     customMaintLocalText: '',
     showPostDeliveryChoice: false,
+    modoApoio: localStorage.getItem('byd_modo_apoio') === '1',
     lastCompletedTripId: '',
     lastDeliveryLocation: '',
     showHandoverModal: false,
@@ -238,7 +239,7 @@ const Frota = (() => {
     const lock = getLockedShiftInfo();
     const addLoc = (val) => {
       const clean = String(val || '').trim();
-      if (!clean || clean === CUSTOM_LOCAL_VALUE) return;
+      if (!clean || clean === CUSTOM_LOCAL_VALUE || clean.toUpperCase() === 'APOIO') return;
       const key = clean.toLowerCase();
       if (!seen.has(key)) seen.set(key, clean);
     };
@@ -958,6 +959,13 @@ const Frota = (() => {
     state.session = s;
 
     const myTurn = normTurn(s.Turno_Vinculado || s.Turno || 'Turno B');
+    // Modo Apoio é do motorista que entrou: outro login no mesmo
+    // aparelho não herda o modo.
+    const apoioDono = localStorage.getItem('byd_modo_apoio');
+    if (state.modoApoio && apoioDono && apoioDono !== '1' && apoioDono !== String(s.Matricula || '')) {
+      state.modoApoio = false;
+      localStorage.removeItem('byd_modo_apoio');
+    }
     const opDate = operationalDateStr(myTurn);
     const stats = computeShiftStats(opDate, myTurn);
     const myName = String(s.Nome || '').trim().toUpperCase();
@@ -1087,6 +1095,17 @@ const Frota = (() => {
               </button>
             </div>
           </div>`;
+      } else if (currentFrota.status === 'DISPONIVEL' && state.modoApoio) {
+        stepActionBlock = `
+          <div class="u-002535c2">
+            <div class="u-8cc0e684">${iconSvg('route', 16)} <strong>Modo Apoio ativo</strong> — você lança suas viagens de apoio até sair deste modo. Conta na meta, sem quantidade.</div>
+            <button type="button" id="btnFrotaIniciarApoio" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('route', 20)} INICIAR VIAGEM DE APOIO
+            </button>
+            <button type="button" id="btnFrotaSairApoio" class="button u-6b45df93" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('package', 18)} SAIR DO APOIO · VOLTAR AO CARREGAMENTO
+            </button>
+          </div>`;
       } else if (currentFrota.status === 'DISPONIVEL') {
         if (!state.selectedLocal) state.selectedLocal = currentFrota.local_atual;
         stepActionBlock = `
@@ -1097,6 +1116,17 @@ const Frota = (() => {
             </label>
             <button type="button" id="btnFrotaIniciarCarregamento" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
               ${iconSvg('package', 20)} INICIAR CARREGAMENTO
+            </button>
+            <button type="button" id="btnFrotaEntrarApoio" class="button u-6b45df93" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('route', 18)} VIAGEM DE APOIO
+            </button>
+          </div>`;
+      } else if (currentFrota.status === 'CARREGANDO' && String(currentFrota.destino || '').trim().toUpperCase() === 'APOIO') {
+        stepActionBlock = `
+          <div class="u-002535c2">
+            <div class="u-8cc0e684">${iconSvg('route', 16)} <strong>Viagem de apoio em curso</strong> — finalize ao concluir. Conta na meta.</div>
+            <button type="button" id="btnFrotaFinalizarApoio" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('circle-check', 20)} FINALIZAR VIAGEM DE APOIO (+1 NA META)
             </button>
           </div>`;
       } else if (currentFrota.status === 'CARREGANDO') {
@@ -1449,6 +1479,46 @@ const Frota = (() => {
         matricula: s.Matricula,
         turno: myTurn
       }, 'Carregamento iniciado! Viagem aberta no painel.');
+    });
+
+    document.getElementById('btnFrotaEntrarApoio')?.addEventListener('click', () => {
+      state.modoApoio = true;
+      localStorage.setItem('byd_modo_apoio', String(state.session?.Matricula || '1'));
+      state.showPostDeliveryChoice = false;
+      render();
+    });
+    document.getElementById('btnFrotaSairApoio')?.addEventListener('click', () => {
+      state.modoApoio = false;
+      localStorage.removeItem('byd_modo_apoio');
+      render();
+    });
+    document.getElementById('btnFrotaIniciarApoio')?.addEventListener('click', () => {
+      if (!currentFrota || currentFrota.status !== 'DISPONIVEL') return;
+      const s = state.session;
+      runAction({
+        action: 'iniciar_carregamento_frota',
+        apoio: true,
+        id_viagem: `VG-${Date.now()}`,
+        data_ref: operationalDateStr(myTurn),
+        frota: currentFrota.frota,
+        origem: currentFrota.local_atual,
+        motorista: s.Nome,
+        matricula: s.Matricula,
+        turno: myTurn
+      }, 'Viagem de apoio iniciada!');
+    });
+    document.getElementById('btnFrotaFinalizarApoio')?.addEventListener('click', () => {
+      if (!currentFrota || currentFrota.status !== 'CARREGANDO') return;
+      const s = state.session;
+      runAction({
+        action: 'avancar_etapa_frota',
+        etapa: 'FINALIZAR_APOIO',
+        id_viagem: currentFrota.viagem_atual_id,
+        frota: currentFrota.frota,
+        motorista: s.Nome,
+        matricula: s.Matricula,
+        turno: myTurn
+      }, 'Viagem de apoio contabilizada na meta!');
     });
 
     document.getElementById('frotaDestinoSelect')?.addEventListener('change', (e) => {

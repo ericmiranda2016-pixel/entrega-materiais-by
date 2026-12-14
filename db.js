@@ -1779,7 +1779,7 @@ const DB = (() => {
             motorista,
             frota,
             origem,
-            destino: '',
+            destino: payload.apoio ? 'APOIO' : '',
             inicio_carregamento: nowIso,
             status: 'EM_CURSO',
             atualizado_em: nowIso
@@ -1792,7 +1792,7 @@ const DB = (() => {
           motorista_atual: motorista,
           matricula_atual: matricula,
           turno_atual: turno,
-          destino: '',
+          destino: payload.apoio ? 'APOIO' : '',
           viagem_atual_id: idViagem,
           etapa_inicio: nowIso,
           atualizado_em: nowIso
@@ -1803,7 +1803,7 @@ const DB = (() => {
       if (payload.action === 'avancar_etapa_frota') {
         assertPermission(session, () => isMotorista, 'Apenas motorista pode avançar a etapa da frota.');
         const etapa = String(payload.etapa || '').toUpperCase();
-        if (!['SAIDA_ROTA', 'CHEGADA_DESCARGA', 'FINALIZAR_ENTREGA', 'CONCLUIR_RETORNO'].includes(etapa)) {
+        if (!['SAIDA_ROTA', 'CHEGADA_DESCARGA', 'FINALIZAR_ENTREGA', 'CONCLUIR_RETORNO', 'FINALIZAR_APOIO'].includes(etapa)) {
           throw apiError(`Etapa de frota inválida: ${etapa || '(vazia)'}`, 'INVALID_INPUT');
         }
         const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
@@ -1844,6 +1844,39 @@ const DB = (() => {
           `Etapa fora de ordem: a frota está em ${statusAtual || 'status desconhecido'} e esta ação exige ${esperado}.`,
           'INVALID_INPUT'
         );
+
+        if (etapa === 'FINALIZAR_APOIO') {
+          // Viagem de apoio: um toque finaliza. Marcos intermediários
+          // recebem o mesmo horário; min_total é o lead time real.
+          if (statusAtual !== 'CARREGANDO' || viagemAtual !== idViagem
+              || String(ciclo.destino || '').trim().toUpperCase() !== 'APOIO' || ciclo.fim_entrega) {
+            throw transicaoInvalida('CARREGANDO em viagem de apoio, sem finalização registrada');
+          }
+          const nowIso = assertTimestampEtapa(
+            payload.timestamp || new Date().toISOString(), ciclo.inicio_carregamento, 'Horário de fim da viagem de apoio'
+          );
+          const minTotal = diffMinutes(ciclo.inicio_carregamento, nowIso);
+          await patchCiclo({
+            saida_rota: nowIso,
+            chegada_descarga: nowIso,
+            fim_entrega: nowIso,
+            min_total: minTotal,
+            status: 'CONCLUIDA',
+            atualizado_em: nowIso
+          });
+          await patchFrota(frota, {
+            local_atual: current.local_atual || ciclo.origem || '',
+            status: 'DISPONIVEL',
+            motorista_atual: motorista,
+            matricula_atual: matricula,
+            turno_atual: turno,
+            destino: '',
+            viagem_atual_id: '',
+            etapa_inicio: nowIso,
+            atualizado_em: nowIso
+          });
+          return { ok: true };
+        }
 
         if (etapa === 'SAIDA_ROTA') {
           if (statusAtual !== 'CARREGANDO' || viagemAtual !== idViagem || ciclo.saida_rota) {

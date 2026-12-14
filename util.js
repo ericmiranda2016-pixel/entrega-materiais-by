@@ -226,6 +226,31 @@
     else swap();
   }
 
+  // Modo Apoio (14/12/2026): viagem de apoio a outro setor, lançada
+  // pelo próprio motorista, sem operador. Marcada no ciclo existente
+  // com destino 'APOIO' (coluna de texto livre, sem coluna nova).
+  // Conta na meta de viagens; não mexe em lote/paletes.
+  var APOIO_DESTINO = 'APOIO';
+  function isCicloApoio(ciclo) {
+    return String((ciclo && ciclo.destino) || '').trim().toUpperCase() === APOIO_DESTINO;
+  }
+  // Total de viagens da meta: lançadas pelo operador (ID_Viagem
+  // distinto nos apontamentos) + ciclos de apoio concluídos no
+  // filtro. Ciclo normal não soma aqui (quem lança é o operador),
+  // então não há duplicação.
+  function contarViagensMeta(dayRecords, ciclos, targetDate, targetShift) {
+    var lancadas = new Set((dayRecords || []).map(function (r) {
+      return r.ID_Viagem || r.ID_Apontamento;
+    })).size;
+    var apoio = (ciclos || []).filter(function (c) {
+      return isCicloApoio(c)
+        && String(c.status || '').toUpperCase() === 'CONCLUIDA'
+        && c.data_ref === targetDate
+        && (targetShift === 'ALL' || normTurn(c.turno) === targetShift);
+    }).length;
+    return { lancadas: lancadas, apoio: apoio, total: lancadas + apoio };
+  }
+
   window.Util = {
     escapeHtml: escapeHtml,
     copyText: copyText,
@@ -242,6 +267,9 @@
     skeletonRowsHtml: skeletonRowsHtml,
     skeletonKpisHtml: skeletonKpisHtml,
     maybeShowSkeleton: maybeShowSkeleton,
-    setContainerHtml: setContainerHtml
+    setContainerHtml: setContainerHtml,
+    APOIO_DESTINO: APOIO_DESTINO,
+    isCicloApoio: isCicloApoio,
+    contarViagensMeta: contarViagensMeta
   };
 })();
