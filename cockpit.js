@@ -374,15 +374,10 @@ const Cockpit = (() => {
   }
 
   function findStockEntry(model, lotName, compName) {
-    const mKey = normModel(model);
-    const lKey = String(lotName || '').trim().toLocaleLowerCase('pt-BR');
-    const cKey = String(compName || '').trim().toLocaleLowerCase('pt-BR');
-    return getStockSaldos().find(
-      (s) =>
-        normModel(s.Modelo_Base) === mKey &&
-        window.Util.chaveLote(s.Modelo_Base, s.Nome_Lote) === window.Util.chaveLote(model, lotName) &&
-        String(s.Componente || '').trim().toLocaleLowerCase('pt-BR') === cKey
-    ) || null;
+    // Funde TODAS as grafias do lote ("560" + "EQE 560") somando
+    // recebido/enviado: find() pegava só a primeira linha e o
+    // Cockpit divergia do Estoque (EQE 560 altos, 14/12/2026).
+    return window.Util.somarSaldoComponente(getStockSaldos(), model, lotName, compName);
   }
 
   function ensureResponsiveStyles() {
@@ -977,18 +972,38 @@ const Cockpit = (() => {
     activeLots.forEach((l) => ensureLot(l.name || l.Nome_Lote, l.model || l.Modelo_Base, l.shift || l.Turno_Vinculado));
 
     if (progressList.length) {
+      const progressVistos = new Set();
       progressList.forEach((p) => {
+        // Mesmo progresso repetido no snapshot não soma duas vezes;
+        // grafia diferente (outra linha) funde no mesmo cartão.
+        const pKey = `${p.ID_Lote || ''}|${window.Util.chaveLote(p.Modelo_Base, p.Nome_Lote)}|` +
+          String(p.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR');
+        if (progressVistos.has(pKey)) return;
+        progressVistos.add(pKey);
         const entry = ensureLot(p.Nome_Lote, p.Modelo_Base, p.Turno_Vinculado);
         if (!entry) return;
         if (Number(p.Total_Meta) > 0) entry.totalMeta = Number(p.Total_Meta);
         if (Array.isArray(p.Itens) && p.Itens.length) {
-          entry.items = p.Itens.map((it) => ({
-            name: String(it.Componente || '').trim(),
-            meta: Number(it.Meta) || 0,
-            sent: Number(it.Enviado) || 0,
-            received: 0,
-            stock: 0
-          }));
+          // Grafias diferentes do mesmo lote podem vir como dois
+          // progressos: funde somando enviado (meta é teto: max),
+          // nunca sobrescreve o item já acumulado.
+          p.Itens.forEach((it) => {
+            const nome = String(it.Componente || '').trim();
+            const atual = entry.items.find(
+              (c) => c.name.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'));
+            if (atual) {
+              atual.sent += Number(it.Enviado) || 0;
+              atual.meta = Math.max(atual.meta, Number(it.Meta) || 0);
+            } else {
+              entry.items.push({
+                name: nome,
+                meta: Number(it.Meta) || 0,
+                sent: Number(it.Enviado) || 0,
+                received: 0,
+                stock: 0
+              });
+            }
+          });
         }
       });
     } else {

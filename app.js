@@ -1043,14 +1043,14 @@
   }
 
   function progressKey(progress) {
-    return `${normalizeModelKey(progress.Modelo_Base)}|${String(progress.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}`;
+    return window.Util.chaveLote(progress.Modelo_Base, progress.Nome_Lote);
   }
 
   function mergeSnapshotProgress(remoteRows) {
     const remote = remoteRows.map(normalizeProgressMeta);
     const derived = deriveLocalProgress().map(normalizeProgressMeta);
     const activeKeys = new Set(activeLots.map((lot) =>
-      `${normalizeModelKey(lot.model)}|${String(lot.name || '').trim().toLocaleLowerCase('pt-BR')}`
+      window.Util.chaveLote(lot.model, lot.name)
     ));
     const pendingIds = new Set();
     DB.getQueue().forEach((item) => {
@@ -1063,7 +1063,7 @@
       }
     });
     const pendingKeys = new Set(records.filter((record) => pendingIds.has(String(record.ID_Apontamento)))
-      .map((record) => `${normalizeModelKey(record.Modelo_Base)}|${String(record.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}`));
+      .map((record) => window.Util.chaveLote(record.Modelo_Base, record.Nome_Lote)));
     const derivedByKey = new Map(derived.map((progress) => [progressKey(progress), progress]));
     const merged = remote.map((progress) => {
       const key = progressKey(progress);
@@ -1083,7 +1083,7 @@
   function deriveLocalProgress() {
     const groups = new Map();
     function ensure(name, model, lot = null) {
-      const key = `${normalizeModelKey(model)}|${String(name || '').trim().toLocaleLowerCase('pt-BR')}`;
+      const key = window.Util.chaveLote(model, name);
       if (!groups.has(key)) {
         const definition = CATALOG[normalizeModelKey(model)];
         groups.set(key, {
@@ -1149,8 +1149,7 @@
       const name = String(progress.Nome_Lote || '').trim();
       if (!model || !name || progressIsComplete(progress)) return;
       const exists = activeLots.some((lot) =>
-        lot.name.toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR') &&
-        normalizeModelKey(lot.model) === model
+        window.Util.mesmoLoteCanonico(lot.model, lot.name, model, name)
       );
       if (!exists) {
         activeLots.push({
@@ -1194,51 +1193,53 @@
   function lotProgressFor(lot) {
     if (!lot) return null;
     return lotProgress.find((progress) =>
-      String(progress.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') ===
-        String(lot.name || '').trim().toLocaleLowerCase('pt-BR') &&
-      normalizeModelKey(progress.Modelo_Base) === normalizeModelKey(lot.model)
+      window.Util.mesmoLoteCanonico(progress.Modelo_Base, progress.Nome_Lote, lot.model, lot.name)
     ) || null;
   }
 
   function progressItemFor(lot, componentName) {
-    const progress = lotProgressFor(lot);
-    return progress && Array.isArray(progress.Itens)
-      ? progress.Itens.find((item) =>
-        String(item.Componente || '').trim().toLocaleLowerCase('pt-BR') ===
-        String(componentName || '').trim().toLocaleLowerCase('pt-BR')
-      )
-      : null;
+    if (!lot) return null;
+    // Grafias diferentes do mesmo lote: soma o enviado dos
+    // progressos distintos, sem repetir o mesmo progresso.
+    const c = String(componentName || '').trim().toLocaleLowerCase('pt-BR');
+    const vistos = new Set();
+    let achou = null;
+    lotProgress.forEach((progress) => {
+      if (!window.Util.mesmoLoteCanonico(progress.Modelo_Base, progress.Nome_Lote, lot.model, lot.name)) return;
+      const pKey = `${progress.ID_Lote || ''}|${String(progress.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}`;
+      if (vistos.has(pKey)) return;
+      vistos.add(pKey);
+      (Array.isArray(progress.Itens) ? progress.Itens : []).forEach((item) => {
+        if (String(item.Componente || '').trim().toLocaleLowerCase('pt-BR') !== c) return;
+        if (!achou) achou = { ...item, Enviado: 0 };
+        achou.Enviado += Number(item.Enviado) || 0;
+        achou.Meta = Math.max(Number(achou.Meta) || 0, Number(item.Meta) || 0);
+      });
+    });
+    return achou;
   }
 
   function sentForLotComponent(lot, componentName) {
     const progressItem = progressItemFor(lot, componentName);
     if (progressItem) return Number(progressItem.Enviado) || 0;
+    const chave = window.Util.chaveComponenteLote(lot.model, lot.name, componentName);
     return records.reduce((sum, record) => {
-      const sameLot = String(record.Nome_Lote || '').trim().toLowerCase() === lot.name.trim().toLowerCase();
-      const sameModel = normalizeModelKey(record.Modelo_Base) === normalizeModelKey(lot.model);
-      const sameComponent = String(record.Componente || '').trim().toLowerCase() === componentName.trim().toLowerCase();
-      return sum + (sameLot && sameModel && sameComponent && record.Status !== 'ESTORNADO' ? Number(record.Qtd_Enviada) || 0 : 0);
+      const same = window.Util.chaveComponenteLote(record.Modelo_Base, record.Nome_Lote, record.Componente) === chave;
+      return sum + (same && record.Status !== 'ESTORNADO' ? Number(record.Qtd_Enviada) || 0 : 0);
     }, 0);
   }
 
   function stagedQuantity(lot, componentName) {
+    const chave = window.Util.chaveComponenteLote(lot.model, lot.name, componentName);
     return tripItems.reduce((sum, item) =>
-      sum + (normalizeModelKey(item.Modelo_Base) === normalizeModelKey(lot.model) &&
-        item.Nome_Lote.toLocaleLowerCase('pt-BR') === lot.name.toLocaleLowerCase('pt-BR') &&
-        item.Componente.toLocaleLowerCase('pt-BR') === componentName.toLocaleLowerCase('pt-BR')
+      sum + (window.Util.chaveComponenteLote(item.Modelo_Base, item.Nome_Lote, item.Componente) === chave
         ? Number(item.Qtd_Enviada) || 0 : 0), 0);
   }
 
   function stockRowForLotComponent(lot, componentName) {
     if (!lot || !componentName) return null;
-    const m = normalizeModelKey(lot.model);
-    const l = String(lot.name || '').trim().toLocaleLowerCase('pt-BR');
-    const c = String(componentName || '').trim().toLocaleLowerCase('pt-BR');
-    return stockBalances.find((row) =>
-      normalizeModelKey(row.Modelo_Base) === m &&
-      String(row.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === l &&
-      String(row.Componente || '').trim().toLocaleLowerCase('pt-BR') === c
-    ) || null;
+    // Funde grafias do lote somando saldo, igual Cockpit/Estoque.
+    return window.Util.somarSaldoComponente(stockBalances, lot.model, lot.name, componentName);
   }
 
   function stockAvailableForLotComponent(lot, componentName) {
@@ -2168,13 +2169,11 @@
 
   function upsertProgressForRecord(record, delta) {
     let progress = lotProgress.find((item) =>
-      String(item.Nome_Lote || '').toLocaleLowerCase('pt-BR') === String(record.Nome_Lote || '').toLocaleLowerCase('pt-BR') &&
-      normalizeModelKey(item.Modelo_Base) === normalizeModelKey(record.Modelo_Base)
+      window.Util.mesmoLoteCanonico(item.Modelo_Base, item.Nome_Lote, record.Modelo_Base, record.Nome_Lote)
     );
     if (!progress) {
       const lot = activeLots.find((item) =>
-        item.name.toLocaleLowerCase('pt-BR') === String(record.Nome_Lote || '').toLocaleLowerCase('pt-BR') &&
-        normalizeModelKey(item.model) === normalizeModelKey(record.Modelo_Base)
+        window.Util.mesmoLoteCanonico(item.model, item.name, record.Modelo_Base, record.Nome_Lote)
       );
       const definition = CATALOG[normalizeModelKey(record.Modelo_Base)];
       if (!definition) return;
@@ -2223,6 +2222,13 @@
       if (stockRow) {
         stockRow.Enviado_Total = Math.max(0, (Number(stockRow.Enviado_Total) || 0) + delta);
         stockRow.Em_Estoque = (Number(stockRow.Entrado_Total) || 0) - stockRow.Enviado_Total;
+        // stockRow é o total fundido das grafias: colapsa as
+        // linhas locais numa só para a mutação valer na tela.
+        const chaveSaldo = window.Util.chaveComponenteLote(
+          record.Modelo_Base, record.Nome_Lote, record.Componente);
+        stockBalances = [stockRow, ...stockBalances.filter((row) =>
+          row !== stockRow &&
+          window.Util.chaveComponenteLote(row.Modelo_Base, row.Nome_Lote, row.Componente) !== chaveSaldo)];
         localStorage.setItem('Estoque_Saldo', JSON.stringify(stockBalances));
       }
     }

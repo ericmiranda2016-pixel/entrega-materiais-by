@@ -701,6 +701,72 @@
     return chaveLote(modeloA, nomeA) === chaveLote(modeloB, nomeB);
   }
 
+  /* Saldo por componente com identidade canônica (14/12/2026):
+     o mesmo lote pode ter linhas de saldo gravadas em grafias
+     diferentes ("560" e "EQE 560") — ex.: EQE 560 Aramados altos
+     com 60 recebidos numa grafia e 2 na outra. Quem fazia find()
+     pegava só a primeira linha e o Cockpit mostrava Est -2
+     enquanto o Estoque (nome exato do cadastro) mostrava 56.
+     Aqui TODAS as linhas da chave canônica modelo+código+
+     componente são fundidas somando recebido/enviado, cada
+     registro uma vez (dedupe por id quando a mesma linha vem
+     repetida no snapshot). Meta é teto do componente: max,
+     nunca soma. */
+  function chaveComponenteLote(modelo, nome, componente) {
+    return chaveLote(modelo, nome) + '|' +
+      String(componente || '').trim().toLocaleLowerCase('pt-BR');
+  }
+  function agregarLinhasSaldo(linhas) {
+    var vistos = {};
+    var agg = null;
+    (linhas || []).forEach(function (s) {
+      if (!s) return;
+      var id = String(s.id ?? s.ID_Saldo ?? s.id_saldo ?? '');
+      if (id) {
+        if (vistos[id]) return;
+        vistos[id] = true;
+      }
+      var entrado = Number(s.Entrado_Total) || 0;
+      var enviado = Number(s.Enviado_Total) || 0;
+      var emEstoque = (s.Em_Estoque === null || s.Em_Estoque === undefined || s.Em_Estoque === '')
+        ? entrado - enviado
+        : (Number(s.Em_Estoque) || 0);
+      if (!agg) {
+        agg = Object.assign({}, s, {
+          Nome_Lote: rotuloLote(s.Modelo_Base, s.Nome_Lote),
+          Entrado_Total: 0, Enviado_Total: 0, Em_Estoque: 0,
+          Meta: 0, _linhasSaldo: 0
+        });
+      }
+      agg.Entrado_Total += entrado;
+      agg.Enviado_Total += enviado;
+      agg.Em_Estoque += emEstoque;
+      agg.Meta = Math.max(agg.Meta, Number(s.Meta) || 0);
+      agg._linhasSaldo += 1;
+    });
+    return agg;
+  }
+  function somarSaldoComponente(saldos, modelo, nome, componente) {
+    var chave = chaveComponenteLote(modelo, nome, componente);
+    return agregarLinhasSaldo((Array.isArray(saldos) ? saldos : []).filter(function (s) {
+      return chaveComponenteLote(s.Modelo_Base, s.Nome_Lote, s.Componente) === chave;
+    }));
+  }
+  function agruparSaldosPorComponente(saldos) {
+    var grupos = {};
+    (Array.isArray(saldos) ? saldos : []).forEach(function (s) {
+      if (!s) return;
+      var chave = chaveComponenteLote(s.Modelo_Base, s.Nome_Lote, s.Componente);
+      if (!grupos[chave]) grupos[chave] = [];
+      grupos[chave].push(s);
+    });
+    var mapa = {};
+    Object.keys(grupos).forEach(function (chave) {
+      mapa[chave] = agregarLinhasSaldo(grupos[chave]);
+    });
+    return mapa;
+  }
+
   /* ---- Correção da conferência (14/12/2026, ajuste do Eric) ----
      Correção fica SÓ com Suporte, Liderança e Admin. Ciclo sem
      lançamento: um toque + confirmação adiciona a viagem na conta
@@ -858,6 +924,9 @@
     chaveLote: chaveLote,
     rotuloLote: rotuloLote,
     mesmoLoteCanonico: mesmoLoteCanonico,
+    chaveComponenteLote: chaveComponenteLote,
+    somarSaldoComponente: somarSaldoComponente,
+    agruparSaldosPorComponente: agruparSaldosPorComponente,
     normalizarCorrecoes: normalizarCorrecoes,
     mesclarCorrecao: mesclarCorrecao,
     correcoesParaRegistros: correcoesParaRegistros,

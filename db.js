@@ -3413,7 +3413,9 @@ const DB = (() => {
   // quando ele existe — mergeSnapshotProgress — e o offlineSnapshot o
   // devolve do cache quando sem rede). Sem tabela nova.
   function progressLotKey(modelo, nomeLote) {
-    return `${String(modelo || '').trim().toUpperCase()}|${String(nomeLote || '').trim().toLocaleLowerCase('pt-BR')}`;
+    // Identidade canônica modelo+código: "560" e "EQE 560" são o
+    // mesmo lote (divergência Cockpit x Estoque, 14/12/2026).
+    return window.Util.chaveLote(modelo, nomeLote);
   }
 
   function recordDateStr(record) {
@@ -3429,24 +3431,24 @@ const DB = (() => {
     const pad = (v) => String(v).padStart(2, '0');
     const now = new Date();
     const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    const modelByKey = new Map((models || []).map((m) => [String(m.Modelo_Base || '').trim().toUpperCase(), m]));
-    const saldoByKey = new Map();
-    (estoqueSaldo || []).forEach((s) => {
-      const key = `${String(s.Modelo_Base || '').trim().toUpperCase()}|${String(s.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}|${String(s.Componente || '').trim().toLocaleLowerCase('pt-BR')}`;
-      saldoByKey.set(key, s);
-    });
+    const modelByKey = new Map((models || []).map((m) => [window.Util.normalizarModeloBase(m.Modelo_Base), m]));
+    // Saldo fundido por chave canônica: linhas em grafias
+    // diferentes somam recebido/enviado uma vez por registro,
+    // nunca sobrescrevem (antes a última grafia vencia).
+    const saldoByKey = new Map(Object.entries(
+      window.Util.agruparSaldosPorComponente(estoqueSaldo || [])));
     const sentByKey = new Map();
     (records || []).forEach((r) => {
       if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
       if (window.Util.isCorrecaoConferencia(r)) return;
-      const key = `${String(r.Modelo_Base || '').trim().toUpperCase()}|${String(r.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}|${String(r.Componente || '').trim().toLocaleLowerCase('pt-BR')}`;
+      const key = window.Util.chaveComponenteLote(r.Modelo_Base, r.Nome_Lote, r.Componente);
       sentByKey.set(key, (sentByKey.get(key) || 0) + (Number(r.Qtd_Enviada) || 0));
     });
     const groups = new Map();
     function ensure(nome, modelo, lot) {
       const key = progressLotKey(modelo, nome);
       if (!groups.has(key)) {
-        const definition = modelByKey.get(String(modelo || '').trim().toUpperCase());
+        const definition = modelByKey.get(window.Util.normalizarModeloBase(modelo));
         const components = Array.isArray(definition?.Componentes) ? definition.Componentes : [];
         groups.set(key, {
           ID_Lote: (lot && lot.ID_Lote) || '',
@@ -3463,7 +3465,13 @@ const DB = (() => {
           MovidoHoje: false
         });
       }
-      return groups.get(key);
+      const group = groups.get(key);
+      if (lot) {
+        if (!group.ID_Lote && lot.ID_Lote) group.ID_Lote = lot.ID_Lote;
+        if (!group.Turno_Vinculado && lot.Turno_Vinculado) group.Turno_Vinculado = lot.Turno_Vinculado;
+        if (!group.Data_Criacao && lot.Data_Criacao) group.Data_Criacao = lot.Data_Criacao;
+      }
+      return group;
     }
     (lots || []).forEach((lot) => ensure(lot.Nome_Lote, lot.Modelo_Base, lot));
     (records || []).forEach((r) => {
@@ -3473,7 +3481,7 @@ const DB = (() => {
     });
     return [...groups.values()].map((progress) => {
       progress.Itens.forEach((item) => {
-        const key = `${String(progress.Modelo_Base || '').trim().toUpperCase()}|${String(progress.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}|${String(item.Componente || '').trim().toLocaleLowerCase('pt-BR')}`;
+        const key = window.Util.chaveComponenteLote(progress.Modelo_Base, progress.Nome_Lote, item.Componente);
         const saldo = saldoByKey.get(key);
         // Enviado_Total do saldo é cumulativo (o trigger recalcula do
         // zero); a soma dos apontamentos do snapshot é só a janela

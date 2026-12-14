@@ -113,40 +113,39 @@ window.Estoque = (() => {
   }
 
   function findSaldo(modelo, lote, componente) {
-    const m = String(modelo || '').trim().toUpperCase();
-    const l = String(lote || '').trim().toLocaleLowerCase('pt-BR');
-    const c = String(componente || '').trim().toLocaleLowerCase('pt-BR');
-    return getSaldos().find(
-      (s) =>
-        String(s.Modelo_Base || '').trim().toUpperCase() === m &&
-        String(s.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === l &&
-        String(s.Componente || '').trim().toLocaleLowerCase('pt-BR') === c
-    ) || null;
+    // Mesma chave canônica do Cockpit: funde grafias do lote
+    // ("560" + "EQE 560") somando recebido/enviado uma vez por
+    // registro — nome exato fazia Estoque e Cockpit divergirem.
+    return window.Util.somarSaldoComponente(getSaldos(), modelo, lote, componente);
   }
 
   function findSentToFloor(modelo, lote, componente) {
-    const m = String(modelo || '').trim().toUpperCase();
-    const l = String(lote || '').trim().toLocaleLowerCase('pt-BR');
     const c = String(componente || '').trim().toLocaleLowerCase('pt-BR');
+    const chave = window.Util.chaveLote(modelo, lote);
 
     const saldo = findSaldo(modelo, lote, componente);
     const fromSaldo = saldo ? (Number(saldo.Enviado_Total) || 0) : 0;
 
-    const prog = getProgressLots().find(
-      (p) =>
-        String(p.Modelo_Base || '').trim().toUpperCase() === m &&
-        String(p.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === l
-    );
-    const progItem = prog && Array.isArray(prog.Itens)
-      ? prog.Itens.find((it) => String(it.Componente || '').trim().toLocaleLowerCase('pt-BR') === c)
-      : null;
-    const fromProg = progItem ? (Number(progItem.Enviado) || 0) : 0;
+    // Progressos em grafias diferentes do mesmo lote somam, sem
+    // repetir o mesmo progresso (ID + grafia) duas vezes.
+    const progVistos = new Set();
+    let fromProg = 0;
+    getProgressLots().forEach((p) => {
+      if (window.Util.chaveLote(p.Modelo_Base, p.Nome_Lote) !== chave) return;
+      const pKey = `${p.ID_Lote || ''}|${String(p.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}`;
+      if (progVistos.has(pKey)) return;
+      progVistos.add(pKey);
+      (Array.isArray(p.Itens) ? p.Itens : []).forEach((it) => {
+        if (String(it.Componente || '').trim().toLocaleLowerCase('pt-BR') === c) {
+          fromProg += Number(it.Enviado) || 0;
+        }
+      });
+    });
 
+    const chaveComp = window.Util.chaveComponenteLote(modelo, lote, componente);
     const fromRecords = getRecords().reduce((sum, r) => {
       if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return sum;
-      if (String(r.Modelo_Base || '').trim().toUpperCase() !== m) return sum;
-      if (String(r.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') !== l) return sum;
-      if (String(r.Componente || '').trim().toLocaleLowerCase('pt-BR') !== c) return sum;
+      if (window.Util.chaveComponenteLote(r.Modelo_Base, r.Nome_Lote, r.Componente) !== chaveComp) return sum;
       return sum + (Number(r.Qtd_Enviada) || 0);
     }, 0);
 
@@ -185,9 +184,7 @@ window.Estoque = (() => {
     );
     if (!modelObj || !Array.isArray(modelObj.Componentes) || !modelObj.Componentes.length) {
       const prog = getProgressLots().find(
-        (p) =>
-          String(p.Modelo_Base || '').trim().toUpperCase() === String(lot.Modelo_Base || '').trim().toUpperCase() &&
-          String(p.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === String(lot.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')
+        (p) => window.Util.mesmoLoteCanonico(p.Modelo_Base, p.Nome_Lote, lot.Modelo_Base, lot.Nome_Lote)
       );
       return Boolean(prog && prog.Concluido);
     }
@@ -242,7 +239,7 @@ window.Estoque = (() => {
       if (!model) return;
       (model.Componentes || []).forEach((comp) => {
         const m = getComponentMetrics(lot.Modelo_Base, lot.Nome_Lote, comp);
-        const key = `${String(lot.Modelo_Base).toUpperCase()}|${String(lot.Nome_Lote).toLocaleLowerCase('pt-BR')}|${String(comp.Nome).toLocaleLowerCase('pt-BR')}`;
+        const key = window.Util.chaveComponenteLote(lot.Modelo_Base, lot.Nome_Lote, comp.Nome);
         seen.add(key);
         if (m.emEstoque < 0) {
           list.push({
@@ -258,9 +255,9 @@ window.Estoque = (() => {
       });
     });
 
-    getSaldos().forEach((s) => {
+    Object.values(window.Util.agruparSaldosPorComponente(getSaldos())).forEach((s) => {
       if (String(s.Nome_Lote || '').toUpperCase() === 'AVULSO') return;
-      const key = `${String(s.Modelo_Base || '').toUpperCase()}|${String(s.Nome_Lote || '').toLocaleLowerCase('pt-BR')}|${String(s.Componente || '').toLocaleLowerCase('pt-BR')}`;
+      const key = window.Util.chaveComponenteLote(s.Modelo_Base, s.Nome_Lote, s.Componente);
       if (seen.has(key)) return;
       const entrado = Number(s.Entrado_Total) || 0;
       const enviado = Number(s.Enviado_Total) || 0;
@@ -288,15 +285,13 @@ window.Estoque = (() => {
   }
 
   function detectLastTurnForLot(lot) {
-    const m = String(lot.Modelo_Base || '').trim().toUpperCase();
-    const l = String(lot.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR');
+    const chave = window.Util.chaveLote(lot.Modelo_Base, lot.Nome_Lote);
 
     const lastFloorRec = getRecords()
       .filter(
         (r) =>
           String(r.Status || '').toUpperCase() !== 'ESTORNADO' &&
-          String(r.Modelo_Base || '').trim().toUpperCase() === m &&
-          String(r.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === l
+          window.Util.chaveLote(r.Modelo_Base, r.Nome_Lote) === chave
       )
       .sort((a, b) => String(b.DataHora || '').localeCompare(String(a.DataHora || '')))[0];
 
@@ -304,8 +299,7 @@ window.Estoque = (() => {
       .filter(
         (e) =>
           String(e.Status || '').toUpperCase() !== 'ESTORNADO' &&
-          String(e.Modelo_Base || '').trim().toUpperCase() === m &&
-          String(e.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === l
+          window.Util.chaveLote(e.Modelo_Base, e.Nome_Lote) === chave
       )
       .sort((a, b) => String(b.DataHora || '').localeCompare(String(a.DataHora || '')))[0];
 
@@ -672,17 +666,21 @@ window.Estoque = (() => {
 
   function patchSaldoLocal(modelo, lote, componente, deltaEntrado, saldoServidor) {
     const snap = snapshotSlices();
+    // Grafias diferentes do mesmo lote são uma linha só na tela:
+    // o otimista soma sobre o total fundido e colapsa as linhas;
+    // o retorno do servidor é total de UMA grafia, então com
+    // várias linhas vale o fundido (já inclui o delta).
+    const chave = window.Util.chaveComponenteLote(modelo, lote, componente);
     const same = (x) =>
-      String(x.Modelo_Base || '').trim().toUpperCase() === String(modelo || '').trim().toUpperCase() &&
-      String(x.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === String(lote || '').trim().toLocaleLowerCase('pt-BR') &&
-      String(x.Componente || '').trim().toLocaleLowerCase('pt-BR') === String(componente || '').trim().toLocaleLowerCase('pt-BR');
-    const atual = snap.Estoque_Saldo.find(same);
-    const novo = saldoServidor
+      window.Util.chaveComponenteLote(x.Modelo_Base, x.Nome_Lote, x.Componente) === chave;
+    const atual = window.Util.somarSaldoComponente(snap.Estoque_Saldo, modelo, lote, componente);
+    const variasLinhas = (atual?._linhasSaldo || 0) > 1;
+    const novo = (saldoServidor && !variasLinhas)
       ? { ...saldoServidor }
       : {
           ...(atual || { id: '', Nome_Lote: lote, Modelo_Base: modelo, Componente: componente, Meta: 0, Enviado_Total: 0 }),
-          Entrado_Total: (Number(atual?.Entrado_Total) || 0) + deltaEntrado,
-          Em_Estoque: (Number(atual?.Em_Estoque) || 0) + deltaEntrado
+          Entrado_Total: (Number(atual?.Entrado_Total) || 0) + (saldoServidor ? 0 : deltaEntrado),
+          Em_Estoque: (Number(atual?.Em_Estoque) || 0) + (saldoServidor ? 0 : deltaEntrado)
         };
     snap.Estoque_Saldo = [novo, ...snap.Estoque_Saldo.filter((x) => !same(x))];
   }
