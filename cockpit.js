@@ -37,6 +37,7 @@ const Cockpit = (() => {
   let dateManuallySet = false;
   // Botão único de passagem (11/12/2026): estado do painel de fechamento.
   const closingState = { open: false, busy: false, note: '', done: null };
+  let conferenciaCardAberta = false;
   let lastGeneratedPng = {
     dataUrl: '',
     filename: 'cockpit-byd.png',
@@ -233,6 +234,36 @@ const Cockpit = (() => {
 
   function viagensReconciliacaoTexto(rec) {
     return `Viagens lançadas ${rec.lancadas}${rec.apoio ? ` (inclui ${rec.apoio} de apoio)` : ''} · ciclos concluídos ${rec.concluidos} · diferença ${rec.diferenca}`;
+  }
+
+  // Cartão de conferência de viagens (14/12/2026): evolução da linha
+  // de reconciliação de totais. Só enxergar — sem botão de ação nesta
+  // fase. Apoio nasce conferido e nunca aparece como divergência.
+  function conferenciaCardHtml(dayRecords, reconciliacao) {
+    const { targetDate, targetShift } = getFilters();
+    const conf = window.Util.conferirViagens(dayRecords, cachedCiclos(), { targetDate, targetShift });
+    const n = conf.divergencias.length;
+    const cls = n ? 'warn' : 'ok';
+    const titulo = n
+      ? `${n} divergência${n > 1 ? 's' : ''} de viagem para conferir`
+      : 'Viagens conferidas';
+    const extras = [
+      conf.resumo.aguardando ? `${conf.resumo.aguardando} aguardando conclusão` : '',
+      conf.resumo.semDados ? `${conf.resumo.semDados} sem dados para conferir` : ''
+    ].filter(Boolean).join(' · ');
+    const detalhe = `${viagensReconciliacaoTexto(reconciliacao)} · ${conf.resumo.conferidos} conferida(s)${extras ? ` · ${extras}` : ''}`;
+    const cabecalho = `
+        <span class="semaforo-dot" aria-hidden="true"></span>
+        <span class="semaforo-text"><strong>${titulo}</strong><small>${escapeHtml(detalhe)}</small></span>`;
+    if (!n) {
+      return `<div class="conferencia-card ${cls}" role="status">${cabecalho}</div>`;
+    }
+    const itens = conf.divergencias.map((d) =>
+      `<li>${escapeHtml(d.motivo)}</li>`).join('');
+    return `<details class="conferencia-card ${cls}"${conferenciaCardAberta ? ' open' : ''}>
+      <summary>${cabecalho}<span class="conferencia-chevron" aria-hidden="true">▾</span></summary>
+      <ul class="conferencia-lista">${itens}</ul>
+    </details>`;
   }
 
   const showToast = (msg) => window.Util.toast(msg, { duration: 3600 });
@@ -2394,6 +2425,13 @@ const Cockpit = (() => {
       missingReceive += shortfalls.missingReceive;
     });
     const stockPhysical = totalReceived - totalSent;
+    if (!grid.dataset.conferenciaBound) {
+      grid.dataset.conferenciaBound = '1';
+      grid.addEventListener('click', (event) => {
+        const summary = event.target.closest('.conferencia-card summary');
+        if (summary) conferenciaCardAberta = !summary.parentElement.open;
+      });
+    }
     const reconciliacao = viagensReconciliacao(dayRecords);
     const shiftSel = el('cockpitShiftFilter');
     const metaViagensDia = metaDiaForShift(shiftSel && shiftSel.value ? shiftSel.value : 'Geral');
@@ -2416,6 +2454,7 @@ const Cockpit = (() => {
         <span class="semaforo-text"><strong>${semaforo.titulo}</strong><small>${semaforo.detalhe}</small></span>
         <span class="semaforo-pct">${progressoGeral}%</span>
       </div>
+      ${conferenciaCardHtml(dayRecords, reconciliacao)}
       <article class="kpi-card kpi-hero">
         <div class="kpi-head"><div class="kpi-label">Paletes no Dia</div><span class="kpi-tile">${iconSvg('package', 16)}</span></div>
         <div class="kpi-value">${totalPallets}</div>
@@ -2456,7 +2495,7 @@ const Cockpit = (() => {
           return horas.map((h) => `<span class="ritmo-col" title="${h}h · ${porHora.get(h)} paletes"><span class="ritmo-bar" style="height:${Math.max(6, Math.round((porHora.get(h) / max) * 48))}px"></span><small>${h}h</small></span>`).join('');
         })()}</div>
       </div>
-      <p class="muted-small u-250bc98f">${viagensReconciliacaoTexto(reconciliacao)}</p>`);
+      `);
   }
 
   function renderLotProgress(lots) {

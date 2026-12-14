@@ -581,6 +581,15 @@
     .settings-fold summary::-webkit-details-marker{display:none}
     .settings-fold summary::after{content:'▾';margin-left:auto;color:var(--muted)}
     .settings-fold[open] summary::after{content:'▴'}
+    .conferencia-card{grid-column:1/-1;border-radius:12px;border:1px solid var(--border);background:var(--surface);padding:14px 16px}
+    div.conferencia-card{display:flex;align-items:center;gap:12px}
+    .conferencia-card.ok .semaforo-dot{background:#22C55E;box-shadow:0 0 0 5px rgba(34,197,94,.18)}
+    .conferencia-card.warn .semaforo-dot{background:#FFB84D;box-shadow:0 0 0 5px rgba(255,184,77,.20)}
+    .conferencia-card summary{display:flex;align-items:center;gap:12px;min-height:44px;cursor:pointer;list-style:none}
+    .conferencia-card summary::-webkit-details-marker{display:none}
+    .conferencia-chevron{margin-left:auto;color:var(--muted);transition:transform .25s}
+    .conferencia-card[open] .conferencia-chevron{transform:rotate(180deg)}
+    .conferencia-lista{margin:10px 0 2px;padding-left:18px;display:flex;flex-direction:column;gap:8px;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
     .splash{background:#05080F!important;opacity:1}
     .splash-logo{background:#05080F;border:none!important;border-radius:0!important;
       width:100dvw!important;height:100dvh!important;max-width:none!important;object-fit:cover!important}

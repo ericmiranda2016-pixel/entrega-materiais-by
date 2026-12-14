@@ -251,6 +251,226 @@
     return { lancadas: lancadas, apoio: apoio, total: lancadas + apoio };
   }
 
+  /* ---- Conferência de viagens (14/12/2026) ----
+     Amarração ciclo do motorista x viagem do operador, só leitura.
+     Viagem de apoio nasce conferida (lançada pelo motorista).
+     Preferimos "ambíguo" a amarrar errado em silêncio. */
+  function parseTimeMs(value) {
+    var t = new Date(value || '').getTime();
+    return Number.isNaN(t) ? null : t;
+  }
+  function horaHM(ms) {
+    if (ms === null || ms === undefined) return '--:--';
+    var d = new Date(ms);
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    return p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function normFrota(value) {
+    return String(value || '').trim().toUpperCase();
+  }
+  function normNome(value) {
+    return String(value || '').trim().toUpperCase();
+  }
+  // Data operacional do registro: Data_Ref/data_ref manda; sem ela,
+  // deriva do horário com a regra do Turno C (corte 09:00).
+  function dataOperacionalRegistro(dataRef, turno, horarioMs) {
+    var m = String(dataRef || '').match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+    if (horarioMs === null) return '';
+    return operationalDate(turno, new Date(horarioMs), 9);
+  }
+
+  function conferirViagens(apontamentos, ciclos, opts) {
+    var options = opts || {};
+    var targetDate = options.targetDate || '';
+    var targetShift = options.targetShift ? normTurn(options.targetShift) : 'ALL';
+    var JANELA_ANTES = 30 * 60000;
+    var JANELA_DEPOIS = 60 * 60000;
+    var EMPATE = 10 * 60000;
+    function noFiltro(dataRef, turno) {
+      if (targetDate && dataRef !== targetDate) return false;
+      if (targetShift !== 'ALL' && normTurn(turno) !== targetShift) return false;
+      return true;
+    }
+
+    // Viagens do operador: itens agrupados por ID_Viagem.
+    var viagensMap = new Map();
+    (apontamentos || []).forEach(function (r) {
+      if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
+      var ms = parseTimeMs(r.DataHora);
+      var dataRef = dataOperacionalRegistro(r.Data_Ref, r.Turno, ms);
+      if (!noFiltro(dataRef, r.Turno)) return;
+      var id = String(r.ID_Viagem || r.ID_Apontamento || '');
+      if (!id) return;
+      var v = viagensMap.get(id);
+      if (!v) {
+        v = {
+          id: id, frota: normFrota(r.Frota), motorista: normNome(r.Motorista),
+          turno: normTurn(r.Turno), dataRef: dataRef, horarioMs: ms,
+          paletes: 0, itens: []
+        };
+        viagensMap.set(id, v);
+      }
+      if (!v.frota) v.frota = normFrota(r.Frota);
+      if (!v.motorista) v.motorista = normNome(r.Motorista);
+      if (ms !== null && (v.horarioMs === null || ms < v.horarioMs)) v.horarioMs = ms;
+      v.paletes += Number(r.Qtd_Enviada) || 0;
+      v.itens.push({
+        lote: String(r.Nome_Lote || ''), modelo: String(r.Modelo_Base || ''),
+        componente: String(r.Componente || ''), paletes: Number(r.Qtd_Enviada) || 0
+      });
+    });
+    var viagens = Array.from(viagensMap.values());
+
+    var ciclosFiltro = (ciclos || []).filter(function (c) {
+      var status = String(c.status || '').toUpperCase();
+      if (status !== 'CONCLUIDA' && status !== 'EM_CURSO') return false;
+      var inicioMs = parseTimeMs(c.inicio_carregamento);
+      var dataRef = dataOperacionalRegistro(c.data_ref, c.turno, inicioMs);
+      return noFiltro(dataRef, c.turno);
+    }).map(function (c) {
+      var inicioMs = parseTimeMs(c.inicio_carregamento) || parseTimeMs(c.saida_rota);
+      var fimMs = parseTimeMs(c.fim_entrega) || parseTimeMs(c.fim_retorno) ||
+        parseTimeMs(c.chegada_descarga) || parseTimeMs(c.saida_rota) || inicioMs;
+      return {
+        id: String(c.id_viagem || ''), frota: normFrota(c.frota),
+        motorista: normNome(c.motorista), turno: normTurn(c.turno),
+        status: String(c.status || '').toUpperCase(), apoio: isCicloApoio(c),
+        inicioMs: inicioMs, fimMs: fimMs, bruto: c
+      };
+    });
+
+    var pares = [];
+    var divergencias = [];
+    var aguardando = [];
+    var semDados = [];
+    var apoioConferidos = 0;
+
+    var ciclosConcluidos = [];
+    var ciclosEmCurso = [];
+    ciclosFiltro.forEach(function (c) {
+      if (c.apoio) {
+        if (c.status === 'CONCLUIDA') apoioConferidos++;
+        else aguardando.push({ tipo: 'apoio_em_curso', ciclo: c });
+        return;
+      }
+      if (!c.frota || c.fimMs === null) { semDados.push({ tipo: 'ciclo_sem_dados', ciclo: c }); return; }
+      if (c.status === 'CONCLUIDA') ciclosConcluidos.push(c);
+      else ciclosEmCurso.push(c);
+    });
+
+    var viagensConferiveis = [];
+    viagens.forEach(function (v) {
+      if (!v.frota || v.horarioMs === null) semDados.push({ tipo: 'viagem_sem_dados', viagem: v });
+      else viagensConferiveis.push(v);
+    });
+
+    // Candidatos por ciclo + detecção de empate ambíguo.
+    var viagensReservadas = new Set();
+    var ciclosAmarrar = [];
+    ciclosConcluidos.forEach(function (c) {
+      var candidatos = viagensConferiveis.filter(function (v) {
+        return v.frota === c.frota &&
+          v.horarioMs >= (c.inicioMs !== null ? c.inicioMs : c.fimMs) - JANELA_ANTES &&
+          v.horarioMs <= c.fimMs + JANELA_DEPOIS;
+      }).map(function (v) {
+        return { viagem: v, distanciaMs: Math.abs(v.horarioMs - c.fimMs) };
+      }).sort(function (a, b) { return a.distanciaMs - b.distanciaMs; });
+      if (candidatos.length >= 2 &&
+          candidatos[1].distanciaMs - candidatos[0].distanciaMs < EMPATE) {
+        candidatos.slice(0, 2).forEach(function (cand) { viagensReservadas.add(cand.viagem.id); });
+        divergencias.push({
+          tipo: 'ambiguo', ciclo: c,
+          candidatos: candidatos.slice(0, 2).map(function (cand) { return cand.viagem; }),
+          motivo: 'Frota ' + c.frota + ' · ciclo do motorista ' + (c.motorista || '—') +
+            ' finalizado às ' + horaHM(c.fimMs) + ' tem dois lançamentos do operador ' +
+            'quase no mesmo horário (' + horaHM(candidatos[0].viagem.horarioMs) + ' e ' +
+            horaHM(candidatos[1].viagem.horarioMs) + ') — conferir qual é o par.'
+        });
+        return;
+      }
+      ciclosAmarrar.push({ ciclo: c, candidatos: candidatos });
+    });
+
+    // Amarração 1x1 gulosa global, menor distância primeiro.
+    var paresCandidatos = [];
+    ciclosAmarrar.forEach(function (item) {
+      item.candidatos.forEach(function (cand) {
+        if (!viagensReservadas.has(cand.viagem.id)) {
+          paresCandidatos.push({ ciclo: item.ciclo, viagem: cand.viagem, distanciaMs: cand.distanciaMs });
+        }
+      });
+    });
+    paresCandidatos.sort(function (a, b) { return a.distanciaMs - b.distanciaMs; });
+    var ciclosUsados = new Set();
+    var viagensUsadas = new Set(viagensReservadas);
+    paresCandidatos.forEach(function (p) {
+      if (ciclosUsados.has(p.ciclo.id) || viagensUsadas.has(p.viagem.id)) return;
+      ciclosUsados.add(p.ciclo.id);
+      viagensUsadas.add(p.viagem.id);
+      pares.push({
+        ciclo: p.ciclo, viagem: p.viagem, distanciaMs: p.distanciaMs,
+        confianca: (p.ciclo.motorista && p.viagem.motorista &&
+          p.ciclo.motorista === p.viagem.motorista) ? 'alta' : 'media'
+      });
+    });
+
+    ciclosAmarrar.forEach(function (item) {
+      var c = item.ciclo;
+      if (ciclosUsados.has(c.id)) return;
+      divergencias.push({
+        tipo: 'ciclo_sem_lancamento', ciclo: c,
+        motivo: 'Frota ' + c.frota + ' · motorista ' + (c.motorista || '—') +
+          ' finalizou o ciclo às ' + horaHM(c.fimMs) +
+          ' sem lançamento do operador correspondente — viagem pode estar faltando.'
+      });
+    });
+
+    viagensConferiveis.forEach(function (v) {
+      if (viagensUsadas.has(v.id)) return;
+      var emCurso = ciclosEmCurso.some(function (c) {
+        return c.frota === v.frota && c.inicioMs !== null &&
+          v.horarioMs >= c.inicioMs - JANELA_ANTES;
+      });
+      if (emCurso) {
+        aguardando.push({ tipo: 'viagem_ciclo_em_curso', viagem: v });
+        return;
+      }
+      var resumoItens = v.itens.map(function (i) {
+        return [i.lote, i.modelo, i.componente].filter(Boolean).join(' ');
+      }).filter(Boolean).join('; ');
+      divergencias.push({
+        tipo: 'lancamento_sem_ciclo', viagem: v,
+        motivo: 'Frota ' + v.frota + ' · lançamento do operador às ' + horaHM(v.horarioMs) +
+          ' (' + v.paletes + ' paletes' + (resumoItens ? ' · ' + resumoItens : '') +
+          ') sem ciclo do motorista correspondente — conferir duplicidade ou frota.'
+      });
+    });
+
+    divergencias.sort(function (a, b) {
+      var ta = a.ciclo ? a.ciclo.fimMs : a.viagem.horarioMs;
+      var tb = b.ciclo ? b.ciclo.fimMs : b.viagem.horarioMs;
+      return (ta || 0) - (tb || 0);
+    });
+
+    return {
+      pares: pares,
+      divergencias: divergencias,
+      aguardando: aguardando,
+      semDados: semDados,
+      apoioConferidos: apoioConferidos,
+      resumo: {
+        viagensOperador: viagens.length,
+        ciclosConcluidos: ciclosConcluidos.length,
+        conferidos: pares.length,
+        apoioConferidos: apoioConferidos,
+        divergencias: divergencias.length,
+        aguardando: aguardando.length,
+        semDados: semDados.length
+      }
+    };
+  }
+
   window.Util = {
     escapeHtml: escapeHtml,
     copyText: copyText,
@@ -270,6 +490,7 @@
     setContainerHtml: setContainerHtml,
     APOIO_DESTINO: APOIO_DESTINO,
     isCicloApoio: isCicloApoio,
-    contarViagensMeta: contarViagensMeta
+    contarViagensMeta: contarViagensMeta,
+    conferirViagens: conferirViagens
   };
 })();
