@@ -1219,7 +1219,7 @@ window.Estoque = (() => {
             ${divergences.map((d, idx) => `
               <div class="trip-item u-21f78854">
                 <div class="u-3f9f96c6">
-                  <p class="trip-item-title">${esc(d.Nome_Lote)} (${esc(d.Modelo_Base)}) · ${esc(d.Componente)}</p>
+                  <p class="trip-item-title">${esc(window.Util.rotuloLote(d.Modelo_Base, d.Nome_Lote))} · ${esc(d.Componente)}</p>
                   <p class="trip-item-meta">Saiu ao piso: <strong>${d.Enviado_Total}</strong> · No estoque: <strong>${d.Entrado_Total}</strong> · <strong class="u-abdc25d3">Furo: ${d.Em_Estoque}</strong></p>
                 </div>
                 <button type="button" class="button button-cyan u-6d567387" data-est-fix-div="${idx}">＋ Lançar Entrada Faltante (${d.Falta_Lancar_Entrada} paletes)</button>
@@ -1271,7 +1271,7 @@ window.Estoque = (() => {
           <div class="u-8ced3aad">
             <select id="estLotSelect" class="control u-6d567387">
               ${lots.length
-                ? lots.map((l) => `<option value="${esc(buildLotKey(l))}" ${buildLotKey(l) === state.selectedLotKey ? 'selected' : ''}>${esc(l.Nome_Lote)} (${esc(l.Modelo_Base)})</option>`).join('')
+                ? lots.map((l) => `<option value="${esc(buildLotKey(l))}" ${buildLotKey(l) === state.selectedLotKey ? 'selected' : ''}>${esc(window.Util.rotuloLote(l.Modelo_Base, l.Nome_Lote))}</option>`).join('')
                 : '<option value="">Nenhum lote em aberto — clique em + Novo Lote</option>'}
             </select>
             ${selectedLot && lotTotals ? `

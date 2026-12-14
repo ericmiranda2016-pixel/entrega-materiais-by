@@ -485,7 +485,7 @@
         return;
       }
       var resumoItens = v.itens.map(function (i) {
-        return [i.lote, i.modelo, i.componente].filter(Boolean).join(' ');
+        return [rotuloLote(i.modelo, i.lote), i.componente].filter(Boolean).join(' ');
       }).filter(Boolean).join('; ');
       divergencias.push({
         tipo: 'lancamento_sem_ciclo', viagem: v,
@@ -600,13 +600,114 @@
     return Object.values(porNome);
   }
 
+  /* ---- Lote canônico: MODELO + CÓDIGO (Eric 14/12 16:37) ----
+     Operador lança primeiro o modelo, depois o código do lote.
+     Formato obrigatório de exibição/relatório: "EQE 540",
+     "SC3HBL 30" (SC3HBL é variação do modelo base SC3: código
+     "HBL 30", modelo colado no código alfabético). Nome_Lote novo
+     grava já canônico; lote antigo ("562", "LOTE 01 - HA2") é
+     reconhecido pela mesma chave, sem migração e sem duplicar. */
+  var MODELOS_BASE = ['EQE', 'HA2', 'SA2/SA6', 'SC3', 'PBP'];
+  function normalizarModeloBase(value) {
+    var v = String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (!v) return '';
+    if (v === 'SA2' || v === 'SA6' || v === 'SA2/SA6' || v === 'SA2SA6') return 'SA2/SA6';
+    for (var i = 0; i < MODELOS_BASE.length; i++) {
+      if (v === MODELOS_BASE[i]) return MODELOS_BASE[i];
+    }
+    // Variação colada no modelo base (SC3HBL, EQE...): base é o
+    // prefixo conhecido mais longo; o resto é código do lote.
+    var bases = MODELOS_BASE.filter(function (m) { return m.indexOf('/') === -1; })
+      .sort(function (a, b) { return b.length - a.length; });
+    for (var j = 0; j < bases.length; j++) {
+      if (v.indexOf(bases[j]) === 0 && v.length > bases[j].length) return bases[j];
+    }
+    return v;
+  }
+  function varianteModelo(value) {
+    var v = String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+    var base = normalizarModeloBase(v);
+    if (!base || base.indexOf('/') !== -1) return '';
+    return v.indexOf(base) === 0 ? v.slice(base.length) : '';
+  }
+  // Código limpo: maiúsculas, sem "LOTE", sem repetir o modelo
+  // (com ou sem variação), separadores viram espaço, letra+número
+  // colados ganham espaço ("HBL30" -> "HBL 30"). Zeros à esquerda
+  // do código são preservados ("01" continua "01").
+  function normalizarCodigoLote(modelo, nome) {
+    var base = normalizarModeloBase(modelo);
+    var variante = varianteModelo(modelo);
+    var texto = String(nome || '').trim().toUpperCase()
+      .replace(/[_\-\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!texto || texto === 'AVULSO') return texto;
+    var modelos = [];
+    if (base && base.indexOf('/') === -1) {
+      if (variante) modelos.push(base + variante);
+      modelos.push(base);
+    } else if (base) modelos.push('SA2SA6', 'SA2', 'SA6');
+    // Modelo repetido no fim: "01 HA2", "LOTE 01 - HA2".
+    mudou = true;
+    while (mudou && texto) {
+      mudou = false;
+      var tokens = texto.split(' ');
+      var ultimo = tokens[tokens.length - 1];
+      if (tokens.length > 1 && (ultimo === 'LOTE' || modelos.indexOf(ultimo) !== -1)) {
+        texto = tokens.slice(0, -1).join(' '); mudou = true;
+      }
+    }
+    // Prefixos repetidos no início (LOTE / modelo / modelo+variação),
+    // colados ou separados: "EQE562", "EQE 562", "SC3HBL 30".
+    var mudou = true;
+    while (mudou && texto) {
+      mudou = false;
+      var compacto = texto.replace(/\s+/g, '');
+      var prefixos = ['LOTE'].concat(modelos);
+      for (var i = 0; i < prefixos.length; i++) {
+        var pre = prefixos[i];
+        if (compacto === pre) { texto = ''; mudou = true; break; }
+        if (compacto.indexOf(pre) === 0) {
+          texto = compacto.slice(pre.length); mudou = true; break;
+        }
+      }
+    }
+    texto = texto.replace(/\s+/g, '').trim();
+    if (variante && texto.indexOf(variante) !== 0) texto = variante + texto;
+    // "HBL30" -> "HBL 30"; "540"/"01" ficam como estão.
+    return texto.replace(/([A-Z])(\d)/g, '$1 $2').replace(/\s+/g, ' ').trim();
+  }
+  function normalizarLote(modelo, nome) {
+    var base = normalizarModeloBase(modelo);
+    var bruto = String(nome || '').trim();
+    if (bruto.toUpperCase() === 'AVULSO') {
+      return { modeloBase: base, codigo: 'AVULSO', nome: 'AVULSO', rotulo: 'AVULSO', chave: base + '|AVULSO' };
+    }
+    var codigo = normalizarCodigoLote(modelo, nome);
+    if (!base || !codigo) return null;
+    var nomeCanonico = /^\d/.test(codigo) ? base + ' ' + codigo : base + codigo;
+    return {
+      modeloBase: base, codigo: codigo, nome: nomeCanonico,
+      rotulo: nomeCanonico, chave: base + '|' + nomeCanonico.toLocaleLowerCase('pt-BR')
+    };
+  }
+  function chaveLote(modelo, nome) {
+    var n = normalizarLote(modelo, nome);
+    return n ? n.chave : normalizarModeloBase(modelo) + '|' + String(nome || '').trim().toLocaleLowerCase('pt-BR');
+  }
+  function rotuloLote(modelo, nome) {
+    var n = normalizarLote(modelo, nome);
+    return n ? n.rotulo : String(nome || '').trim();
+  }
+  function mesmoLoteCanonico(modeloA, nomeA, modeloB, nomeB) {
+    return chaveLote(modeloA, nomeA) === chaveLote(modeloB, nomeB);
+  }
+
   /* ---- Correção da conferência (14/12/2026, ajuste do Eric) ----
      Correção fica SÓ com Suporte, Liderança e Admin. Ciclo sem
      lançamento: um toque + confirmação adiciona a viagem na conta
      do motorista, SEM formulário de lote/componente/paletes e SEM
-     contabilizar material. Registro = apontamento de correção com
-     qtd 0, lote/modelo/componente vazios e marcador em
-     observacao_auditoria (sem migração): casa com o ciclo na
+     contabilizar material. Registro guardado em config_frota
+     (o banco rejeita apontamento qtd 0) e injetado na leitura
+     como registro sintético (sem migração): casa com o ciclo na
      conferência (mesma frota, horário do fim do ciclo), conta 1
      viagem conferida e 0 paletes, não mexe em lote/estoque/saldo.
      ID determinístico por ciclo: toque duplo/replay não duplica.
@@ -667,6 +768,61 @@
       });
   }
 
+  /* Correções guardadas em config_frota (chave
+     correcoes_conferencia, JSON) — o banco rejeita apontamento
+     qtd 0 (apontamentos_qtd_enviada_check, screenshot 14/12
+     16:37), então NENHUMA correção grava em apontamentos. Na
+     leitura, cada correção vira registro sintético em memória
+     (isCorrecaoConferencia) para conferência/relatório/meta/
+     gráfico enxergarem igual, sem migração de banco. */
+  function normalizarCorrecoes(lista) {
+    var porId = {};
+    (Array.isArray(lista) ? lista : []).forEach(function (c) {
+      if (!c || !c.id) return;
+      porId[String(c.id)] = c;
+    });
+    return Object.values(porId);
+  }
+  function mesclarCorrecao(lista, correcao) {
+    var atual = normalizarCorrecoes(lista);
+    var existente = atual.find(function (c) { return String(c.id) === String(correcao.id); });
+    if (existente) return { lista: atual, existente: existente, adicionada: false };
+    atual.push(correcao);
+    return { lista: atual, existente: null, adicionada: true };
+  }
+  function correcoesParaRegistros(lista) {
+    return normalizarCorrecoes(lista).map(function (c) {
+      return {
+        ID_Apontamento: String(c.id),
+        ID_Viagem: String(c.id),
+        DataHora: String(c.dataHora || ''),
+        Data_Ref: String(c.dataRef || ''),
+        Hora_Ref: String(c.horaRef || ''),
+        Operador: String(c.corrigidoPor || ''),
+        Matricula_Operador: String(c.matriculaCorrigidoPor || ''),
+        Turno: String(c.turno || ''),
+        Nome_Lote: '', Modelo_Base: '', Componente: '', Qtd_Enviada: 0,
+        Motorista: String(c.motorista || ''), Frota: String(c.frota || ''),
+        Status: String(c.status || 'ENTREGUE').toUpperCase(),
+        Motivo_Estorno: String(c.motivoEstorno || ''),
+        Observacao_Auditoria: CORRECAO_MARCADOR + ' Viagem adicionada ao motorista sem material por ' +
+          String(c.corrigidoPor || '') + (c.matriculaCorrigidoPor ? ' (' + c.matriculaCorrigidoPor + ')' : '') +
+          (c.corrigidoEm ? ' em ' + c.corrigidoEm : '') + (c.cicloId ? ' · ciclo ' + c.cicloId : ''),
+        Correcao_Config: true
+      };
+    });
+  }
+  function registrosComCorrecoes(records, lista) {
+    var base = (Array.isArray(records) ? records : [])
+      .filter(function (r) { return !(r && r.Correcao_Config); });
+    var ids = new Set(base.map(function (r) { return String(r.ID_Apontamento || ''); }));
+    correcoesParaRegistros(lista).forEach(function (r) {
+      if (!ids.has(r.ID_Apontamento)) base.push(r);
+    });
+    return base;
+  }
+
+
   window.Util = {
     escapeHtml: escapeHtml,
     copyText: copyText,
@@ -695,6 +851,16 @@
     isCorrecaoConferencia: isCorrecaoConferencia,
     podeCorrigirConferencia: podeCorrigirConferencia,
     correcaoViagemPayload: correcaoViagemPayload,
-    correcaoFrotaPayloads: correcaoFrotaPayloads
+    correcaoFrotaPayloads: correcaoFrotaPayloads,
+    normalizarModeloBase: normalizarModeloBase,
+    normalizarCodigoLote: normalizarCodigoLote,
+    normalizarLote: normalizarLote,
+    chaveLote: chaveLote,
+    rotuloLote: rotuloLote,
+    mesmoLoteCanonico: mesmoLoteCanonico,
+    normalizarCorrecoes: normalizarCorrecoes,
+    mesclarCorrecao: mesclarCorrecao,
+    correcoesParaRegistros: correcoesParaRegistros,
+    registrosComCorrecoes: registrosComCorrecoes
   };
 })();

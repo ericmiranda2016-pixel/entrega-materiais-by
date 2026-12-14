@@ -599,7 +599,8 @@ const DB = (() => {
       meta_viagens_dia: 56,
       'Dia Turno A': 56,
       'Dia Turno B': 56,
-      'Dia Turno C': 56
+      'Dia Turno C': 56,
+      correcoes_conferencia: []
     };
   }
 
@@ -608,6 +609,10 @@ const DB = (() => {
     (Array.isArray(rows) ? rows : []).forEach((item) => {
       if (item.chave === 'governanca_turnos') {
         try { base.governanca = JSON.parse(item.valor); } catch (_) {}
+        return;
+      }
+      if (item.chave === 'correcoes_conferencia') {
+        try { base.correcoes_conferencia = window.Util.normalizarCorrecoes(JSON.parse(item.valor)); } catch (_) {}
         return;
       }
       const val = Number(item.valor);
@@ -1104,7 +1109,8 @@ const DB = (() => {
   }
 
   // Catálogo oficial (modelos) + componente + meta, como registrar_entrada.
-  async function fetchComponenteCatalogo(modeloBase, componente) {
+  async function fetchComponenteCatalogo(modeloBaseBruto, componente) {
+    const modeloBase = window.Util.normalizarModeloBase(modeloBaseBruto);
     const modelRows = await restRequest(
       `modelos?select=*&modelo_base=ilike.${encodeURIComponent(modeloBase)}&limit=1`
     );
@@ -1121,11 +1127,19 @@ const DB = (() => {
     return { modelRow, componente: comp };
   }
 
+  // Lote ativo pela identidade canônica MODELO+CÓDIGO: lote antigo
+  // "562" (EQE) e novo "EQE 562" são o mesmo lote — sem duplicar
+  // e sem migração. Devolve a linha como está no banco.
   async function fetchLoteAtivo(nomeLote, modeloBase) {
+    const canonico = window.Util.normalizarLote(modeloBase, nomeLote);
+    const base = canonico ? canonico.modeloBase : window.Util.normalizarModeloBase(modeloBase);
     const rows = await restRequest(
-      `lotes?select=*&nome_lote=ilike.${encodeURIComponent(nomeLote)}&modelo_base=ilike.${encodeURIComponent(modeloBase)}&ativo=eq.SIM&limit=1`
+      `lotes?select=*&modelo_base=ilike.${encodeURIComponent(base)}&ativo=eq.SIM&limit=500`
     );
-    return Array.isArray(rows) && rows.length ? rows[0] : null;
+    const lista = Array.isArray(rows) ? rows : [];
+    return lista.find((row) =>
+      window.Util.mesmoLoteCanonico(row.modelo_base, row.nome_lote, base, nomeLote)
+    ) || null;
   }
 
   // Total já enviado (não estornado) de lote+componente, opcionalmente
@@ -1308,8 +1322,8 @@ const DB = (() => {
         );
 
         const qtd = assertQuantidadeInteiraPositiva(payload.Qtd_Recebida, 'A quantidade recebida');
-        const nomeLote = String(payload.Nome_Lote || '').trim();
-        const modeloBase = String(payload.Modelo_Base || '').trim().toUpperCase();
+        let nomeLote = String(payload.Nome_Lote || '').trim();
+        const modeloBase = window.Util.normalizarModeloBase(payload.Modelo_Base);
         const componente = String(payload.Componente || '').trim();
         const turno = assertTurnoDaSessao(session, payload.Turno);
         const isAvulso = nomeLote.toUpperCase() === 'AVULSO';
@@ -1333,12 +1347,13 @@ const DB = (() => {
 
         // Valida lote ativo (exceto pool AVULSO) e teto Entrado + qtd <= Meta (D5)
         if (!isAvulso) {
-          const lotRows = await restRequest(
-            `lotes?select=id_lote&nome_lote=ilike.${encodeURIComponent(nomeLote)}&modelo_base=ilike.${encodeURIComponent(modeloBase)}&ativo=eq.SIM&limit=1`
-          );
-          if (!Array.isArray(lotRows) || !lotRows.length) {
-            throw apiError(`Lote "${nomeLote}" (${modeloBase}) não está ativo ou não foi encontrado.`, 'NOT_FOUND');
+          const loteAtivo = await fetchLoteAtivo(nomeLote, modeloBase);
+          if (!loteAtivo) {
+            throw apiError(`Lote "${window.Util.rotuloLote(modeloBase, nomeLote)}" não está ativo ou não foi encontrado.`, 'NOT_FOUND');
           }
+          // Grava com o nome como está no lote (linkage do trigger),
+          // mesmo se o operador digitou outra variação do código.
+          nomeLote = String(loteAtivo.nome_lote || nomeLote).trim();
 
           const stockId = buildStockKeyId(modeloBase, nomeLote, compCatalog.Nome);
           const saldoRows = await restRequest(`estoque_saldo?select=entrado_total,enviado_total,meta&id=eq.${encodeURIComponent(stockId)}&limit=1`);
@@ -2108,7 +2123,7 @@ const DB = (() => {
           throw apiError('A descrição da avaria deve ter no máximo 300 caracteres.', 'INVALID_INPUT');
         }
         const nomeLote = assertTextoObrigatorio(payload.Nome_Lote, 'O lote');
-        const modeloBase = assertTextoObrigatorio(payload.Modelo_Base, 'O modelo').toUpperCase();
+        const modeloBase = window.Util.normalizarModeloBase(assertTextoObrigatorio(payload.Modelo_Base, 'O modelo'));
         const componente = assertTextoObrigatorio(payload.Componente, 'O componente');
         const turno = assertTurnoDaSessao(session, payload.Turno);
         const dataRef = assertTextoObrigatorio(payload.Data_Ref, 'A data operacional');
@@ -2220,20 +2235,49 @@ const DB = (() => {
         return Array.isArray(rows) && rows.length ? rows[0] : null;
       };
 
-      // Correção da conferência (Eric 14/12 16:26): ciclo sem
-      // lançamento vira viagem na conta do motorista com UM toque,
-      // sem material. Caminho estreito e separado de criar_viagem:
-      // só Suporte/Liderança/Admin, qtd 0, lote/modelo/componente
-      // vazios (trigger de estoque ignora chave vazia), marcador +
-      // auditoria em observacao_auditoria. ID determinístico por
-      // ciclo (CORR-...) torna toque duplo/replay idempotente.
+      // Correção da conferência (Eric 14/12 16:26 + 16:37): ciclo
+      // sem lançamento vira viagem na conta do motorista com UM
+      // toque, sem material. O banco REJEITA apontamento qtd 0
+      // (apontamentos_qtd_enviada_check), então a correção mora em
+      // config_frota (chave correcoes_conferencia, JSON) — sem
+      // migração. Na leitura vira registro sintético
+      // (registrosComCorrecoes): conferência/relatório/meta/
+      // gráfico enxergam igual, 0 paletes, sem lote/estoque.
+      // ID determinístico por ciclo: toque duplo/replay da fila
+      // (inclusive correção antiga marcada com erro) não duplica.
+      const lerCorrecoesConfig = async () => {
+        const rows = await restRequest(
+          'config_frota?select=valor&chave=eq.correcoes_conferencia&limit=1'
+        ).catch(() => []);
+        const row = Array.isArray(rows) && rows.length ? rows[0] : null;
+        try { return window.Util.normalizarCorrecoes(JSON.parse(row?.valor || '[]')); }
+        catch (_) { return []; }
+      };
+      const gravarCorrecoesConfig = async (lista) => {
+        // Retenção: 14 dias pela data operacional (mesma régua dos
+        // apontamentos) + teto de 500 — config não vira arquivo.
+        const corte = dateDaysAgoStr(14);
+        const podada = window.Util.normalizarCorrecoes(lista)
+          .filter((c) => !c.dataRef || c.dataRef >= corte)
+          .slice(-500);
+        await restRequest('config_frota?on_conflict=chave', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: {
+            chave: 'correcoes_conferencia',
+            valor: JSON.stringify(podada),
+            atualizado_em: new Date().toISOString()
+          }
+        });
+        return podada;
+      };
       if (payload.action === 'corrigir_viagem_conferencia') {
         assertPermission(
           session, () => isLeader || isSupport || isAdmin,
           'Correção de viagem é só para Suporte, Liderança ou Admin Geral.'
         );
-        const idApontamento = assertTextoObrigatorio(payload.ID_Apontamento, 'O ID da correção');
-        if (!idApontamento.startsWith('CORR-')) {
+        const idCorrecao = assertTextoObrigatorio(payload.ID_Apontamento, 'O ID da correção');
+        if (!idCorrecao.startsWith('CORR-')) {
           throw apiError('ID de correção inválido.', 'INVALID_INPUT');
         }
         const turno = assertTurnoDaSessao(session, payload.Turno);
@@ -2245,37 +2289,28 @@ const DB = (() => {
         if (Number.isNaN(new Date(dataHora).getTime())) {
           throw apiError('Horário do ciclo inválido.', 'INVALID_INPUT');
         }
-        const existente = await fetchApontamento(idApontamento);
-        if (existente) {
-          if (String(existente.status || '').toUpperCase() === 'ESTORNADO') {
-            throw apiError('Esta correção já foi estornada e não pode ser recriada.', 'INVALID_INPUT');
-          }
-          return { ok: true, jaGravada: true, mensagem: 'Correção já estava gravada.' };
+        const correcao = {
+          id: idCorrecao,
+          cicloId: String(payload.Ciclo_Id || ''),
+          frota: assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase(),
+          motorista: assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase(),
+          turno,
+          dataRef,
+          dataHora,
+          horaRef: assertTextoObrigatorio(payload.Hora_Ref, 'A hora do ciclo'),
+          status: 'ENTREGUE',
+          corrigidoPor: String(session.Nome || '').trim(),
+          matriculaCorrigidoPor: String(session.Matricula || ''),
+          corrigidoEm: new Date().toLocaleString('pt-BR')
+        };
+        const { lista, existente, adicionada } = window.Util.mesclarCorrecao(
+          await lerCorrecoesConfig(), correcao
+        );
+        if (existente && String(existente.status || '').toUpperCase() === 'ESTORNADO') {
+          throw apiError('Esta correção já foi estornada e não pode ser recriada.', 'INVALID_INPUT');
         }
-        await restRequest('apontamentos?on_conflict=id_apontamento', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-          body: [{
-            id_apontamento: idApontamento,
-            id_viagem: String(payload.ID_Viagem || idApontamento),
-            data_hora: dataHora,
-            data_ref: dataRef,
-            hora_ref: assertTextoObrigatorio(payload.Hora_Ref, 'A hora do ciclo'),
-            operador: String(session.Nome || '').trim(),
-            matricula_operador: String(session.Matricula || ''),
-            turno,
-            nome_lote: '',
-            modelo_base: '',
-            componente: '',
-            qtd_enviada: 0,
-            motorista: assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase(),
-            frota: assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase(),
-            status: 'ENTREGUE',
-            motivo_estorno: '',
-            observacao_auditoria: `${window.Util.CORRECAO_MARCADOR} Viagem adicionada ao motorista sem material por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}${payload.Ciclo_Id ? ` · ciclo ${payload.Ciclo_Id}` : ''}`
-          }]
-        });
-        return { ok: true };
+        if (adicionada) await gravarCorrecoesConfig(lista);
+        return { ok: true, jaGravada: !adicionada, correcao: existente || correcao };
       }
 
       if (['criar_viagem', 'criar_apontamento'].includes(payload.action)) {
@@ -2318,7 +2353,7 @@ const DB = (() => {
             matricula_operador: String(session.Matricula || ''),
             turno,
             nome_lote: assertTextoObrigatorio(item.Nome_Lote, 'O lote'),
-            modelo_base: assertTextoObrigatorio(item.Modelo_Base, 'O modelo').toUpperCase(),
+            modelo_base: window.Util.normalizarModeloBase(assertTextoObrigatorio(item.Modelo_Base, 'O modelo')),
             componente: assertTextoObrigatorio(item.Componente, 'O componente'),
             qtd_enviada: assertQuantidadeInteiraPositiva(item.Qtd_Enviada, 'A quantidade enviada'),
             motorista: assertTextoObrigatorio(item.Motorista, 'O motorista').toUpperCase(),
@@ -2481,6 +2516,27 @@ const DB = (() => {
         );
         const idApontamento = assertTextoObrigatorio(payload.ID_Apontamento, 'O ID do apontamento');
         const motivo = assertTextoObrigatorio(payload.Motivo_Estorno, 'O motivo do estorno');
+        // Correção de conferência mora em config_frota, não em
+        // apontamentos: estornar marca a correção, sem tocar banco
+        // de material. Só Suporte/Liderança/Admin.
+        if (idApontamento.startsWith('CORR-')) {
+          assertPermission(
+            session, () => isLeader || isSupport || isAdmin,
+            'Estornar correção de viagem é só para Suporte, Liderança ou Admin Geral.'
+          );
+          const lista = await lerCorrecoesConfig();
+          const alvo = lista.find((c) => String(c.id) === idApontamento);
+          if (!alvo) throw apiError('Correção não encontrada.', 'NOT_FOUND');
+          if (String(alvo.status || '').toUpperCase() === 'ESTORNADO') {
+            return { ok: true, jaEstornado: true, mensagem: 'Correção já estava estornada.' };
+          }
+          alvo.status = 'ESTORNADO';
+          alvo.motivoEstorno = motivo;
+          alvo.estornadoPor = String(session.Nome || '').trim();
+          alvo.estornadoEm = new Date().toLocaleString('pt-BR');
+          await gravarCorrecoesConfig(lista);
+          return { ok: true, mensagem: 'Correção estornada.' };
+        }
         const existente = await fetchApontamento(idApontamento);
         if (!existente) throw apiError('Lançamento não encontrado.', 'NOT_FOUND');
         assertApontamentoDoTurno(existente);
@@ -2510,8 +2566,14 @@ const DB = (() => {
           'Apenas Operador, Liderança, Suporte ou Admin Geral podem criar lote.'
         );
         const idLote = assertTextoObrigatorio(payload.ID_Lote, 'O ID do lote');
-        const nomeLote = assertTextoObrigatorio(payload.Nome_Lote, 'O nome do lote');
-        const modeloBase = assertTextoObrigatorio(payload.Modelo_Base, 'O modelo do lote').toUpperCase();
+        const canonico = window.Util.normalizarLote(
+          payload.Modelo_Base, assertTextoObrigatorio(payload.Nome_Lote, 'O código do lote')
+        );
+        if (!canonico) {
+          throw apiError('Informe o modelo e o código do lote (ex.: EQE 540).', 'INVALID_INPUT');
+        }
+        const nomeLote = canonico.nome;
+        const modeloBase = canonico.modeloBase;
         const turnoVinculado = assertTurnoDaSessao(session, payload.Turno_Vinculado);
         await assertShiftOpenForOperator(session, turnoVinculado, true);
 
@@ -2527,8 +2589,9 @@ const DB = (() => {
         );
         const porId = Array.isArray(porIdRows) && porIdRows.length ? porIdRows[0] : null;
         if (porId) {
-          const mesmoLote = String(porId.nome_lote || '').toLocaleLowerCase('pt-BR') === nomeLote.toLocaleLowerCase('pt-BR')
-            && String(porId.modelo_base || '').toUpperCase() === modeloBase;
+          const mesmoLote = window.Util.mesmoLoteCanonico(
+            porId.modelo_base, porId.nome_lote, modeloBase, nomeLote
+          );
           if (!mesmoLote) {
             throw apiError('ID de lote já utilizado com outros dados.', 'INVALID_INPUT');
           }
@@ -2539,7 +2602,13 @@ const DB = (() => {
         }
         const duplicado = await fetchLoteAtivo(nomeLote, modeloBase);
         if (duplicado) {
-          throw apiError(`O lote "${nomeLote}" (${modeloBase}) já está ativo no catálogo.`, 'INVALID_INPUT');
+          // Mesmo MODELO+CÓDIGO já ativo (inclusive grafia antiga):
+          // reaproveita o existente, nunca cria o segundo.
+          return {
+            ok: true, jaGravado: true, duplicado: true,
+            lote: mapLotRow(duplicado),
+            mensagem: `Lote ${window.Util.rotuloLote(modeloBase, nomeLote)} já estava ativo — reaproveitado.`
+          };
         }
 
         await restRequest('lotes', {
@@ -2573,10 +2642,7 @@ const DB = (() => {
         } else {
           const nomeLote = assertTextoObrigatorio(payload.Nome_Lote, 'O nome do lote');
           const modeloBase = assertTextoObrigatorio(payload.Modelo_Base, 'O modelo do lote');
-          const rows = await restRequest(
-            `lotes?select=*&nome_lote=ilike.${encodeURIComponent(nomeLote)}&modelo_base=ilike.${encodeURIComponent(modeloBase)}&limit=1`
-          );
-          lote = Array.isArray(rows) && rows.length ? rows[0] : null;
+          lote = await fetchLoteAtivo(nomeLote, modeloBase);
         }
         if (!lote) throw apiError('Lote não encontrado.', 'NOT_FOUND');
         if (!isAdmin && turnKey(lote.turno_vinculado) !== turnKey(session.Turno_Vinculado)) {
@@ -3164,7 +3230,17 @@ const DB = (() => {
   }
 
   async function syncQueue() {
-    const queue = getQueue();
+    // Correção enfileirada pela versão antiga (apontamento qtd 0)
+    // pode estar marcada com erro definitivo do check constraint:
+    // o caminho novo (config_frota) aceita o mesmo payload, então
+    // desmarca para tentar de novo em vez de ficar travada.
+    const queue = getQueue().map((item) => {
+      if (item && item.action === 'corrigir_viagem_conferencia' && item._queueError) {
+        const { _queueError, _queueErrorCode, _queueErrorEm, ...limpo } = item;
+        return limpo;
+      }
+      return item;
+    });
     const session = getSession();
     if (!queue.length || !session || !navigator.onLine) return 0;
     // COORDENADOR (cadastrado ou convidado pelo link) é somente leitura:
@@ -3423,7 +3499,7 @@ const DB = (() => {
       Cadastro_Modelos: readArray(MODEL_CACHE_KEY, []),
       Cadastro_Lista_Lotes: readArray(LOT_CACHE_KEY, []),
       Progresso_Lotes: readArray(LOT_PROGRESS_KEY, []),
-      TB_Apontamentos: getCache(),
+      TB_Apontamentos: window.Util.registrosComCorrecoes(getCache(), getCachedConfigFrota().correcoes_conferencia),
       Controle_Turnos: getCachedShiftControls(),
       Frotas_Patio: readArray(FROTAS_PATIO_CACHE_KEY, []),
       Ciclos_Viagens: readArray(CICLOS_VIAGENS_CACHE_KEY, []),
@@ -3532,10 +3608,13 @@ const DB = (() => {
         const resources = isEstoquista ? getCachedResources() : (resourcesData || []).map(mapResourceRow);
         const models = isDriver ? readArray(MODEL_CACHE_KEY, []) : (modelsData || []).map(mapModelRow);
         const lots = isDriver ? readArray(LOT_CACHE_KEY, []) : (lotsData || []).map(mapLotRow);
-        const records = skipHeavyRecords ? getCache() : (recordsData || []).map(mapRecordRow);
+        const recordsBrutos = skipHeavyRecords ? getCache() : (recordsData || []).map(mapRecordRow);
         const frotasPatio = isEstoquista ? readArray(FROTAS_PATIO_CACHE_KEY, []) : (frotasPatioData || []).map(mapFrotaPatioRow);
         const ciclosViagens = isEstoquista ? readArray(CICLOS_VIAGENS_CACHE_KEY, []) : (ciclosViagensData || []).map(mapCicloViagemRow);
         const configFrota = isEstoquista ? getCachedConfigFrota() : parseConfigFrotaRows(configFrotaData);
+        // Correções (config_frota) entram como registro sintético
+        // só na leitura — cache de apontamentos guarda o cru.
+        const records = window.Util.registrosComCorrecoes(recordsBrutos, configFrota.correcoes_conferencia);
         const entradasEstoque = isDriver ? getCachedEntradas() : (entradasEstoqueData || []).map(mapEntradaEstoqueRow);
         const estoqueSaldo = isDriver ? getCachedEstoqueSaldo() : (estoqueSaldoData || []).map(mapEstoqueSaldoRow);
         const passagensTurno = isDriver ? getCachedPassagens() : (passagensTurnoData || []).map(mapPassagemTurnoRow);
@@ -3549,7 +3628,7 @@ const DB = (() => {
 
         if (!skipHeavyRecords) {
           localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
-          setCache(records);
+          setCache(recordsBrutos);
         }
         if (!isDriver) {
           localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(models));
@@ -3821,8 +3900,9 @@ const DB = (() => {
           const data = await restRequest(`apontamentos?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=data_hora.desc&limit=500`);
           rows = (data || []).map(mapRecordRow);
         }
-        setCache(rows);
-        next = withReplacedSlice(snap, 'TB_Apontamentos', rows);
+        setCache(rows.filter((r) => !(r && r.Correcao_Config)));
+        next = withReplacedSlice(snap, 'TB_Apontamentos',
+          window.Util.registrosComCorrecoes(rows, snap.Config_Frota?.correcoes_conferencia));
         next = withRecomputedProgress(next);
         break;
       }
@@ -3864,6 +3944,8 @@ const DB = (() => {
         const rows = parseConfigFrotaRows(data);
         localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Config_Frota', rows);
+        next = withReplacedSlice(next, 'TB_Apontamentos',
+          window.Util.registrosComCorrecoes(snap.TB_Apontamentos, rows.correcoes_conferencia));
         break;
       }
       case 'entradas_estoque': {

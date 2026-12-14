@@ -167,9 +167,8 @@ const Cockpit = (() => {
   }
 
   function normModel(model) {
-    const s = String(model || '').trim().toUpperCase().replace(/\s+/g, '');
-    if (s === 'SA2' || s === 'SA6' || s === 'SA2/SA6') return 'SA2/SA6';
-    return s;
+    // Variação colada (SC3HBL) volta ao modelo base (SC3).
+    return window.Util.normalizarModeloBase(model);
   }
 
   // Offline de verdade é err.code === 'NETWORK_ERROR' (padrão do db.js:
@@ -381,7 +380,7 @@ const Cockpit = (() => {
     return getStockSaldos().find(
       (s) =>
         normModel(s.Modelo_Base) === mKey &&
-        String(s.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR') === lKey &&
+        window.Util.chaveLote(s.Modelo_Base, s.Nome_Lote) === window.Util.chaveLote(model, lotName) &&
         String(s.Componente || '').trim().toLocaleLowerCase('pt-BR') === cKey
     ) || null;
   }
@@ -948,18 +947,20 @@ const Cockpit = (() => {
     const movedOnTargetDate = new Set(
       validRecords
         .filter((r) => !targetDate || normDate(r) === targetDate)
-        .map((r) => `${normModel(r.Modelo_Base)}|${String(r.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}`)
+        .map((r) => window.Util.chaveLote(r.Modelo_Base, r.Nome_Lote))
     );
 
     const map = new Map();
 
     const ensureLot = (name, model, shift = '') => {
       const mKey = normModel(model);
-      const lName = String(name || '').trim();
+      // Identidade canônica MODELO+CÓDIGO: duplicado antigo com
+      // grafia diferente funde num cartão só, rótulo obrigatório.
+      const lName = window.Util.rotuloLote(mKey, name);
       const sNorm = normTurn(shift);
       if (!lName || !mKey) return null;
       if (targetShift !== 'ALL' && sNorm !== 'ALL' && sNorm !== targetShift) return null;
-      const key = `${mKey}|${lName.toLocaleLowerCase('pt-BR')}`;
+      const key = window.Util.chaveLote(mKey, lName);
       if (!map.has(key)) {
         const def = catalog[mKey] || { total: 0, components: [] };
         map.set(key, {
@@ -1014,9 +1015,9 @@ const Cockpit = (() => {
       if (targetShift !== 'ALL') {
         if (lot.shift && lot.shift !== targetShift) return false;
         if (isLocked && lockedTurn && !lot.shift) {
-          const key = `${lot.model}|${lot.name.toLocaleLowerCase('pt-BR')}`;
+          const key = window.Util.chaveLote(lot.model, lot.name);
           const hasShiftActivity = validRecords.some(
-            (r) => `${normModel(r.Modelo_Base)}|${String(r.Nome_Lote || '').trim().toLocaleLowerCase('pt-BR')}` === key
+            (r) => window.Util.chaveLote(r.Modelo_Base, r.Nome_Lote) === key
           );
           if (!hasShiftActivity) return false;
         }
@@ -1028,7 +1029,7 @@ const Cockpit = (() => {
       const isDone = shortfalls.metaByComponent > 0 &&
         shortfalls.balance === 0 && shortfalls.missingReceive === 0 && !hasDivergence;
       if (!isDone) return true;
-      const key = `${lot.model}|${lot.name.toLocaleLowerCase('pt-BR')}`;
+      const key = window.Util.chaveLote(lot.model, lot.name);
       return movedOnTargetDate.has(key);
     });
   }
@@ -1047,7 +1048,7 @@ const Cockpit = (() => {
   const lotFlash = { key: '', until: 0 };
 
   function lotKeyOf(name, model) {
-    return `${normModel(model)}|${String(name || '').trim().toLocaleLowerCase('pt-BR')}`;
+    return window.Util.chaveLote(model, name);
   }
 
   // "Ver lote": abre o bloco recolhível Progresso dos Lotes, desce até
@@ -1272,7 +1273,7 @@ const Cockpit = (() => {
         name: l.name,
         model: l.model,
         shift: l.shift,
-        label: l.name.toUpperCase().includes(l.model) ? l.name : `${l.name} - ${l.model}`,
+        label: window.Util.rotuloLote(l.model, l.name),
         meta,
         sent,
         received,
@@ -2020,8 +2021,8 @@ const Cockpit = (() => {
       .slice()
       .sort((a, b) => b.balance - a.balance)
       .map((lot) => ({
-        nome: `Lote ${lot.name} · ${lot.model}`,
-        detalheZh: `批次${lot.name}`,
+        nome: `Lote ${window.Util.rotuloLote(lot.model, lot.name)}`,
+        detalheZh: `批次${window.Util.rotuloLote(lot.model, lot.name)}`,
         frac: `${lot.sent} / ${lot.meta}`,
         pct: lot.pctNum / 100,
         pctTxt: pctTxt(lot.pctNum / 100),
@@ -2076,8 +2077,8 @@ const Cockpit = (() => {
       .slice()
       .sort((a, b) => b.missingReceive - a.missingReceive)
       .map((lot) => ({
-        nome: `Lote ${lot.name} · ${lot.model}`,
-        detalheZh: `批次${lot.name}`,
+        nome: `Lote ${window.Util.rotuloLote(lot.model, lot.name)}`,
+        detalheZh: `批次${window.Util.rotuloLote(lot.model, lot.name)}`,
         frac: `${lot.received} / ${lot.meta}`,
         pct: lot.recvPctNum / 100,
         pctTxt: pctTxt(lot.recvPctNum / 100),
@@ -2640,7 +2641,7 @@ const Cockpit = (() => {
     const gargaloHtml = gargalo ? `
       <article class="gargalo-card">
         <span class="gargalo-tag">Gargalo agora</span>
-        <strong>${escapeHtml(gargalo.componente)} · ${escapeHtml(gargalo.lote)} ${escapeHtml(gargalo.modelo)}</strong>
+        <strong>${escapeHtml(gargalo.componente)} · ${escapeHtml(window.Util.rotuloLote(gargalo.modelo, gargalo.lote))}</strong>
         <small>Faltam ${gargalo.falta} paletes (${gargalo.sent}/${gargalo.meta} enviados) — priorizar este material</small>
       </article>` : '';
     setContainerHtml(container, gargaloHtml + lotsOrdenados.map((lot) => {
@@ -2657,7 +2658,7 @@ const Cockpit = (() => {
       return `
         <article class="pending-lot${divergent ? ' row-exception lot-divergent' : ''}${flashing ? ' lot-highlight-flash' : ''}" data-lot-key="${escapeHtml(lotKey)}" data-lot-name="${escapeHtml(lot.name)}" data-lot-model="${escapeHtml(lot.model)}">
           <div class="u-89e8b48d">
-            <strong class="u-8db14728">${escapeHtml(lot.name)} · ${escapeHtml(lot.model)}${lot.shift ? ` (${escapeHtml(lot.shift)})` : ''}${divergent ? ` <span class="status-tag lot-divergence-badge">${iconSvg('triangle-alert', 12)} Divergência</span>` : ''}</strong>
+            <strong class="u-8db14728">${escapeHtml(window.Util.rotuloLote(lot.model, lot.name))}${lot.shift ? ` (${escapeHtml(lot.shift)})` : ''}${divergent ? ` <span class="status-tag lot-divergence-badge">${iconSvg('triangle-alert', 12)} Divergência</span>` : ''}</strong>
             <span class="status-tag ${done && !divergent ? 'ok' : ''}">Piso: ${sentTotal}/${metaTotal} (${pctSent}%) · Est: ${recvTotal}/${metaTotal} (${pctRecv}%)</span>
           </div>
           <div class="pending-track u-d51702bf"><span style="width:${pctSent}%"></span></div>
@@ -2777,7 +2778,7 @@ const Cockpit = (() => {
       const recv = l.items.reduce((s, c) => s + c.received, 0);
       const meta = l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
       const { balance: saldo, missingReceive: cobrar } = shortfallsByComponent(l.items);
-      return `• ${l.name} [${l.model}]: Piso ${sent}/${meta} (Falta/待发: ${saldo}) | Estoque ${recv}/${meta} (Cobrar/缺收: ${cobrar})`;
+      return `• ${window.Util.rotuloLote(l.model, l.name)}: Piso ${sent}/${meta} (Falta/待发: ${saldo}) | Estoque ${recv}/${meta} (Cobrar/缺收: ${cobrar})`;
     });
 
     const text = [
@@ -2815,7 +2816,7 @@ const Cockpit = (() => {
       return `<tr>
         <td>${escapeHtml(formatHour(r))}</td>
         <td>${escapeHtml(r.Turno || '')}</td>
-        <td>${correcao ? '<strong>Correção de viagem</strong> · sem material' : `<strong>${escapeHtml(r.Nome_Lote || '')}</strong> · ${escapeHtml(r.Componente || '')} (${escapeHtml(normModel(r.Modelo_Base))})`}</td>
+        <td>${correcao ? '<strong>Correção de viagem</strong> · sem material' : `<strong>${escapeHtml(window.Util.rotuloLote(r.Modelo_Base, r.Nome_Lote))}</strong> · ${escapeHtml(r.Componente || '')}`}</td>
         <td><strong>${Number(r.Qtd_Enviada) || 0}</strong></td>
         <td>${escapeHtml(r.Motorista || '')} / ${escapeHtml(r.Frota || '')}</td>
         <td>${escapeHtml(r.Operador || '')}</td>

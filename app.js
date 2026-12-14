@@ -63,8 +63,7 @@
 
   function sameLot(left, right) {
     if (left.id && right.id && String(left.id) === String(right.id)) return true;
-    return left.name.toLocaleLowerCase('pt-BR') === right.name.toLocaleLowerCase('pt-BR') &&
-      normalizeModelKey(left.model) === normalizeModelKey(right.model);
+    return window.Util.mesmoLoteCanonico(left.model, left.name, right.model, right.name);
   }
 
   function isLotQueuedLocally(lot) {
@@ -966,7 +965,7 @@
   }
 
   function normalizeModelKey(model) {
-    const normalized = String(model || '').trim().toUpperCase().replace(/\s+/g, '');
+    const normalized = window.Util.normalizarModeloBase(model);
     if (normalized === 'SA2' || normalized === 'SA6' || normalized === 'SA2/SA6') return 'SA2/SA6';
     return Object.keys(CATALOG).find((key) => key.toUpperCase() === normalized) || '';
   }
@@ -1181,7 +1180,7 @@
       return;
     }
     select.replaceChildren(...lots.map((lot) => new Option(
-      `${lot.name}  ·  ${lot.model} · ${lot.shift || 'Lote andando'}`,
+      `${window.Util.rotuloLote(lot.model, lot.name)} · ${lot.shift || 'Lote andando'}`,
       lot.id
     )));
     if (!lots.some((lot) => lot.id === selectedLotId)) selectedLotId = lots[lots.length - 1].id;
@@ -1401,7 +1400,7 @@
       const components = Array.isArray(progress.Itens) ? progress.Itens.filter((item) => Number(item.Saldo) > 0) : [];
       const hasDivergence = hasStockTracking && components.some((item) => stockAvailableForLotComponent(lot, item.Componente) < 0);
       return `<article class="pending-lot${hasDivergence ? ' row-exception' : ''}">
-        <h3 class="pending-lot-title">${escapeHtml(progress.Nome_Lote)} · ${escapeHtml(progress.Modelo_Base)}${progress.Turno_Vinculado ? ` · ${escapeHtml(progress.Turno_Vinculado)}` : ''}</h3>
+        <h3 class="pending-lot-title">${escapeHtml(window.Util.rotuloLote(progress.Modelo_Base, progress.Nome_Lote))}${progress.Turno_Vinculado ? ` · ${escapeHtml(progress.Turno_Vinculado)}` : ''}</h3>
         ${components.map((item) => {
           const meta = Number(item.Meta) || 0;
           const sent = Number(item.Enviado) || 0;
@@ -1433,7 +1432,7 @@
     container.innerHTML = tripItems.map((item, index) => `
       <article class="trip-item">
         <div>
-          <h4 class="trip-item-title">${escapeHtml(item.Nome_Lote)} · ${escapeHtml(item.Componente)}</h4>
+          <h4 class="trip-item-title">${escapeHtml(window.Util.rotuloLote(item.Modelo_Base, item.Nome_Lote))} · ${escapeHtml(item.Componente)}</h4>
           <p class="trip-item-meta">${escapeHtml(item.Modelo_Base)} · ${Number(item.Qtd_Enviada)} paletes</p>
         </div>
         <button class="button button-danger remove-trip-item" type="button" data-index="${index}" aria-label="Remover item da viagem">Remover</button>
@@ -1662,7 +1661,7 @@
       return `<article class="history-item">
         <div class="history-top">
           <div>
-            <h3 class="history-name">${escapeHtml(record.Nome_Lote || 'Lote')} · ${escapeHtml(record.Componente || 'Material')}</h3>
+            <h3 class="history-name">${escapeHtml(window.Util.rotuloLote(record.Modelo_Base, record.Nome_Lote) || 'Lote')} · ${escapeHtml(record.Componente || 'Material')}</h3>
             ${tripLabel}
             <p class="history-sub">${escapeHtml(record.Modelo_Base || '')} · ${escapeHtml(record.Motorista || 'Motorista não informado')} · ${escapeHtml(record.Frota || 'Frota não informada')} · ${escapeHtml(formatTime(record))}</p>
           </div>
@@ -3604,22 +3603,35 @@
       showToast('Turno encerrado pela liderança. Criação de lote bloqueada para operadores.', 5000);
       return;
     }
-    const model = el('newLotModel').value;
-    const name = el('newLotName').value.trim();
+    const modelSelecionado = el('newLotModel').value;
+    const codigoDigitado = el('newLotName').value.trim();
     if (currentShift() === 'Geral') {
       showToast('Selecione um turno específico antes de abrir um lote.');
       return;
     }
-    if (!name || !CATALOG[model]) {
-      showToast('Informe um nome e um modelo válido para o lote.');
+    // Modelo primeiro, código depois — formato obrigatório
+    // MODELO+CÓDIGO ("EQE 540", "SC3HBL 30"), sem repetir prefixo.
+    const canonico = window.Util.normalizarLote(modelSelecionado, codigoDigitado);
+    if (!canonico || !CATALOG[canonico.modeloBase]) {
+      showToast('Informe o modelo e o código do lote (ex.: EQE 540).');
       return;
     }
-    const duplicate = activeLots.some((lot) =>
-      lot.name.toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR') &&
-      normalizeModelKey(lot.model) === normalizeModelKey(model)
+    const model = canonico.modeloBase;
+    const name = canonico.nome;
+    const existente = activeLots.find((lot) =>
+      window.Util.mesmoLoteCanonico(lot.model, lot.name, model, name)
     );
-    if (duplicate) {
-      showToast('Este lote já está ativo no catálogo.');
+    if (existente) {
+      // Duplicado não cria segundo: seleciona o que já existe.
+      selectedLotId = existente.id;
+      selectedComponent = CATALOG[model].components[0].name;
+      quantity = 0;
+      persistTripDraft();
+      closeSheet('batchModal');
+      el('batchForm').reset();
+      renderLots();
+      refreshViews();
+      showToast(`Lote ${canonico.rotulo} já estava ativo — selecionado, sem duplicar.`, 5000);
       return;
     }
     const lot = {
