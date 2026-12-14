@@ -23,8 +23,11 @@ const Cockpit = (() => {
     'jantes': '轮毂'
   };
 
-  // Fator de multiplicação de resolução (3x = 3720px Ultra-HD para máxima nitidez no WhatsApp)
-  const HD_SCALE = 3;
+  // Relatório em HD 2x (Eric 14/12/2026): largura lógica de 1240px
+  // vira 2480px no PNG compartilhado, com o mesmo layout. 2x é o
+  // ponto certo no celular: nítido no WhatsApp e no zoom, sem o peso
+  // de memória/arquivo de escalas maiores.
+  const HD_SCALE = 2;
 
   let latestRecords = [];
   let latestContext = {};
@@ -2234,12 +2237,12 @@ const Cockpit = (() => {
     };
   }
 
-  // Canvas HD do relatório. Restaurado na auditoria de 11/12/2026: a
-  // função foi removida junto com os desenhos antigos no pacote, mas
-  // drawReportCanvas continuou chamando — toda geração quebrava com
-  // ReferenceError silencioso. Escala dinâmica: teto de área/dimensão
-  // do Safari iOS (~16,7 Mpx); relatório geral alto em 3x estouraria
-  // e o PNG sairia em branco no iPhone.
+  // Canvas HD do relatório (geral, Pendências e Cobrança passam por
+  // aqui): desenha nas coordenadas lógicas de sempre e só multiplica
+  // a resolução final por HD_SCALE, então o layout não muda. O teto
+  // de área/dimensão do Safari iOS (~16,7 Mpx) continua como trava:
+  // num relatório excepcionalmente alto a escala cai um pouco em vez
+  // de estourar a memória e sair PNG em branco no iPhone.
   function createHdCanvas(logicalW, logicalH) {
     const MAX_AREA = 16_700_000;
     const MAX_DIM = 8192;
@@ -2269,7 +2272,7 @@ const Cockpit = (() => {
       : mode === 'recebimento'
         ? window.RelatorioPng.drawCobranca
         : window.RelatorioPng.drawGeneral;
-    // Passe seco para medir a altura exata, depois desenha em HD 3x.
+    // Passe seco para medir a altura exata, depois desenha em HD 2x.
     const measureCanvas = document.createElement('canvas');
     const measureCtx = measureCanvas.getContext('2d');
     const dry = new window.RelatorioPng.Painter(null, measureCtx, pal);
