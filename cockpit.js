@@ -2491,7 +2491,7 @@ const Cockpit = (() => {
 
     const totalPallets = dayRecords.reduce((s, r) => s + (Number(r.Qtd_Enviada) || 0), 0);
     const totalTrips = totalViagensMeta(dayRecords);
-    const activeDrivers = new Set(dayRecords.map((r) => String(r.Motorista || '').trim().toUpperCase()).filter(Boolean)).size;
+    const activeDrivers = Object.keys(resumoConferido(dayRecords).porMotorista).length;
 
     let totalMeta = 0;
     let totalSent = 0;
@@ -2721,13 +2721,13 @@ const Cockpit = (() => {
       return;
     }
 
+    // Mesma base fundida do KPI/relatorio (resumoViagensOperador):
+    // primeiro nome do lancamento linka ao nome completo das
+    // Frotas/correcoes — agrupar pelo nome cru duplicava a linha
+    // (EDVALDO + EDVALDO DA CONCEICAO) na Produtividade.
     const drivers = new Map();
-    dayRecords.forEach((r) => {
-      const name = String(r.Motorista || 'NÃO INFORMADO').trim().toUpperCase();
-      if (!drivers.has(name)) drivers.set(name, { pallets: 0, trips: new Set() });
-      const entry = drivers.get(name);
-      entry.pallets += Number(r.Qtd_Enviada) || 0;
-      entry.trips.add(r.ID_Viagem || r.ID_Apontamento);
+    Object.values(resumoConferido(dayRecords).porMotorista).forEach((resumo) => {
+      drivers.set(resumo.nome, { pallets: resumo.paletes, trips: { size: resumo.viagens } });
     });
 
     const sorted = [...drivers.entries()].sort((a, b) => b[1].pallets - a[1].pallets);
