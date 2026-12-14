@@ -345,12 +345,13 @@
     var aguardando = [];
     var semDados = [];
     var apoioConferidos = 0;
+    var apoioCiclos = [];
 
     var ciclosConcluidos = [];
     var ciclosEmCurso = [];
     ciclosFiltro.forEach(function (c) {
       if (c.apoio) {
-        if (c.status === 'CONCLUIDA') apoioConferidos++;
+        if (c.status === 'CONCLUIDA') { apoioConferidos++; apoioCiclos.push(c); }
         else aguardando.push({ tipo: 'apoio_em_curso', ciclo: c });
         return;
       }
@@ -459,6 +460,7 @@
       aguardando: aguardando,
       semDados: semDados,
       apoioConferidos: apoioConferidos,
+      apoioCiclos: apoioCiclos,
       resumo: {
         viagensOperador: viagens.length,
         ciclosConcluidos: ciclosConcluidos.length,
@@ -469,6 +471,86 @@
         semDados: semDados.length
       }
     };
+  }
+
+  /* ---- Base conferida do relatório (14/12/2026) ----
+     Correção urgente pedida pelo Eric: o PNG duplicava a mesma
+     pessoa/viagem porque a tabela de motoristas nascia do nome do
+     apontamento do operador E do nome do ciclo das Frotas, e as
+     viagens por motorista eram max(lançadas, ciclos). Agora o
+     relatório conta SÓ o que bate no confronto: par ciclo
+     concluído x apontamento (conferirViagens) + apoio concluído
+     (viagem sem paletes). Apontamento sem ciclo e ciclo sem
+     lançamento não entram nos números do relatório — continuam
+     visíveis no cartão de conferência do Cockpit. Nome/frota do
+     motorista vêm sempre do ciclo (Frotas), nunca do apontamento. */
+  function resumoViagensConferidas(apontamentos, ciclos, opts) {
+    var conf = conferirViagens(apontamentos, ciclos, opts);
+    var porMotorista = {};
+    function ensure(nome) {
+      var key = normNome(nome);
+      if (!key) return null;
+      if (!porMotorista[key]) {
+        porMotorista[key] = { nome: key, viagens: 0, paletes: 0, apoio: 0 };
+      }
+      return porMotorista[key];
+    }
+    var totalPaletes = 0;
+    conf.pares.forEach(function (par) {
+      totalPaletes += par.viagem.paletes;
+      var d = ensure(par.ciclo.motorista);
+      if (d) { d.viagens += 1; d.paletes += par.viagem.paletes; }
+    });
+    conf.apoioCiclos.forEach(function (ciclo) {
+      var d = ensure(ciclo.motorista);
+      if (d) { d.viagens += 1; d.apoio += 1; }
+    });
+    return {
+      totalViagens: conf.pares.length + conf.apoioCiclos.length,
+      totalPaletes: totalPaletes,
+      porMotorista: porMotorista,
+      viagemIdsConferidas: conf.pares.map(function (par) { return par.viagem.id; }),
+      pares: conf.pares,
+      apoioCiclos: conf.apoioCiclos,
+      conferencia: conf
+    };
+  }
+
+  /* Motorista DISPONÍVEL nas Frotas (frotas_patio) entra na tabela
+     do relatório mesmo sem ciclo ainda — decisão do Eric
+     14/12/2026: "se a frota estiver disponível ela deve contar no
+     relatório". Linha nasce das Frotas (nome/frota/início), nunca
+     do apontamento do operador; viagens/paletes começam zerados e
+     só sobem quando o lançamento do operador casa com o ciclo do
+     motorista da frota selecionada na janela de tempo
+     (resumoViagensConferidas credita ao motorista do ciclo).
+     Filtro: status DISPONIVEL, turno atual no filtro e data
+     operacional do etapa_inicio (regra Turno C, corte 09:00)
+     igual à data do relatório — disponível de outro dia/turno
+     não vaza para o PNG. */
+  function motoristasDisponiveisRelatorio(patio, opts) {
+    var options = opts || {};
+    var targetDate = options.targetDate || '';
+    var targetShift = options.targetShift ? normTurn(options.targetShift) : 'ALL';
+    var porNome = {};
+    (patio || []).forEach(function (f) {
+      if (String(f.status || '').toUpperCase() !== 'DISPONIVEL') return;
+      var nome = normNome(f.motorista_atual);
+      if (!nome) return;
+      var turno = normTurn(f.turno_atual);
+      if (targetShift !== 'ALL' && turno !== targetShift) return;
+      var inicioMs = parseTimeMs(f.etapa_inicio);
+      if (inicioMs === null) return;
+      if (targetDate && operationalDate(turno, new Date(inicioMs), 9) !== targetDate) return;
+      var atual = porNome[nome];
+      if (!atual || f.etapa_inicio < atual.inicioIso) {
+        porNome[nome] = {
+          nome: nome, frota: normFrota(f.frota),
+          inicioIso: f.etapa_inicio, turno: turno
+        };
+      }
+    });
+    return Object.values(porNome);
   }
 
   window.Util = {
@@ -491,6 +573,8 @@
     APOIO_DESTINO: APOIO_DESTINO,
     isCicloApoio: isCicloApoio,
     contarViagensMeta: contarViagensMeta,
-    conferirViagens: conferirViagens
+    conferirViagens: conferirViagens,
+    resumoViagensConferidas: resumoViagensConferidas,
+    motoristasDisponiveisRelatorio: motoristasDisponiveisRelatorio
   };
 })();

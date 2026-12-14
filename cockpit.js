@@ -222,6 +222,15 @@ const Cockpit = (() => {
     return window.Util.contarViagensMeta(dayRecords, cachedCiclos(), targetDate, targetShift).total;
   }
 
+  // Base conferida do relatório PNG (14/12/2026): só par ciclo
+  // concluído x apontamento + apoio concluído. É a única fonte dos
+  // números de viagens/paletes do PNG (tabela de motoristas, KPI,
+  // ritmo, modelos e horas) — sem duplicar operador x motorista.
+  function resumoConferido(dayRecords) {
+    const { targetDate, targetShift } = getFilters();
+    return window.Util.resumoViagensConferidas(dayRecords, cachedCiclos(), { targetDate, targetShift });
+  }
+
   function viagensReconciliacao(dayRecords) {
     const { targetDate, targetShift } = getFilters();
     const contagem = window.Util.contarViagensMeta(dayRecords, cachedCiclos(), targetDate, targetShift);
@@ -1208,8 +1217,11 @@ const Cockpit = (() => {
 
   function computeMetrics(dayRecords, lots) {
     const { targetDate, targetShift } = getFilters();
-    const todayPallets = dayRecords.reduce((s, r) => s + (Number(r.Qtd_Enviada) || 0), 0);
-    const totalTrips = totalViagensMeta(dayRecords);
+    // Totais do relatório = soma conferida (pares + apoio), nunca
+    // apontamentos crus: lançamento sem ciclo não entra no PNG.
+    const conferido = resumoConferido(dayRecords);
+    const todayPallets = conferido.totalPaletes;
+    const totalTrips = conferido.totalViagens;
 
     let totalMeta = 0;
     let totalSent = 0;
@@ -1318,8 +1330,11 @@ const Cockpit = (() => {
     const pctStr = pctNum.toFixed(1).replace('.', ',');
 
     let activeHours = 1;
-    if (dayRecords.length > 1) {
-      const times = dayRecords
+    const idsConferidas = new Set(conferido.viagemIdsConferidas);
+    const registrosConferidos = dayRecords.filter((r) =>
+      idsConferidas.has(String(r.ID_Viagem || r.ID_Apontamento || '')));
+    if (registrosConferidos.length > 1) {
+      const times = registrosConferidos
         .map((r) => new Date(r.DataHora || '').getTime())
         .filter((t) => !Number.isNaN(t))
         .sort((a, b) => a - b);
@@ -1349,6 +1364,7 @@ const Cockpit = (() => {
       pctStr,
       palletsPerHour,
       totalTrips,
+      conferido,
       reconciliacaoViagens,
       lotRows,
       openLots,
@@ -1516,9 +1532,18 @@ const Cockpit = (() => {
     };
   }
 
-  // Motoristas do relatório: SÓ quem assumiu frota (decisão do Eric).
-  // Marcos: eventos INICIO/PASSAGEM (tabela tolerante a falha + cache
-  // local); sem evento, usa frotas_patio atual e ciclos_viagens.
+  // Motoristas do relatório (correção 14/12/2026): a linha NASCE só
+  // das Frotas — do ciclo ou do motorista DISPONÍVEL em
+  // frotas_patio (assumiu a frota, ainda sem ciclo: entra com
+  // viagens/paletes zerados e horas do início). Nome/frota nunca
+  // vêm do apontamento do operador (nome divergente duplicava a
+  // mesma pessoa no PNG). Eventos INICIO/PASSAGEM só enriquecem
+  // horas de quem já tem linha. Viagens/paletes por motorista =
+  // base conferida (pares + apoio, sem paletes no apoio): o
+  // lançamento do operador só contabiliza quando casa, na janela
+  // de tempo, com o ciclo do motorista da frota selecionada, e o
+  // crédito vai ao motorista do ciclo. Apontamento sem ciclo não
+  // entra na tabela.
   // Marco que não existe vira "sem registro" — horário nunca é inventado.
   function buildReportDrivers(m, dayRecords, fechado) {
     const { targetDate, targetShift } = getFilters();
@@ -1537,27 +1562,13 @@ const Cockpit = (() => {
       if (!byDriver.has(key)) {
         byDriver.set(key, {
           nome: key, frota: '', inicioIso: '', passagemIso: '',
-          viagensSet: new Set(), paletes: 0,
+          viagens: 0, paletes: 0,
           ciclosConcluidos: 0, cicloMinTotal: 0, ocorrencias: 0, atrasos: 0,
           primeiraAtividadeIso: ''
         });
       }
       return byDriver.get(key);
     };
-
-    eventos
-      .filter((e) => e.data_operacional === targetDate && inShift(e.turno))
-      .forEach((e) => {
-        const d = ensure(e.motorista);
-        if (!d) return;
-        if (e.frota) d.frota = e.frota;
-        if (e.tipo === 'INICIO' && (!d.inicioIso || e.registrado_em < d.inicioIso)) {
-          d.inicioIso = e.registrado_em;
-        }
-        if (e.tipo === 'PASSAGEM' && (!d.passagemIso || e.registrado_em > d.passagemIso)) {
-          d.passagemIso = e.registrado_em;
-        }
-      });
 
     ciclos
       .filter((c) => c.data_ref === targetDate && inShift(c.turno) && c.status !== 'ESTORNADA')
@@ -1579,16 +1590,57 @@ const Cockpit = (() => {
         d.ocorrencias += entries.length || (c.houve_ocorrencia === 'Sim' ? 1 : 0);
       });
 
-    dayRecords.forEach((r) => {
-      const d = ensure(r.Motorista);
-      if (!d) return;
-      if (r.Frota) d.frota = String(r.Frota).trim().toUpperCase();
-      d.viagensSet.add(r.ID_Viagem || r.ID_Apontamento);
-      d.paletes += Number(r.Qtd_Enviada) || 0;
-      if (r.DataHora && (!d.primeiraAtividadeIso || r.DataHora < d.primeiraAtividadeIso)) {
-        d.primeiraAtividadeIso = r.DataHora;
-      }
+    // Contagem conferida: par ciclo x apontamento credita viagem +
+    // paletes ao motorista DO CICLO; apoio credita só a viagem.
+    // Garante a linha de todo ciclo conferido mesmo se o filtro de
+    // data acima não o pegou (a linha continua nascendo do ciclo).
+    const conferido = (m && m.conferido) || resumoConferido(dayRecords);
+    conferido.pares.forEach((par) => {
+      const d = ensure(par.ciclo.motorista);
+      if (d && !d.frota && par.ciclo.frota) d.frota = par.ciclo.frota;
     });
+    conferido.apoioCiclos.forEach((ciclo) => {
+      const d = ensure(ciclo.motorista);
+      if (d && !d.frota && ciclo.frota) d.frota = ciclo.frota;
+    });
+    Object.values(conferido.porMotorista).forEach((resumo) => {
+      const d = byDriver.get(resumo.nome);
+      if (!d) return;
+      d.viagens = resumo.viagens;
+      d.paletes = resumo.paletes;
+    });
+
+    // Disponível nas Frotas conta no relatório mesmo sem ciclo:
+    // cria a linha (0 viagens / 0 paletes, horas do etapa_inicio)
+    // antes dos eventos, para o INICIO poder enriquecer o início.
+    // Quem já tem ciclo não ganha início novo de retorno: o
+    // etapa_inicio só vira início se não for posterior à primeira
+    // atividade (mesma regra do fallback abaixo).
+    window.Util.motoristasDisponiveisRelatorio(patio, { targetDate, targetShift })
+      .forEach((disp) => {
+        const existed = byDriver.has(disp.nome);
+        const d = ensure(disp.nome);
+        if (!d) return;
+        if (!d.frota && disp.frota) d.frota = disp.frota;
+        if (!d.inicioIso && disp.inicioIso &&
+            (!existed || !d.primeiraAtividadeIso || disp.inicioIso <= d.primeiraAtividadeIso)) {
+          d.inicioIso = disp.inicioIso;
+        }
+      });
+
+    eventos
+      .filter((e) => e.data_operacional === targetDate && inShift(e.turno))
+      .forEach((e) => {
+        const d = byDriver.get(String(e.motorista || '').trim().toUpperCase());
+        if (!d) return;
+        if (e.frota && !d.frota) d.frota = e.frota;
+        if (e.tipo === 'INICIO' && (!d.inicioIso || e.registrado_em < d.inicioIso)) {
+          d.inicioIso = e.registrado_em;
+        }
+        if (e.tipo === 'PASSAGEM' && (!d.passagemIso || e.registrado_em > d.passagemIso)) {
+          d.passagemIso = e.registrado_em;
+        }
+      });
 
     // Fallback frotas_patio: passagem preservada em ultimo_motorista +
     // etapa_inicio; início só se DISPONÍVEL e etapa_inicio não for
@@ -1604,7 +1656,7 @@ const Cockpit = (() => {
         }
       }
       if (status === 'DISPONIVEL' && f.motorista_atual && inShift(f.turno_atual)) {
-        const d = ensure(f.motorista_atual);
+        const d = byDriver.get(String(f.motorista_atual).trim().toUpperCase());
         if (d && !d.inicioIso && f.etapa_inicio &&
             (!d.primeiraAtividadeIso || f.etapa_inicio <= d.primeiraAtividadeIso)) {
           d.inicioIso = f.etapa_inicio;
@@ -1617,7 +1669,7 @@ const Cockpit = (() => {
     const metaIndividual = metaIndividualForShift(m.shiftDisplay);
     return [...byDriver.values()]
       .map((d) => {
-        const viagens = Math.max(d.viagensSet.size, d.ciclosConcluidos);
+        const viagens = d.viagens;
         const inicio = d.inicioIso ? new Date(d.inicioIso) : null;
         const passagem = d.passagemIso ? new Date(d.passagemIso) : null;
         let horasMin = null;
@@ -1741,9 +1793,13 @@ const Cockpit = (() => {
     return items.slice(0, 6);
   }
 
-  function buildModelsAndHours(dayRecords, fechado) {
+  function buildModelsAndHours(dayRecords, fechado, conferido) {
+    const conf = conferido || resumoConferido(dayRecords);
+    const idsConferidas = new Set(conf.viagemIdsConferidas || []);
+    const registrosConferidos = dayRecords.filter((r) =>
+      idsConferidas.has(String(r.ID_Viagem || r.ID_Apontamento || '')));
     const byModel = new Map();
-    dayRecords.forEach((r) => {
+    registrosConferidos.forEach((r) => {
       const model = normModel(r.Modelo_Base) || 'OUTROS';
       byModel.set(model, (byModel.get(model) || 0) + (Number(r.Qtd_Enviada) || 0));
     });
@@ -1752,11 +1808,17 @@ const Cockpit = (() => {
       .map(([nome, valor]) => ({ nome, valor }));
 
     const tripHour = new Map();
-    dayRecords.forEach((r) => {
+    registrosConferidos.forEach((r) => {
       const tripId = r.ID_Viagem || r.ID_Apontamento;
       const d = new Date(r.DataHora || '');
       if (!tripId || Number.isNaN(d.getTime())) return;
       if (!tripHour.has(tripId) || d < tripHour.get(tripId)) tripHour.set(tripId, d);
+    });
+    // Apoio concluído também é viagem do turno: entra na hora em
+    // que o ciclo fechou (sem paletes/modelo).
+    (conf.apoioCiclos || []).forEach((ciclo, idx) => {
+      const ms = ciclo.fimMs || ciclo.inicioMs;
+      if (ms) tripHour.set(`apoio:${ciclo.id || idx}`, new Date(ms));
     });
     const byHour = new Map();
     tripHour.forEach((d) => {
@@ -1798,7 +1860,7 @@ const Cockpit = (() => {
     const pctViagens = metaDia > 0 ? Math.min(1, m.totalTrips / metaDia) : 0;
     const pctGeral = (pctPaletes + pctViagens) / 2;
     const excecao = generalException(m, pal);
-    const { models, hours, liveIdx } = buildModelsAndHours(dayRecords, proof.fechado);
+    const { models, hours, liveIdx } = buildModelsAndHours(dayRecords, proof.fechado, m.conferido);
     const drivers = buildReportDrivers(m, dayRecords, proof.fechado);
 
     const footer = [];
