@@ -110,8 +110,9 @@ window.Estoque = (() => {
 
   // Finalizar material (Eric 14/12 18:56): por lote+componente,
   // lista em config_frota (materiais_finalizados). Finalizado sai
-  // de cobranca/divergencia/pendentes e nao aceita lancamento novo
-  // (sem viagem fantasma); reabrir desfaz.
+  // de cobranca/divergencia/pendentes, nao aceita lancamento novo
+  // (sem viagem fantasma) e completa o saldo de saida ate a meta
+  // na leitura (19:18); reabrir desfaz e volta ao saldo real.
   function materiaisFinalizados() {
     const lista = state.snapshot?.Config_Frota?.materiais_finalizados
       || (typeof DB !== 'undefined' && DB.getCachedConfigFrota
@@ -137,7 +138,7 @@ window.Estoque = (() => {
     const rotulo = window.Util.rotuloLote(modelo, lote);
     const pergunta = reabrir
       ? `Reabrir o material ${componente} do lote ${rotulo}? Ele volta para cobrança, pendentes e aceita lançamento.`
-      : `Finalizar o material ${componente} do lote ${rotulo}?\n\nFalta enviar: ${saldo} palete(s) · Em estoque: ${emEstoque}.\nEle sai de cobrança, divergência e pendentes, NÃO gera viagem nem palete e lançamento novo fica bloqueado até reabrir.`;
+      : `Finalizar o material ${componente} do lote ${rotulo}?\n\nFalta enviar: ${saldo} palete(s) · Em estoque: ${emEstoque}.\nO saldo de saída será completado até a meta no Cockpit e no relatório, sem gerar viagem nem lançamento. Ele sai de cobrança, divergência e pendentes e lançamento novo fica bloqueado até reabrir.`;
     if (!window.confirm(pergunta)) return;
     finalizarMaterialBusy = true;
     btn.disabled = true;
@@ -214,18 +215,30 @@ window.Estoque = (() => {
   function getComponentMetrics(modelo, lote, compCatalog) {
     const saldo = findSaldo(modelo, lote, compCatalog.Nome);
     const meta = Number(compCatalog.Meta) || 0;
-    const entrado = Number(saldo?.Entrado_Total) || 0;
-    const enviado = findSentToFloor(modelo, lote, compCatalog.Nome);
-    const emEstoque = entrado - enviado;
-    const faltaReceber = Math.max(0, meta - entrado);
-    const faltaEnviar = Math.max(0, meta - enviado);
+    const finalizado = materialFinalizado(modelo, lote, compCatalog.Nome);
+    // Finalizado completa saida ate a meta na leitura (sem viagem/
+    // lancamento); recebido acompanha, em estoque/falta nao
+    // negativam. Reabrir volta aos numeros reais abaixo.
+    const efetivo = window.Util.saldoSaidaComponente({
+      meta,
+      sent: findSentToFloor(modelo, lote, compCatalog.Nome),
+      received: Number(saldo?.Entrado_Total) || 0,
+      finalizado
+    });
+    const entrado = efetivo.received;
+    const enviado = efetivo.sent;
+    const emEstoque = efetivo.stock;
+    const faltaReceber = efetivo.missingReceive;
+    const faltaEnviar = efetivo.balance;
     // Acerto de divergência: se o piso já recebeu acima da meta, a
     // entrada faltante passa do teto da meta — o teto de entrada é o
     // maior entre falta receber e o furo (enviado - entrado). Sem
     // isso o pré-preenchimento era cortado e a divergência nunca baixava.
     const tetoEntrada = Math.max(faltaReceber, Math.max(0, enviado - entrado));
     return {
-      finalizado: materialFinalizado(modelo, lote, compCatalog.Nome),
+      finalizado,
+      entradoReal: efetivo.receivedReal,
+      enviadoReal: efetivo.sentReal,
       nome: compCatalog.Nome,
       meta,
       entrado,

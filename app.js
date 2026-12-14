@@ -1274,7 +1274,8 @@
   }
 
   // Material finalizado no Estoque (Eric 14/12 18:56): saldo zero
-  // na Operacao e lancamento bloqueado — sem viagem fantasma.
+  // na Operacao, lancamento bloqueado e enviado exibido completo
+  // ate a meta (19:18) — sem viagem fantasma; reabrir volta ao real.
   function materialFinalizadoOperacao(modelo, nome, componente) {
     try {
       const cfg = (typeof DB !== 'undefined' && DB.getCachedConfigFrota)
@@ -1363,7 +1364,7 @@
       return `
       <button class="component-button${component.name === selectedComponent ? ' selected' : ''}" type="button" data-component="${escapeHtml(component.name)}" ${faltaLote <= 0 ? 'disabled' : ''}>
         <span class="component-name">${escapeHtml(component.name)}${materialFinalizadoOperacao(lot.model, lot.name, component.name) ? ' <span class="status-tag ok">Finalizado</span>' : ''}</span>
-        <span class="component-target"><span class="meta-unit">META ${component.meta}</span> · <span class="meta-unit">ENVIADO ${sentForLotComponent(lot, component.name)}</span> · <span class="meta-unit">SALDO ${faltaLote}</span>${stockTag}</span>
+        <span class="component-target"><span class="meta-unit">META ${component.meta}</span> · <span class="meta-unit">ENVIADO ${materialFinalizadoOperacao(lot.model, lot.name, component.name) ? Math.max(component.meta, sentForLotComponent(lot, component.name)) : sentForLotComponent(lot, component.name)}</span> · <span class="meta-unit">SALDO ${faltaLote}</span>${stockTag}</span>
       </button>`;
     }).join('');
     renderQuantityControls();

@@ -1165,7 +1165,11 @@
      que ja nao existe so para fechar a meta). Mora em config_frota
      (chave materiais_finalizados, JSON), sem migracao, com
      auditoria de quem/quando/saldo. Finalizar NAO cria viagem nem
-     palete; reabrir remove da lista e libera lancamento. */
+     lancamento, mas COMPLETA o saldo de saida ate a meta na
+     leitura (Eric 14/12 19:18): Piso/progresso/KPI/relatorio
+     contam meta/meta; recebido acompanha a saida completada para
+     em estoque/falta receber nao negativarem. Reabrir remove da
+     lista, libera lancamento e volta ao saldo real lancado. */
   function normalizarMateriaisFinalizados(lista) {
     var porChave = {};
     (Array.isArray(lista) ? lista : []).forEach(function (f) {
@@ -1186,6 +1190,34 @@
       };
     });
     return Object.values(porChave);
+  }
+
+  /* Saldo efetivo do componente: finalizado completa a saida ate
+     a meta (sem viagem fantasma/lancamento); recebido sobe junto
+     so ate cobrir a saida completada, em estoque nunca negativo
+     por causa da finalizacao (excesso real acima da meta fica).
+     Nao finalizado devolve os numeros reais intactos. */
+  function saldoSaidaComponente(item) {
+    var meta = Math.max(0, Number(item && item.meta) || 0);
+    var sentReal = Number(item && (item.sent !== undefined ? item.sent : item.enviado)) || 0;
+    var receivedReal = Number(item && (item.received !== undefined ? item.received : item.entrado)) || 0;
+    if (!item || !item.finalizado) {
+      return {
+        meta: meta, sent: sentReal, received: receivedReal,
+        sentReal: sentReal, receivedReal: receivedReal, complemento: 0,
+        stock: receivedReal - sentReal,
+        balance: Math.max(0, meta - sentReal),
+        missingReceive: Math.max(0, meta - receivedReal)
+      };
+    }
+    var sent = Math.max(sentReal, meta);
+    var received = Math.max(receivedReal, sent);
+    return {
+      meta: meta, sent: sent, received: received,
+      sentReal: sentReal, receivedReal: receivedReal,
+      complemento: Math.max(0, sent - sentReal),
+      stock: received - sent, balance: 0, missingReceive: 0
+    };
   }
   function materialEstaFinalizado(lista, modelo, nome, componente) {
     var chave = chaveComponenteLote(modelo, nome, componente);
@@ -1325,6 +1357,7 @@
     normalizarMateriaisFinalizados: normalizarMateriaisFinalizados,
     materialEstaFinalizado: materialEstaFinalizado,
     mesclarMaterialFinalizado: mesclarMaterialFinalizado,
-    removerMaterialFinalizado: removerMaterialFinalizado
+    removerMaterialFinalizado: removerMaterialFinalizado,
+    saldoSaidaComponente: saldoSaidaComponente
   };
 })();

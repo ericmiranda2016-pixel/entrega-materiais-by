@@ -1067,13 +1067,25 @@ const Cockpit = (() => {
       });
     });
 
-    // Enriquece cada item com os dados do Estoque (Entrado_Total e Em_Estoque)
+    // Enriquece cada item com os dados do Estoque (Entrado_Total e Em_Estoque).
+    // Material finalizado completa o saldo de saida ate a meta na
+    // leitura (Eric 14/12 19:18), sem viagem/lancamento: Piso,
+    // progresso, KPI e relatorio contam meta/meta; recebido
+    // acompanha para estoque nao negativar. Reabrir volta ao real
+    // (sentReal/receivedReal guardam o lancado).
     map.forEach((lot) => {
       lot.items.forEach((it) => {
         const st = findStockEntry(lot.model, lot.name, it.name);
         const received = st ? (Number(st.Entrado_Total) || 0) : 0;
-        it.received = received;
-        it.stock = received - it.sent;
+        const saldo = window.Util.saldoSaidaComponente({
+          meta: it.meta, sent: it.sent, received, finalizado: it.finalizado
+        });
+        it.sentReal = saldo.sentReal;
+        it.receivedReal = saldo.receivedReal;
+        it.complementoSaida = saldo.complemento;
+        it.sent = saldo.sent;
+        it.received = saldo.received;
+        it.stock = saldo.stock;
       });
     });
 
@@ -1323,8 +1335,11 @@ const Cockpit = (() => {
     let doneLots = 0;
 
     const lotRows = lots.map((l, idx) => {
-      const sent = l.items.reduce((s, c) => s + c.sent, 0);
-      const received = l.items.reduce((s, c) => s + c.received, 0);
+      // Saldo efetivo: material finalizado conta saida completa
+      // ate a meta (sem viagem/lancamento); reabrir volta ao real.
+      const efetivos = l.items.map((c) => window.Util.saldoSaidaComponente(c));
+      const sent = efetivos.reduce((s, c) => s + c.sent, 0);
+      const received = efetivos.reduce((s, c) => s + c.received, 0);
       const meta = l.totalMeta || l.items.reduce((s, c) => s + c.meta, 0);
       // Saldo/falta do lote = soma por componente (igual PNG/Cobrança).
       const { balance, missingReceive } = shortfallsByComponent(l.items);
@@ -1355,19 +1370,17 @@ const Cockpit = (() => {
         recvPctText: `${recvPctNum % 1 === 0 ? recvPctNum.toFixed(0) : recvPctNum.toFixed(1).replace('.', ',')}%`,
         isDone,
         items: l.items.map((c) => {
-          const cMeta = Number(c.meta) || 0;
-          const cSent = Number(c.sent) || 0;
-          const cRecv = Number(c.received) || 0;
+          const saldo = window.Util.saldoSaidaComponente(c);
           return {
             name: c.name,
             zh: translateComponentZh(c.name),
-            meta: cMeta,
-            sent: cSent,
-            received: cRecv,
-            stock: cRecv - cSent,
+            meta: saldo.meta,
+            sent: saldo.sent,
+            received: saldo.received,
+            stock: saldo.stock,
             finalizado: Boolean(c.finalizado),
-            balance: c.finalizado ? 0 : Math.max(0, cMeta - cSent),
-            missingReceive: c.finalizado ? 0 : Math.max(0, cMeta - cRecv)
+            balance: saldo.balance,
+            missingReceive: saldo.missingReceive
           };
         }),
         finalizado: Boolean(l.finalizado),
