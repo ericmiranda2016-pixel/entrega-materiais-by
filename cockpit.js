@@ -228,7 +228,9 @@ const Cockpit = (() => {
   // do PNG. Paletes = itens dos lancamentos; correcao/apoio = 0.
   function resumoConferido(dayRecords) {
     const { targetDate, targetShift } = getFilters();
-    return window.Util.resumoViagensOperador(dayRecords, cachedCiclos(), { targetDate, targetShift });
+    const patio = (typeof DB !== 'undefined' && DB.getCachedFrotasPatio) ? (DB.getCachedFrotasPatio() || []) : [];
+    const eventos = (typeof DB !== 'undefined' && DB.getCachedMotoristaEventos) ? (DB.getCachedMotoristaEventos() || []) : [];
+    return window.Util.resumoViagensOperador(dayRecords, cachedCiclos(), { targetDate, targetShift, patio, eventos });
   }
 
   function viagensReconciliacao(dayRecords) {
@@ -255,7 +257,10 @@ const Cockpit = (() => {
   function conferenciaCardHtml(dayRecords, reconciliacao) {
     const { targetDate, targetShift } = getFilters();
     const conf = window.Util.conferirViagens(dayRecords, cachedCiclos(), { targetDate, targetShift });
-    const n = conf.divergencias.length;
+    // Homônimo sem desempate por frota: sinaliza aqui, sem creditar
+    // errado (viagens ficam no nome lançado até conferir).
+    const ambiguidades = resumoConferido(dayRecords).ambiguidades || [];
+    const n = conf.divergencias.length + ambiguidades.length;
     const cls = n ? 'warn' : 'ok';
     const titulo = n
       ? `${n} divergência${n > 1 ? 's' : ''} de viagem para conferir`
@@ -291,7 +296,7 @@ const Cockpit = (() => {
           : '';
       }
       return `<li>${escapeHtml(d.motivo)}${acao}</li>`;
-    }).join('');
+    }).join('') + ambiguidades.map((a) => `<li>${escapeHtml(a.motivo)}</li>`).join('');
     return `<details class="conferencia-card ${cls}"${conferenciaCardAberta ? ' open' : ''}>
       <summary>${cabecalho}<span class="conferencia-chevron" aria-hidden="true">▾</span></summary>
       <ul class="conferencia-lista">${itens}</ul>

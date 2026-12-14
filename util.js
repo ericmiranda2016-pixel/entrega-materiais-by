@@ -581,6 +581,58 @@
      somam os itens do lancamento. Mesma base: KPI/semafaro do
      Cockpit, ritmo por hora, linha do motorista e totais do PNG,
      viagens do motorista nas Frotas. */
+  /* Link de identidade do motorista (Eric 14/12 18:07): o nome
+     exibido vem da disponibilidade/registro nas Frotas, nao do
+     lancamento do operador. O operador lanca o primeiro nome
+     (cadastro); esse primeiro nome, normalizado sem acento/caixa,
+     casa com o primeiro nome do motorista registrado/disponivel
+     nas Frotas no turno, e viagens/paletes sao creditados ao nome
+     completo do registro. Homonimos (mesmo primeiro nome no
+     turno): desempate pela frota do lancamento; se ainda ambiguo,
+     mantem o nome lancado e sinaliza — nunca credita errado.
+     Sem match: mantem o nome lancado. */
+  function normNomeChave(value) {
+    return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .trim().toUpperCase().replace(/\s+/g, ' ');
+  }
+  function primeiroNome(value) {
+    var chave = normNomeChave(value);
+    return chave ? chave.split(' ')[0] : '';
+  }
+  function resolverNomeMotorista(nomeLancado, frotaLancada, registro) {
+    var lancado = normNome(nomeLancado);
+    if (!lancado) return { nome: '', linkado: false, ambiguo: false, candidatos: [] };
+    var chaveLancada = normNomeChave(lancado);
+    var primeiro = primeiroNome(lancado);
+    var candidatos = [];
+    var vistos = {};
+    (registro || []).forEach(function (r) {
+      var nome = normNome(r && r.nome);
+      if (!nome) return;
+      if (!vistos[nome]) { vistos[nome] = { nome: nome, frotas: [] }; candidatos.push(vistos[nome]); }
+      var frota = normFrota(r.frota);
+      if (frota && vistos[nome].frotas.indexOf(frota) === -1) vistos[nome].frotas.push(frota);
+    });
+    var exato = candidatos.filter(function (c) { return normNomeChave(c.nome) === chaveLancada; });
+    if (exato.length === 1) return { nome: exato[0].nome, linkado: true, ambiguo: false, candidatos: [exato[0].nome] };
+    var porPrimeiro = candidatos.filter(function (c) { return primeiroNome(c.nome) === primeiro; });
+    if (porPrimeiro.length === 1) {
+      return { nome: porPrimeiro[0].nome, linkado: true, ambiguo: false, candidatos: [porPrimeiro[0].nome] };
+    }
+    if (porPrimeiro.length > 1) {
+      var frota = normFrota(frotaLancada);
+      var porFrota = frota ? porPrimeiro.filter(function (c) { return c.frotas.indexOf(frota) !== -1; }) : [];
+      if (porFrota.length === 1) {
+        return { nome: porFrota[0].nome, linkado: true, ambiguo: false, candidatos: porPrimeiro.map(function (c) { return c.nome; }) };
+      }
+      return {
+        nome: lancado, linkado: false, ambiguo: true,
+        candidatos: porPrimeiro.map(function (c) { return c.nome; })
+      };
+    }
+    return { nome: lancado, linkado: false, ambiguo: false, candidatos: [] };
+  }
+
   function resumoViagensOperador(apontamentos, ciclos, opts) {
     var options = opts || {};
     var targetDate = options.targetDate || '';
@@ -589,6 +641,54 @@
       if (targetDate && dataRef !== targetDate) return false;
       if (targetShift !== 'ALL' && normTurn(turno) !== targetShift) return false;
       return true;
+    }
+    // Registro de motoristas das Frotas no turno: disponibilidade
+    // atual (frotas_patio), ciclos e eventos INICIO/PASSAGEM.
+    var registroMotoristas = [];
+    (options.motoristasRegistro || []).forEach(function (r) {
+      if (r && r.nome && (targetShift === 'ALL' || !r.turno || normTurn(r.turno) === targetShift)) {
+        registroMotoristas.push({ nome: r.nome, frota: r.frota });
+      }
+    });
+    (options.patio || []).forEach(function (f) {
+      var turno = normTurn(f.turno_atual);
+      if (targetShift !== 'ALL' && turno !== targetShift) return;
+      var inicioMs = parseTimeMs(f.etapa_inicio);
+      if (targetDate && inicioMs !== null &&
+          operationalDate(turno, new Date(inicioMs), 9) !== targetDate) return;
+      if (f.motorista_atual) registroMotoristas.push({ nome: f.motorista_atual, frota: f.frota });
+    });
+    (ciclos || []).forEach(function (c) {
+      if (c.motorista && noFiltro(c.data_ref, c.turno)) {
+        registroMotoristas.push({ nome: c.motorista, frota: c.frota });
+      }
+    });
+    (options.eventos || []).forEach(function (e) {
+      if (e.motorista && noFiltro(e.data_operacional, e.turno)) {
+        registroMotoristas.push({ nome: e.motorista, frota: e.frota });
+      }
+    });
+    var ambiguidades = [];
+    var ambiguidadesVistas = {};
+    function resolver(nomeLancado, frotaLancada) {
+      var r = resolverNomeMotorista(nomeLancado, frotaLancada, registroMotoristas);
+      if (r.ambiguo) {
+        var chave = normNomeChave(nomeLancado) + '|' + normFrota(frotaLancada) + '|' + r.candidatos.join(',');
+        if (!ambiguidadesVistas[chave]) {
+          ambiguidadesVistas[chave] = true;
+          ambiguidades.push({
+            tipo: 'motorista_ambiguo',
+            nomeLancado: normNome(nomeLancado),
+            frota: normFrota(frotaLancada),
+            candidatos: r.candidatos,
+            motivo: 'Motorista "' + normNome(nomeLancado) + '"' +
+              (normFrota(frotaLancada) ? ' · Frota ' + normFrota(frotaLancada) : '') +
+              ' tem homônimos nas Frotas (' + r.candidatos.join(' × ') +
+              ') — viagens mantidas no nome lançado, conferir qual motorista é.'
+          });
+        }
+      }
+      return r.nome;
     }
     var porMotorista = {};
     function ensure(nome, frota) {
@@ -616,7 +716,7 @@
     var totalPaletes = 0;
     viagensMap.forEach(function (v) {
       totalPaletes += v.paletes;
-      var d = ensure(v.motorista, v.frota);
+      var d = ensure(resolver(v.motorista, v.frota), v.frota);
       if (d) { d.viagens += 1; d.paletes += v.paletes; if (v.correcao) d.correcoes += 1; }
     });
     var apoioCiclos = (ciclos || []).filter(function (c) {
@@ -627,13 +727,14 @@
       return Object.assign({}, c, { fimMs: parseTimeMs(c.fim_entrega || c.fim_retorno), inicioMs: parseTimeMs(c.inicio_carregamento) });
     });
     apoioCiclos.forEach(function (c) {
-      var d = ensure(c.motorista, c.frota);
+      var d = ensure(resolver(c.motorista, c.frota), c.frota);
       if (d) { d.viagens += 1; d.apoio += 1; }
     });
     return {
       totalViagens: viagensMap.size + apoioCiclos.length,
       totalPaletes: totalPaletes,
       porMotorista: porMotorista,
+      ambiguidades: ambiguidades,
       viagemIds: [...viagensMap.keys()],
       viagemIdsConferidas: [...viagensMap.keys()],
       pares: [],
@@ -1048,6 +1149,7 @@
     conferirViagens: conferirViagens,
     resumoViagensConferidas: resumoViagensConferidas,
     resumoViagensOperador: resumoViagensOperador,
+    resolverNomeMotorista: resolverNomeMotorista,
     motoristasDisponiveisRelatorio: motoristasDisponiveisRelatorio,
     CORRECAO_MARCADOR: CORRECAO_MARCADOR,
     isCorrecaoConferencia: isCorrecaoConferencia,

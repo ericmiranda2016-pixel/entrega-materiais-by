@@ -882,7 +882,8 @@ const Frota = (() => {
     let totalOperador = null;
     try {
       const apontamentos = (typeof DB !== 'undefined' && DB.getCachedApontamentos) ? DB.getCachedApontamentos() : [];
-      const resumo = window.Util.resumoViagensOperador(apontamentos, state.ciclosViagens || [], { targetDate, targetShift: effectiveShift });
+      const eventos = (typeof DB !== 'undefined' && DB.getCachedMotoristaEventos) ? (DB.getCachedMotoristaEventos() || []) : [];
+      const resumo = window.Util.resumoViagensOperador(apontamentos, state.ciclosViagens || [], { targetDate, targetShift: effectiveShift, patio: state.frotasPatio || [], eventos });
       totalOperador = resumo.totalViagens;
       byDriver.forEach((d, nome) => {
         d.ciclosConcluidos = d.concluidas;
