@@ -621,11 +621,10 @@ const Frota = (() => {
         const start = node.getAttribute('data-frota-timer');
         const offset = Number(node.getAttribute('data-frota-offset') || 0);
         if (start) {
-          node.textContent = formatElapsed(start, offset);
-          // B7 (P10): número herói do anel — texto longo (HH:MM:SS) usa fonte menor.
-          if (node.classList.contains('sla-ring-time')) {
-            node.classList.toggle('sla-ring-time-long', node.textContent.length > 5);
-          }
+          const next = formatElapsed(start, offset);
+          // HH:MM só muda a cada minuto: não reescrever a cada segundo
+          // evita layout shift ("hora saltando") nos cards.
+          if (node.textContent !== next) node.textContent = next;
         }
       });
       // B2 (P1): atualiza o anel de SLA a cada tick (1 s, linear).
