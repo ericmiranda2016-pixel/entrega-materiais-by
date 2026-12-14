@@ -1454,6 +1454,7 @@ const Cockpit = (() => {
       }
     }
     const palletsPerHour = todayPallets > 0 ? Math.round(todayPallets / activeHours) : 0;
+    const tripsPerHour = totalTrips > 0 ? totalTrips / activeHours : 0;
 
     return {
       targetDate,
@@ -1473,6 +1474,7 @@ const Cockpit = (() => {
       totalLots: lots.length,
       pctStr,
       palletsPerHour,
+      tripsPerHour,
       totalTrips,
       conferido,
       reconciliacaoViagens,
@@ -1581,11 +1583,11 @@ const Cockpit = (() => {
       responsaveis: [
         ['COORDENADOR', '协调员', m.coordinator],
         ['LIDERANÇA', '班长', m.leadership],
-        ['RESPONSÁVEL', '负责人', m.responsible]
+        ['SUPORTE', '支持', m.responsible]
       ],
       carimbo: [carimbo, carimboZh],
       carimboCor,
-      dataLinha: `${formatBrDate(m.targetDate)} · ${m.shiftDisplay} ${shiftHoursLabel(m.shiftDisplay)}`,
+      dataLinha: `${(() => { const d = new Date(`${m.targetDate}T12:00:00`); return Number.isNaN(d.getTime()) ? formatBrDate(m.targetDate) : d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); })()} · ${m.shiftDisplay} ${shiftHoursLabel(m.shiftDisplay)}`,
       ...(seloCurto ? {
         selo: 'PREENCHIMENTO AUTOMÁTICO · FONTE: DASHBOARD',
         seloZh: '自动填写 · 数据来源：看板'
@@ -2003,7 +2005,7 @@ const Cockpit = (() => {
     }
     return {
       ...reportHeaderData(
-        m, m.shiftDisplay === 'Geral' ? 'Relatório do Turno' : `Relatório do ${m.shiftDisplay}`, '班次报告',
+        m, 'Relatório do Turno · Entrega de Materiais', '班次报告 · 物料交付',
         proof.fechado ? 'FECHADO' : 'EM ANDAMENTO',
         proof.fechado ? '已关闭' : '进行中',
         proof.fechado ? pal.green : pal.cyan,
@@ -2011,6 +2013,15 @@ const Cockpit = (() => {
       ),
       pctPaletes,
       pctViagens,
+      viagensFeitas: m.totalTrips,
+      viagensMeta: metaDia,
+      paletesEntregues: m.todayPallets,
+      paletesProgramado: m.totalMeta,
+      pctPaletesEntregues: m.totalMeta > 0 ? Math.min(1, m.todayPallets / m.totalMeta) : 0,
+      viagensHoraTxt: (m.tripsPerHour || 0).toFixed(1).replace('.', ','),
+      viagensHoraPct: Math.min(1, (m.tripsPerHour || 0) / 8),
+      lotesConcluidos: m.doneLots,
+      lotesAFazer: m.pendingLots,
       pctGeralTxt: pctTxt(pctGeral),
       pctPaletesTxt: pctTxt(pctPaletes),
       pctViagensTxt: pctTxt(pctViagens),
@@ -2058,12 +2069,16 @@ const Cockpit = (() => {
       parcial: !proof.fechado,
       lots: m.lotRows.map((r) => ({
         lote: `${r.name} · ${r.model}`,
+        label: r.label,
+        model: r.model,
         meta: r.meta,
         enviado: r.sent,
         saldo: r.balance,
         faltaReceber: r.missingReceive,
         pct: r.pctNum / 100,
-        pctTxt: r.pctText
+        pctTxt: r.pctText,
+        isDone: r.isDone,
+        finalizado: r.finalizado
       })),
       avarias: avariasDoFiltro().map((r) => ({
         ...r,

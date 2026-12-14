@@ -3,33 +3,38 @@
  * © 2026 Eric Miranda — Implementação, desenvolvido para a operação de Transferência de Materiais - BYD Auto Brasil
  * Responsável: Eric Miranda · Liderança: Daniela Menezes · Time: Entrega de Materiais — Turno B
  */
-// Relatório do Turno / Pendências / Cobrança — PNG do Cockpit (11/12/2026).
-// Reproduz os templates aprovados pelo Eric (1240px lógicos, HD 3x no
-// cockpit.js): bilíngue PT/ZH em tudo, placa do turno, carimbo, rota
-// Tenda 10 → Fábrica, rosca de dois anéis no geral e régua aberta de KPIs.
-// Sem emoji na imagem; cor só com função (azul = paletes/ação, ciano =
-// viagens/ao vivo, âmbar/vermelho = exceção).
+// Relatório do Turno Modelo B híbrido dashboard (Eric 14/12/2026):
+// hierarquia em faixa acima dos KPIs, KPIs só rótulo/número (feito
+// laranja × meta azul), motoristas/ritmo acumulado/anel, lotes em
+// tabela, observações curtas + complemento. Pendências/Cobrança
+// compartilham o topo e mantêm o miolo. Bilíngue PT/ZH, claro/escuro.
 const RelatorioPng = (() => {
   'use strict';
 
   const W = 1240;
-  const MX = 44;
+  const MX = 28;
   const CW = W - 2 * MX;
   const SANS = '"IBM Plex Sans", "Microsoft YaHei", "Segoe UI", Arial, sans-serif';
   const MONO = '"IBM Plex Mono", "Microsoft YaHei", Consolas, monospace';
 
   const PALETTES = {
     dark: {
-      isWhite: false, bg: '#060A13', surface: '#0D1424', surface2: '#111B30',
-      border: '#1E2A44', text: '#E6EDF7', muted: '#94A3B8', faint: '#64748B',
-      blue: '#3B82F6', cyan: '#00A8E8', green: '#22C55E', amber: '#F59E0B',
-      red: '#F87171', track: '#1E2A44', chip: '#16233C'
+      isWhite: false, bg: '#05080D', surface: '#0D121A', surface2: '#101620',
+      border: '#2A3648', text: '#F0F5FB', muted: '#94A3B8', faint: '#6E7C91',
+      blue: '#38BDF8', cyan: '#38BDF8', green: '#34D399', amber: '#F5C574',
+      red: '#F87171', track: '#263040', chip: '#16233C',
+      orange: '#FF7A1A', orangeText: '#FF7A1A', onOrange: '#0A0A0A',
+      metaBlue: '#38BDF8', hierBg: '#20160A', hierBorder: '#FF7A1A',
+      doneBg: '#062D22', doingBg: '#3A200C'
     },
     white: {
       isWhite: true, bg: '#EEF2F7', surface: '#FFFFFF', surface2: '#F8FAFC',
-      border: '#CBD5E1', text: '#0F172A', muted: '#64748B', faint: '#94A3B8',
-      blue: '#1D4ED8', cyan: '#0284C7', green: '#15803D', amber: '#B45309',
-      red: '#DC2626', track: '#E2E8F0', chip: '#E8EEF7'
+      border: '#D7E0EE', text: '#12233B', muted: '#64748B', faint: '#94A3B8',
+      blue: '#1677C8', cyan: '#1677C8', green: '#0D9468', amber: '#D97706',
+      red: '#DC2626', track: '#E2E8F0', chip: '#E8EEF7',
+      orange: '#EA580C', orangeText: '#C2410C', onOrange: '#FFFFFF',
+      metaBlue: '#1677C8', hierBg: '#FFFAF3', hierBorder: '#FDBA74',
+      doneBg: '#E0F7EE', doingBg: '#FFF4E6'
     }
   };
 
@@ -123,6 +128,17 @@ const RelatorioPng = (() => {
       ctx.stroke();
     }
 
+    polyline(points, color, width = 3) {
+      if (!this.ctx || points.length < 2) return;
+      const ctx = this.ctx;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.stroke();
+    }
+
     rrect(x, y, w, h, r, fill, outline, width = 1) {
       if (!this.ctx) return;
       const ctx = this.ctx;
@@ -190,397 +206,343 @@ const RelatorioPng = (() => {
     }
   }
 
+  // Topo Modelo B (Eric 14/12/2026): selo BYD, título bilíngue,
+  // carimbo em pílula e hierarquia em faixa de destaque acima dos
+  // KPIs — nomes só em português, funções PT/ZH. Compartilhado com
+  // Pendências/Cobrança; o miolo desses dois não muda.
   function header(c, data) {
     const p = c.p;
-    let y = 36;
-    // Placa do turno destacada (identidade de pátio).
-    c.rrect(MX, y, 116, 116, 12, p.chip, p.cyan, 3);
-    c.text(MX + 58, y + 12, data.turnoLetra || '—', fSans(66, 700), p.cyan, 'ma');
-    c.text(MX + 58, y + 86, '班次', fSans(19, 700), p.text, 'ma');
-    const x = MX + 140;
-    c.text(x, y + 2, 'BYD · ENTREGA DE MATERIAIS', fMono(18, 600), p.muted);
-    c.text(x + c.tw('BYD · ENTREGA DE MATERIAIS ', fMono(18, 600)), y, '物料配送', fSans(18), p.muted);
+    let y = 22;
+    c.rrect(MX, y, 74, 40, 11, p.orange);
+    c.text(MX + 37, y + 8, 'BYD', fSans(24, 700), p.onOrange, 'ma');
+    const x = MX + 88;
     const titulo = data.titulo || 'Relatório do Turno';
     const tituloZh = data.tituloZh || '班次报告';
-    c.text(x, y + 30, titulo, fSans(46, 700));
-    c.text(x + c.tw(titulo, fSans(46, 700)) + 16, y + 44, tituloZh, fSans(28, 700), p.muted);
-    c.text(x, y + 88, data.dataLinha || '', fSans(19), p.muted);
-    // Carimbo de estado.
     const stamp = data.carimbo || ['', ''];
-    const stampColor = data.carimboCor || p.cyan;
-    const bw = Math.max(c.tw(stamp[0], fSans(21, 700)), c.tw(stamp[1], fSans(19, 700))) + 36;
+    const stampTxt = stamp[1] ? `${stamp[0]} · ${stamp[1]}` : stamp[0];
+    const stampFont = fSans(14, 700);
+    const bw = c.tw(stampTxt, stampFont) + 40;
     const sx = W - MX - bw;
-    c.rrect(sx, y + 6, bw, 62, 8, null, stampColor, 3);
-    c.text(sx + bw / 2, y + 13, stamp[0], fSans(21, 700), stampColor, 'ma');
-    c.text(sx + bw / 2, y + 40, stamp[1], fSans(18, 700), stampColor, 'ma');
-    y += 134;
-    // Faixa de responsáveis: quem responde pelo turno, em destaque
-    // (aprovado pelo Eric em 11/12/2026, template v7).
+    const titleMax = sx - x - 20;
+    c.text(x, y - 2, c.truncate(titulo, fSans(30, 700), titleMax), fSans(30, 700));
+    const sub = `${tituloZh} · ${data.dataLinha || ''}`;
+    c.text(x, y + 36, c.truncate(sub, fSans(15), titleMax), fSans(15), p.muted);
+    const stampColor = data.carimboCor || p.orange;
+    c.rrect(sx, y + 3, bw, 36, 18, p.hierBg, stampColor, 1);
+    c.text(sx + bw / 2, y + 12, stampTxt, stampFont, stampColor, 'ma');
+    y += 66;
     const papeis = Array.isArray(data.responsaveis) ? data.responsaveis : [];
     if (papeis.length) {
-      c.rrect(MX, y, CW, 92, 12, p.surface, p.border, 2);
-      c.rrect(MX, y, 6, 92, 3, p.cyan);
+      const h = 68;
+      c.rrect(MX, y, CW, h, 12, p.hierBg, p.hierBorder, 1);
+      c.rrect(MX + 8, y + 10, 5, h - 20, 3, p.orange);
       const col = CW / papeis.length;
       papeis.forEach(([papel, papelZh, nome], i) => {
-        const cx = MX + 28 + i * col;
-        if (i && c.ctx) {
-          c.ctx.strokeStyle = p.border;
-          c.ctx.lineWidth = 1;
-          c.ctx.beginPath();
-          c.ctx.moveTo(cx - 20, y + 16);
-          c.ctx.lineTo(cx - 20, y + 76);
-          c.ctx.stroke();
-        }
-        c.text(cx, y + 14, papel, fMono(16, 600), p.cyan);
-        c.text(cx + c.tw(papel + ' ', fMono(16, 600)), y + 12, papelZh, fSans(16), p.muted);
-        c.text(cx, y + 40, c.truncate(nome || '—', fSans(27, 700), col - 48), fSans(27, 700));
+        const cx = MX + 26 + i * col;
+        if (i) c.vline(cx - 18, y + 12, y + h - 12, p.hierBorder);
+        c.text(cx, y + 10, `${papel} /`, fSans(13, 700), p.orangeText);
+        c.text(cx + c.tw(`${papel} / `, fSans(13, 700)), y + 9, papelZh, fSans(13, 700), p.orangeText);
+        c.text(cx, y + 30, c.truncate(nome || '—', fSans(24, 700), col - 48), fSans(24, 700));
       });
-      y += 92 + 22;
+      y += h + 14;
     }
-    c.line(MX, y, W - MX, null, 2);
-    return y + 26;
-  }
-
-  function faixaExcecao(c, y, texto, textoZh, cor) {
-    const p = c.p;
-    const lines = c.wrap(texto, fSans(21, 700), CW - 52);
-    const zhLines = c.wrap(textoZh, fSans(19), CW - 52);
-    const h = Math.max(86, 18 + lines.length * 27 + zhLines.length * 25 + 12);
-    c.rrect(MX, y, CW, h, 12, p.surface, p.border);
-    c.rrect(MX, y, 6, h, 3, cor);
-    let ty = y + 12;
-    lines.forEach((ln) => { c.text(MX + 26, ty, ln, fSans(21, 700), cor); ty += 27; });
-    zhLines.forEach((ln) => { c.text(MX + 26, ty, ln, fSans(19), p.muted); ty += 25; });
-    return y + h + 30;
-  }
-
-  function kpiRuler(c, y, items) {
-    const p = c.p;
-    const colW = CW / items.length;
-    items.forEach((item, i) => {
-      const x = MX + i * colW;
-      if (i) c.vline(x - 18, y + 6, y + 118);
-      c.text(x, y, item.label, fMono(15, 600), p.muted);
-      c.text(x, y + 20, item.zh, fSans(16), p.faint);
-      c.text(x, y + 44, c.truncate(item.value, fSans(40, 700), colW - 24),
-        fSans(40, 700), item.color || p.text);
-    });
-    y += 104;
-    c.line(MX, y, W - MX);
-    return y + 28;
-  }
-
-  function heroRosca(c, y, d) {
-    const p = c.p;
-    c.text(MX, y, 'PROGRESSO GERAL DA PRODUÇÃO ·', fMono(17, 600), p.muted);
-    c.text(MX + c.tw('PROGRESSO GERAL DA PRODUÇÃO · ', fMono(17, 600)), y - 2,
-      '生产总体进度', fSans(18), p.muted);
-    y += 34;
-    // Rosca de dois anéis finos com respiro: fora paletes, dentro viagens,
-    // centro = média simples. O % nunca encosta nos anéis (correção do Eric).
-    const cx = MX + 112;
-    const cy = y + 112;
-    c.ring(cx, cy, 104, d.pctPaletes, p.blue, 18);
-    c.ring(cx, cy, 76, d.pctViagens, p.cyan, 16);
-    c.text(cx, cy - 24, d.pctGeralTxt, fSans(40, 700), p.text, 'ma');
-    // Legenda compacta ao lado.
-    const lx = MX + 262;
-    const rows = [
-      { color: p.blue, label: 'PALETES · 托盘', frac: d.paletesFrac, pct: d.pctPaletesTxt, pctColor: p.text },
-      {
-        color: p.cyan, label: 'VIAGENS · 车次', frac: d.viagensFrac, pct: d.pctViagensTxt,
-        pctColor: d.pctViagens < d.pctPaletes - 0.15 ? p.amber : p.text
-      }
-    ];
-    let ly = y + 14;
-    rows.forEach((r) => {
-      c.dot(lx + 9, ly + 17, 9, r.color);
-      c.text(lx + 30, ly, r.label, fSans(21, 700));
-      c.text(lx + 30, ly + 32, r.frac, fMono(22), p.muted);
-      c.text(lx + 330, ly + 6, r.pct, fSans(40, 700), r.pctColor, 'ra');
-      ly += 80;
-    });
-    // Saldo à direita.
-    c.text(W - MX, y + 26, 'SALDO P/ PISO', fMono(17, 600), p.muted, 'ra');
-    c.text(W - MX, y + 48, '待发至产线', fSans(17), p.muted, 'ra');
-    c.text(W - MX, y + 74, String(d.saldo), fSans(72, 700), d.saldoAlerta ? p.red : p.text, 'ra');
-    c.text(W - MX, y + 150, 'paletes faltando', fSans(19), p.muted, 'ra');
-    c.text(W - MX, y + 176, '待发托盘', fSans(17), p.faint, 'ra');
-    y += 242;
     return y;
   }
 
-  function modelsAndHours(c, y, models, hours, liveIdx) {
+  // KPIs de Pendências/Cobrança em cartões simétricos (mesma grade).
+  function kpiRuler(c, y, items) {
     const p = c.p;
-    const half = (CW - 56) / 2;
-    c.text(MX, y, '01 · VOLUME POR MODELO', fMono(16, 600), p.muted);
-    c.text(MX, y + 22, '各车型配送量', fSans(16), p.faint);
-    c.text(MX + half + 56, y, 'VIAGENS POR HORA', fMono(16, 600), p.muted);
-    c.text(MX + half + 56, y + 22, '每小时车次', fSans(16), p.faint);
-    y += 56;
-    const total = models.reduce((s, m) => s + m.valor, 0);
-    const maxModel = Math.max(1, ...models.map((m) => m.valor));
-    let my = y;
-    if (!models.length) {
-      c.text(MX, my, 'Sem movimentação registrada.', fSans(19), p.muted);
-      c.text(MX, my + 26, '暂无配送记录。', fSans(17), p.faint);
-      my += 52;
-    }
-    models.forEach((m) => {
-      c.text(MX, my, m.nome, fSans(20, 700));
-      c.text(MX + half, my, `${m.valor}  ·  ${total ? Math.round((m.valor / total) * 100) : 0}%`,
-        fMono(19), p.muted, 'ra');
-      c.bar(MX, my + 30, half, 8, m.valor / maxModel, p.blue);
-      my += 52;
+    const gap = 16;
+    const colW = (CW - gap * (items.length - 1)) / items.length;
+    const h = 118;
+    items.forEach((item, i) => {
+      const x = MX + i * (colW + gap);
+      c.rrect(x, y, colW, h, 14, p.surface, p.border, 2);
+      c.text(x + colW / 2, y + 14, item.label, fSans(15, 700), p.muted, 'ma');
+      c.text(x + colW / 2, y + 36, item.zh, fSans(15), p.faint, 'ma');
+      c.text(x + colW / 2, y + 56, c.truncate(item.value, fSans(36, 700), colW - 24),
+        fSans(36, 700), item.color || p.text, 'ma');
+      if (item.sub) {
+        c.text(x + colW / 2, y + 96, c.truncate(item.sub, fSans(14), colW - 20),
+          fSans(14), p.faint, 'ma');
+      }
     });
-    const hx = MX + half + 56;
-    const base = y + Math.max(52 * Math.max(models.length, 1), 190) - 34;
+    return y + h + 22;
+  }
+
+  function cardTitle(c, x, y, pt, zh, right) {
+    const p = c.p;
+    c.text(x, y, pt, fSans(17, 700));
+    c.text(x + c.tw(pt, fSans(17, 700)) + 10, y + 2, zh, fSans(13), p.muted);
+    if (right) return right;
+    return null;
+  }
+
+  // 4 KPIs do geral: só rótulo e número, sem descrição (Eric 14/12).
+  // Feito em laranja, meta/programado em azul.
+  function kpiCards(c, y, d) {
+    const p = c.p;
+    const gap = 12;
+    const colW = (CW - gap * 3) / 4;
+    const h = 92;
+    const frac = (i, label, feito, meta, pct) => {
+      const x = MX + i * (colW + gap);
+      c.rrect(x, y, colW, h, 12, p.surface, p.border, 1);
+      c.text(x + colW / 2, y + 12, label, fSans(13, 700), p.muted, 'ma');
+      const f1 = fSans(36, 700);
+      const a = String(feito); const b = String(meta);
+      const totalW = c.tw(a, f1) + c.tw(' / ', f1) + c.tw(b, f1);
+      let tx = x + (colW - totalW) / 2;
+      c.text(tx, y + 32, a, f1, p.orangeText); tx += c.tw(a, f1);
+      c.text(tx, y + 32, ' / ', f1, p.faint); tx += c.tw(' / ', f1);
+      c.text(tx, y + 32, b, f1, p.metaBlue);
+      c.bar(x + 18, y + h - 15, colW - 36, 7, pct, p.orange);
+    };
+    frac(0, 'VIAGENS / META · 车次/目标', d.viagensFeitas, d.viagensMeta, d.pctViagens);
+    frac(1, 'PALETES / PROGRAMADO · 托盘/计划', d.paletesEntregues, d.paletesProgramado, d.pctPaletesEntregues);
+    const x2 = MX + 2 * (colW + gap);
+    c.rrect(x2, y, colW, h, 12, p.surface, p.border, 1);
+    c.text(x2 + colW / 2, y + 12, 'VIAGENS / HORA · 车次/小时', fSans(13, 700), p.muted, 'ma');
+    c.text(x2 + colW / 2, y + 32, d.viagensHoraTxt, fSans(36, 700), p.green, 'ma');
+    c.bar(x2 + 18, y + h - 15, colW - 36, 7, d.viagensHoraPct, p.green);
+    const x3 = MX + 3 * (colW + gap);
+    c.rrect(x3, y, colW, h, 12, p.surface, p.border, 1);
+    c.text(x3 + colW / 2, y + 12, 'LOTES / 批次', fSans(13, 700), p.muted, 'ma');
+    const half = colW / 2;
+    c.vline(x3 + half, y + 38, y + h - 12, p.border);
+    c.text(x3 + half / 2, y + 32, String(d.lotesConcluidos), fSans(34, 700), p.green, 'ma');
+    c.text(x3 + half / 2, y + h - 22, 'CONCLUÍDOS / 已完成', fSans(11, 700), p.green, 'ma');
+    c.text(x3 + half + half / 2, y + 32, String(d.lotesAFazer), fSans(34, 700), p.orangeText, 'ma');
+    c.text(x3 + half + half / 2, y + h - 22, 'A FAZER / 待完成', fSans(11, 700), p.orangeText, 'ma');
+    return y + h + 14;
+  }
+
+  // Meio em 3 colunas simétricas: motoristas (barra), viagens por
+  // hora (barras + acumulado) e anel da meta de viagens.
+  function middleSection(c, y, d) {
+    const p = c.p;
+    const gap = 12;
+    const wDrivers = 388;
+    const wRing = 292;
+    const wHours = CW - wDrivers - wRing - gap * 2;
+    const xD = MX;
+    const xH = MX + wDrivers + gap;
+    const xR = MX + wDrivers + gap + wHours + gap;
+    const drivers = d.drivers || [];
+    const rowH = 46;
+    const hDrivers = 52 + Math.max(1, drivers.length) * rowH + 12;
+    const h = Math.max(374, hDrivers);
+    [ [xD, wDrivers], [xH, wHours], [xR, wRing] ].forEach(([x, w]) =>
+      c.rrect(x, y, w, h, 12, p.surface, p.border, 1));
+
+    cardTitle(c, xD + 18, y + 14, 'MOTORISTAS', '/ 司机');
+    if (!drivers.length) {
+      c.text(xD + 18, y + 52, 'Nenhum motorista assumiu frota.', fSans(15), p.muted);
+      c.text(xD + 18, y + 76, '本班暂无司机接车。', fSans(14), p.faint);
+    }
+    const maxViagens = Math.max(1, ...drivers.map((r) => r.viagensNum || 0));
+    drivers.forEach((r, i) => {
+      const ry = y + 48 + i * rowH;
+      const info = `${r.viagensNum} viagens · ${r.paletes} pal. · ${r.horas}`;
+      const infoW = c.tw(info, fSans(11.5));
+      const nome = c.truncate(r.nome, fSans(12.5, 700), wDrivers - 36 - infoW - 14);
+      c.text(xD + 18, ry, nome, fSans(12.5, 700));
+      if (r.cicloAlerta) {
+        c.text(xD + 18 + c.tw(nome, fSans(12.5, 700)) + 8, ry, `ciclo ${r.ciclo}`,
+          fSans(12, 700), p.red);
+      }
+      c.text(xD + wDrivers - 18, ry + 1, info, fSans(11.5), p.muted, 'ra');
+      c.bar(xD + 18, ry + 22, wDrivers - 36, 7, (r.viagensNum || 0) / maxViagens, p.orange);
+    });
+
+    cardTitle(c, xH + 18, y + 14, 'VIAGENS POR HORA', '/ 按小时车次');
+    const hours = d.hours || [];
+    if (hours.length) {
+      const last = hours[hours.length - 1];
+      c.text(xH + wHours - 18, y + 16, `últ. hora: ${last.label} · ${last.valor}/h`,
+        fSans(12), p.muted, 'ra');
+    }
+    c.rrect(xH + 18, y + 44, 14, 14, 4, p.orange);
+    c.text(xH + 40, y + 43, 'quantidade/hora', fSans(13), p.muted);
+    const legW = c.tw('quantidade/hora', fSans(13));
+    c.dot(xH + 58 + legW, y + 51, 7, p.amber);
+    c.text(xH + 72 + legW, y + 43, 'acumulado', fSans(13), p.muted);
+    const chartX = xH + 34;
+    const chartW = wHours - 68;
+    const base = y + h - 44;
+    const top = y + 96;
     if (!hours.length) {
-      c.text(hx, y, 'Sem viagens registradas.', fSans(19), p.muted);
-      c.text(hx, y + 26, '暂无车次记录。', fSans(17), p.faint);
+      c.text(chartX, top + 24, 'Sem viagens registradas.', fSans(15), p.muted);
+      c.text(chartX, top + 48, '暂无车次记录。', fSans(14), p.faint);
     } else {
-      const maxV = Math.max(1, ...hours.map((h) => h.valor));
-      const bw = half / hours.length;
-      hours.forEach((h, i) => {
-        const bh = Math.max(6, Math.round(150 * (h.valor / maxV)));
-        const x = hx + i * bw + 6;
-        const col = i === liveIdx ? p.cyan : p.blue;
-        c.rrect(x, base - bh, Math.max(8, bw - 12), bh, 5, col);
-        c.text(x + (bw - 12) / 2, base - bh - 28, String(h.valor), fMono(19, 600),
-          i === liveIdx ? p.cyan : p.text, 'ma');
-        c.text(x + (bw - 12) / 2, base + 8, h.label, fMono(16), p.muted, 'ma');
+      const maxV = Math.max(1, ...hours.map((hh) => hh.valor));
+      const total = hours.reduce((s, hh) => s + hh.valor, 0);
+      const slot = chartW / hours.length;
+      const bw = Math.min(58, slot - 16);
+      let acc = 0;
+      const points = [];
+      hours.forEach((hh, i) => {
+        const cx = chartX + slot * i + slot / 2;
+        const bh = Math.max(8, Math.round((base - top) * (hh.valor / (maxV * 1.15))));
+        c.rrect(cx - bw / 2, base - bh, bw, bh, 7, p.orange);
+        c.text(cx, base - bh - 22, String(hh.valor), fSans(15, 700), p.text, 'ma');
+        c.text(cx, base + 8, hh.label, fSans(13), p.muted, 'ma');
+        acc += hh.valor;
+        const ay = base - Math.round((base - top) * (total ? acc / (total * 1.1) : 0));
+        points.push([cx, ay]);
+      });
+      c.line(chartX, base, chartX + chartW, p.border, 2);
+      c.polyline(points, p.amber, 3);
+      points.forEach(([px, py]) => {
+        c.dot(px, py, 6, p.amber);
+        c.dot(px, py, 2.5, p.surface);
       });
     }
-    y = Math.max(my, base + 44);
-    c.line(MX, y, W - MX);
-    return y + 28;
+
+    c.text(xR + wRing / 2, y + 14, 'CUMPRIMENTO DA META', fSans(16, 700), p.text, 'ma');
+    c.text(xR + wRing / 2, y + 38, '目标完成情况', fSans(13), p.muted, 'ma');
+    const cx = xR + wRing / 2;
+    const cy = y + 66 + (h - 150) / 2;
+    const r = Math.min(92, (h - 180) / 2);
+    c.ring(cx, cy, r, d.pctViagens, p.orange, 26);
+    c.text(cx, cy - 26, `${Math.round((d.pctViagens || 0) * 100)}%`, fSans(44, 700), p.text, 'ma');
+    c.text(cx, y + h - 62, `${d.viagensFeitas} / ${d.viagensMeta} viagens`, fSans(16, 700), p.text, 'ma');
+    c.text(cx, y + h - 38, `paletes enviados: ${d.paletesEntregues}`, fSans(13), p.muted, 'ma');
+    return y + h + 14;
   }
 
-  function driversSection(c, y, rows, parcial) {
+  // Lotes em tabela: status por lote, sem repetir a contagem
+  // concluídos/a fazer acima da tabela (já está no KPI).
+  function lotsTable(c, y, rows) {
     const p = c.p;
-    y = c.section(y, '02 · Motoristas', '司机',
-      'início (disponível) → passagem · 开始（可用）→ 交接' + (parcial ? ' · até agora 截至目前' : ''));
-    if (!rows.length) {
-      c.rrect(MX, y, CW, 76, 12, p.surface, p.border);
-      c.text(MX + 26, y + 14, 'Nenhum motorista assumiu frota neste turno/data.', fSans(20), p.muted);
-      c.text(MX + 26, y + 44, '本班暂无司机接车。', fSans(18), p.faint);
-      return y + 76 + 30;
-    }
+    const rowH = 37;
+    const h = 80 + Math.max(1, rows.length) * rowH + 10;
+    c.rrect(MX, y, CW, h, 12, p.surface, p.border, 1);
+    cardTitle(c, MX + 18, y + 14, 'LOTES DO TURNO', '/ 批次明细');
     const cols = [
-      ['MOTORISTA / FROTA', '司机 / 车辆', MX, 'la'], ['INÍCIO', '开始', 400, 'ma'],
-      ['PASSAGEM', '交接', 520, 'ma'], ['HORAS TRAB.', '工作时长', 660, 'ma'],
-      ['VIAGENS', '车次', 800, 'ma'], ['PALETES', '托盘', 900, 'ma'],
-      ['MÉD/VIAGEM', '单车次平均', 1010, 'ma'], ['CICLO MÉD.', '平均周期', W - MX, 'ra']
+      ['LOTE', MX + 18, 'la'], ['MODELO', MX + 248, 'la'],
+      ['PISO / META', MX + 392, 'la'], ['FALTA', MX + 532, 'la'],
+      ['STATUS', MX + 650, 'ma'], ['PROGRESSO', MX + 828, 'la']
     ];
-    cols.forEach(([label, zh, x, anch]) => {
-      c.text(x, y, label, fMono(14, 600), p.faint, anch);
-      c.text(x, y + 19, zh, fSans(15), p.faint, anch);
+    cols.forEach(([label, x, anch]) => c.text(x, y + 46, label, fSans(12, 700), p.faint, anch));
+    c.line(MX + 18, y + 68, W - MX - 18, p.border);
+    if (!rows.length) {
+      c.text(MX + 18, y + 82, 'Nenhum lote no filtro selecionado. · 所选条件下暂无批次。',
+        fSans(15), p.muted);
+    }
+    rows.forEach((r, i) => {
+      const ry = y + 76 + i * rowH;
+      const done = r.isDone || r.finalizado;
+      c.text(MX + 18, ry + 6, c.truncate(r.label, fSans(16, 700), 216), fSans(16, 700));
+      c.text(MX + 248, ry + 7, r.model, fSans(15), p.muted);
+      c.text(MX + 392, ry + 7, `${r.enviado}/${r.meta}`, fSans(15), p.text);
+      c.text(MX + 532, ry + 7, String(r.saldo), fSans(15, 700), r.saldo ? p.orangeText : p.green);
+      const status = done ? 'FINALIZADO' : (r.enviado > 0 ? 'ANDAMENTO' : 'PENDENTE');
+      c.rrect(MX + 574, ry + 3, 152, 27, 14, done ? p.doneBg : p.doingBg);
+      c.text(MX + 650, ry + 9, status, fSans(12, 700), done ? p.green : p.orangeText, 'ma');
+      c.text(MX + 828, ry + 7, r.pctTxt, fSans(15, 700), done ? p.green : p.orangeText);
+      c.bar(MX + 892, ry + 13, W - MX - 18 - (MX + 892), 8, r.pct, done ? p.green : p.orange);
+      if (i < rows.length - 1) c.line(MX + 18, ry + rowH - 3, W - MX - 18, p.border);
     });
-    y += 46;
-    c.line(MX, y, W - MX);
-    const rowH = rows.length > 8 ? 64 : 76;
-    rows.forEach((r) => {
-      y += 12;
-      c.text(MX, y, c.truncate(r.nome, fSans(21, 700), 330), fSans(21, 700));
-      c.text(MX, y + 28, c.truncate(r.frota, fSans(17), 330), fSans(17), p.muted);
-      const marco = (v, x) => {
-        if (v === '—') c.text(x, y + 8, v, fMono(21, 600), p.cyan, 'ma');
-        else if (v === 'sem registro') c.text(x, y + 11, v, fSans(15), p.faint, 'ma');
-        else c.text(x, y + 8, v, fMono(21, 600), p.text, 'ma');
-      };
-      marco(r.inicio, 400);
-      marco(r.passagem, 520);
-      c.text(660, y + 8, r.horas, fMono(21, 600), p.text, 'ma');
-      c.text(800, y + 8, r.viagens, fMono(21, 600), p.text, 'ma');
-      c.text(900, y + 8, String(r.paletes), fMono(21, 600), p.text, 'ma');
-      c.text(1010, y + 8, r.mediaViagem, fMono(21, 600), p.text, 'ma');
-      c.text(W - MX, y + 8, r.ciclo, fMono(20, 600), r.cicloAlerta ? p.red : p.text, 'ra');
-      if (r.obs) {
-        c.text(400, y + 36, c.truncate(`${r.obs} · ${r.obsZh || ''}`, fSans(17), CW - 360),
-          fSans(17), p.amber);
-      }
-      y += rowH;
-      c.line(MX, y, W - MX);
-    });
-    y += 16;
-    // Parcial (em andamento): sem aviso de passagem — o topo já sinaliza.
-    const nota = parcial
-      ? ''
-      : 'Horas trabalhadas = passagem − início (quando ficou disponível com a frota) · Méd/viagem = horas trabalhadas ÷ viagens concluídas · Ciclo médio = etapas reais da viagem (SLA 50 min). "Sem registro" = marco não gravado, nunca estimado.';
-    const notaZh = parcial
-      ? ''
-      : '工作时长 = 交接 − 开始（接车可用时）· 单车次平均 = 工作时长 ÷ 已完成车次 · 平均周期 = 实际各阶段时长（标准50分钟）。"sem registro"表示未记录，绝不估算。';
-    if (nota) c.wrap(nota, fSans(17), CW).forEach((ln) => { c.text(MX, y, ln, fSans(17), p.muted); y += 24; });
-    if (notaZh) c.wrap(notaZh, fSans(16), CW).forEach((ln) => { c.text(MX, y, ln, fSans(16), p.faint); y += 23; });
-    return y + 18;
+    return y + h + 14;
   }
 
-  function lotsSection(c, y, rows) {
-    const p = c.p;
-    y = c.section(y, '03 · Lotes', '批次',
-      'meta · enviado · saldo · falta receber / 目标 · 已发 · 待发 · 待收货');
-    if (!rows.length) {
-      c.rrect(MX, y, CW, 76, 12, p.surface, p.border);
-      c.text(MX + 26, y + 14, 'Nenhum lote no filtro selecionado.', fSans(20), p.muted);
-      c.text(MX + 26, y + 44, '所选条件下暂无批次。', fSans(18), p.faint);
-      return y + 76 + 30;
-    }
-    const cols = [
-      ['LOTE / MODELO', '批次 / 车型', MX, 'la'], ['META', '目标', 470, 'ma'],
-      ['ENVIADO', '已发', 580, 'ma'], ['SALDO', '待发', 690, 'ma'],
-      ['FALTA RECEBER', '待收货', 850, 'ma'], ['PROGRESSO', '进度', W - MX, 'ra']
-    ];
-    cols.forEach(([label, zh, x, anch]) => {
-      c.text(x, y, label, fMono(14, 600), p.faint, anch);
-      c.text(x, y + 19, zh, fSans(15), p.faint, anch);
-    });
-    y += 44;
-    c.line(MX, y, W - MX);
-    rows.forEach((r) => {
-      y += 12;
-      const alerta = r.pct < 0.5 && r.saldo > 0;
-      if (alerta) c.rrect(MX - 14, y - 4, 6, 48, 3, p.red);
-      c.text(MX, y + 4, c.truncate(r.lote, fSans(20, 700), 400), fSans(20, 700),
-        alerta ? p.red : p.text);
-      c.text(470, y + 5, String(r.meta), fMono(20), p.text, 'ma');
-      c.text(580, y + 5, String(r.enviado), fMono(20, 600), p.text, 'ma');
-      c.text(690, y + 5, String(r.saldo), fMono(20, 600), r.saldo ? p.red : p.muted, 'ma');
-      c.text(850, y + 5, String(r.faltaReceber), fMono(20),
-        r.faltaReceber ? p.amber : p.muted, 'ma');
-      c.bar(940, y + 12, 170, 9, r.pct, alerta ? p.red : p.blue);
-      c.text(W - MX, y + 3, r.pctTxt, fMono(20, 600), p.text, 'ra');
-      y += 48;
-      c.line(MX, y, W - MX);
-    });
-    return y + 30;
-  }
-
-  // Avarias do turno: só descrição gravada (foto foi só para o
-  // WhatsApp). Sem avaria, a seção some — relatório limpo não ganha
-  // bloco vazio; com avaria, ela aparece antes das observações.
-  function avariasSection(c, y, rows) {
+  function avariasCard(c, y, rows) {
     const list = Array.isArray(rows) ? rows : [];
     if (!list.length) return y;
     const p = c.p;
-    const totalQtd = list.reduce((s, r) => s + (Number(r.quantidade) || 0), 0);
-    y = c.section(y, '04 · Avarias do turno', '本班损坏记录',
-      `${list.length} registro(s) · ${totalQtd} unidade(s) avariada(s) · ${list.length}条记录 · 损坏${totalQtd}件`);
-    list.forEach((r) => {
-      const titulo = `${r.nome_lote} · ${r.modelo_base} — ${r.componente} · ${r.quantidade} un.`;
-      const tituloZh = `${r.nome_lote}批次 · ${r.modelo_base} — ${r.componenteZh || ''} · ${r.quantidade}件`;
-      const descLines = c.wrap(r.descricao || '', fSans(20), CW - 250);
-      const descZhLines = r.descricaoZh ? c.wrap(r.descricaoZh, fSans(18), CW - 250) : [];
-      const h = Math.max(76, 40 + descLines.length * 27 + descZhLines.length * 25);
-      c.rrect(MX, y, 6, h - 14, 3, p.red);
-      c.text(MX + 22, y + 2, r.hora || '', fMono(19, 600), p.muted);
-      c.text(MX + 110, y, c.truncate(titulo, fSans(21, 700), CW - 110), fSans(21, 700));
-      let ty = y + 34;
-      descLines.forEach((ln) => { c.text(MX + 110, ty, ln, fSans(20)); ty += 27; });
-      descZhLines.forEach((ln) => { c.text(MX + 110, ty, ln, fSans(18), p.muted); ty += 25; });
-      if (r.operador) c.text(W - MX, y + 2, c.truncate(r.operador, fSans(17), 300), fSans(17), p.faint, 'ra');
-      y += h;
-      c.line(MX, y, W - MX);
-      y += 14;
+    const blocks = list.map((r) => {
+      const titulo = `${r.hora || ''} · ${r.nome_lote} · ${r.modelo_base} — ${r.componente} · ${r.quantidade} un.`;
+      const lines = c.wrap(r.descricao || '', fSans(17), CW - 44);
+      const zhLines = r.descricaoZh ? c.wrap(r.descricaoZh, fSans(15), CW - 44) : [];
+      return { titulo, lines, zhLines, h: 30 + lines.length * 24 + zhLines.length * 22 };
     });
-    return y + 16;
+    const h = 64 + blocks.reduce((s, b) => s + b.h, 0) + 12;
+    c.rrect(MX, y, CW, h, 12, p.surface, p.border, 1);
+    cardTitle(c, MX + 18, y + 14, 'AVARIAS DO TURNO', '/ 本班损坏记录');
+    let ty = y + 58;
+    blocks.forEach((b) => {
+      c.text(MX + 22, ty, c.truncate(b.titulo, fSans(17, 700), CW - 44), fSans(17, 700), p.red);
+      ty += 28;
+      b.lines.forEach((ln) => { c.text(MX + 22, ty, ln, fSans(17)); ty += 24; });
+      b.zhLines.forEach((ln) => { c.text(MX + 22, ty, ln, fSans(15), p.muted); ty += 22; });
+      ty += 2;
+    });
+    return y + h + 18;
   }
 
-  function observationsSection(c, y, items, editable) {
+  // Observações curtas + complemento em metades iguais. Atraso cita
+  // frota/tempo, nunca o motorista (privacidade, Eric 14/12).
+  function bottomCards(c, y, items, editable) {
     const p = c.p;
-    y = c.section(y, '05 · Observações automáticas da operação', '自动运行备注',
-      items.length ? `${items.length} registro(s) automático(s) · ${items.length}条自动记录` : 'automáticas · 自动');
-    if (!items.length) {
-      c.rrect(MX, y, CW, 76, 12, p.surface, p.border);
-      c.text(MX + 26, y + 14, 'Sem observações automáticas neste turno — ocorrências e atrasos entram aqui sozinhos.',
-        fSans(20), p.muted);
-      c.text(MX + 26, y + 44, '本班暂无自动记录的备注。', fSans(18), p.faint);
-      y += 76 + 22;
-    } else {
-      const tagColor = {
-        'OCORRÊNCIA': p.amber, 'ATRASO': p.red, 'ESTOQUE': p.amber,
-        'FROTA': p.cyan, 'LOTE': p.amber, 'RITMO': p.cyan
-      };
-      items.forEach((it) => {
-        const lines = c.wrap(it.texto, fSans(20), CW - 250);
-        const zhLines = c.wrap(it.textoZh || '', fSans(18), CW - 250);
-        const h = Math.max(64, 14 + lines.length * 27 + zhLines.length * 25);
-        c.text(MX, y + 4, it.hora || 'auto', fMono(19, 600), p.muted);
-        const bw = c.tw(it.tag, fMono(13, 600)) + 20;
-        c.rrect(MX + 78, y + 2, bw, 28, 14, p.chip);
-        c.text(MX + 78 + bw / 2, y + 8, it.tag, fMono(13, 600), tagColor[it.tag] || p.muted, 'ma');
-        c.text(MX + 78, y + 36, it.tagZh || '', fSans(16), p.faint);
-        let ty = y + 2;
-        lines.forEach((ln) => { c.text(MX + 250, ty, ln, fSans(20)); ty += 27; });
-        zhLines.forEach((ln) => { c.text(MX + 250, ty, ln, fSans(18), p.muted); ty += 25; });
-        y += h;
-        c.line(MX, y, W - MX);
-        y += 14;
-      });
-      y += 6;
-    }
-    // 06 · complemento editável (liderança/suporte escreve antes de gerar).
-    c.text(MX, y, '06 · Observações da operação — complemento', fSans(23, 700));
-    const wt = c.tw('06 · Observações da operação — complemento', fSans(23, 700));
-    c.text(MX + wt + 14, y + 3, '运行备注补充', fSans(20), p.muted);
-    y += 42;
+    const gap = 12;
+    const half = (CW - gap) / 2;
+    const innerW = half - 36;
+    const obsBlocks = (items || []).slice(0, 5).map((it) => ({
+      lines: c.wrap(`• ${it.texto}`, fSans(14), innerW),
+      zhLines: it.textoZh ? c.wrap(it.textoZh, fSans(12), innerW) : []
+    }));
+    const obsH = 50 + (obsBlocks.length
+      ? obsBlocks.reduce((s, b) => s + b.lines.length * 20 + b.zhLines.length * 17 + 6, 0)
+      : 42) + 10;
     const texto = (editable && editable.texto) || '';
-    let lines = [];
-    let zhLines = [];
-    let h = 150;
-    if (texto) {
-      lines = c.wrap(texto, fSans(21), CW - 52);
-      zhLines = editable.textoZh ? c.wrap(editable.textoZh, fSans(19), CW - 52) : [];
-      h = 34 + lines.length * 29 + (zhLines.length ? 6 + zhLines.length * 27 : 0) + 40;
+    const compLines = texto ? c.wrap(texto, fSans(14), innerW) : [];
+    const compZh = texto && editable.textoZh ? c.wrap(editable.textoZh, fSans(12), innerW) : [];
+    const compH = 50 + (texto
+      ? compLines.length * 21 + (compZh.length ? 5 + compZh.length * 18 : 0) +
+        (editable.autor ? 22 : 0)
+      : 42) + 10;
+    const h = Math.max(122, obsH, compH);
+    c.rrect(MX, y, half, h, 12, p.surface, p.border, 1);
+    c.rrect(MX + half + gap, y, half, h, 12, p.surface, p.border, 1);
+    cardTitle(c, MX + 18, y + 14, 'OBSERVAÇÕES', '/ 备注');
+    cardTitle(c, MX + half + gap + 18, y + 14, 'COMPLEMENTO DA LIDERANÇA', '/ 补充');
+    let ty = y + 46;
+    if (!obsBlocks.length) {
+      c.text(MX + 18, ty, 'Sem observações automáticas neste turno.', fSans(14), p.muted);
+      c.text(MX + 18, ty + 21, '本班暂无自动记录的备注。', fSans(13), p.faint);
     }
-    if (c.ctx) {
-      c.ctx.strokeStyle = p.blue;
-      c.ctx.lineWidth = 2;
-      c.ctx.setLineDash([12, 8]);
-      c.ctx.strokeRect(MX, y, CW, h);
-      c.ctx.setLineDash([]);
-    }
-    if (texto) {
-      let ty = y + 20;
-      lines.forEach((ln) => { c.text(MX + 26, ty, ln, fSans(21)); ty += 29; });
-      if (zhLines.length) {
-        ty += 6;
-        zhLines.forEach((ln) => { c.text(MX + 26, ty, ln, fSans(19), p.muted); ty += 27; });
-      }
-      if (editable.autor) c.text(MX + 26, y + h - 36, editable.autor, fSans(17), p.faint);
+    obsBlocks.forEach((b) => {
+      b.lines.forEach((ln) => { c.text(MX + 18, ty, ln, fSans(14)); ty += 20; });
+      b.zhLines.forEach((ln) => { c.text(MX + 18, ty, ln, fSans(12), p.muted); ty += 17; });
+      ty += 6;
+    });
+    const cx = MX + half + gap + 18;
+    let cy = y + 46;
+    if (!texto) {
+      c.text(cx, cy, 'Sem complemento registrado neste turno.', fSans(14), p.faint);
+      c.text(cx, cy + 21, '本班暂未填写补充备注。', fSans(13), p.faint);
     } else {
-      c.text(MX + 26, y + 22, 'Sem complemento registrado pela liderança/suporte neste turno.',
-        fSans(20), p.faint);
-      c.text(MX + 26, y + 54, '本班领导/支持暂未填写补充备注。', fSans(18), p.faint);
-      c.line(MX + 26, y + 102, W - MX - 26);
-      c.line(MX + 26, y + 136, W - MX - 26);
+      compLines.forEach((ln) => { c.text(cx, cy, ln, fSans(14)); cy += 21; });
+      if (compZh.length) {
+        cy += 5;
+        compZh.forEach((ln) => { c.text(cx, cy, ln, fSans(12), p.muted); cy += 18; });
+      }
+      if (editable.autor) {
+        c.text(cx, y + h - 28, c.truncate(editable.autor, fSans(12), innerW), fSans(12), p.faint);
+      }
     }
-    return y + h + 30;
+    return y + h + 14;
   }
 
   function footer(c, y, lines) {
     const p = c.p;
-    c.line(MX, y, W - MX, null, 2);
-    y += 22;
     lines.forEach(([pt, zh]) => {
-      c.text(MX, y, c.truncate(pt, fSans(19), CW), fSans(19), p.muted);
-      y += 27;
-      c.text(MX, y, c.truncate(zh, fSans(17), CW - 340), fSans(17), p.faint);
-      y += 32;
+      c.text(MX, y, c.truncate(pt, fSans(13), CW - 320), fSans(13), p.muted);
+      c.text(W - MX, y, zh, fSans(12), p.faint, 'ra');
+      y += 20;
     });
-    c.text(W - MX, y - 32, 'BYD · LOGÍSTICA INDUSTRIAL · 工业物流', fSans(15, 700), p.faint, 'ra');
-    return y + 30;
+    return y + 14;
   }
 
   function drawGeneral(c, d) {
     if (c.ctx) { c.ctx.fillStyle = c.p.bg; c.ctx.fillRect(0, 0, W, d.altura || 4200); }
     let y = header(c, d);
-    y = heroRosca(c, y, d);
-    y = kpiRuler(c, y, d.kpis);
-    y = modelsAndHours(c, y, d.models, d.hours, d.liveIdx);
-    y = driversSection(c, y, d.drivers, d.parcial);
-    y = lotsSection(c, y, d.lots);
-    y = avariasSection(c, y, d.avarias);
-    y = observationsSection(c, y, d.observations, d.editable);
+    y = kpiCards(c, y, d);
+    y = middleSection(c, y, d);
+    y = lotsTable(c, y, d.lots);
+    y = avariasCard(c, y, d.avarias);
+    y = bottomCards(c, y, d.observations, d.editable);
     y = footer(c, y, d.footer);
     return y;
   }
