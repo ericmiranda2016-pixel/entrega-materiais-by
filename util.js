@@ -877,6 +877,7 @@
     var confirmadasSemCiclo = [];
     var confirmacoesSemCiclo = normalizarConfirmacoesSemCiclo(options.confirmacoesSemCiclo || []);
     var confirmacoesDuplaSemCiclo = normalizarConfirmacoesDuplaSemCiclo(options.confirmacoesDuplaSemCiclo || []);
+    var vinculosCicloLancamento = normalizarVinculosCicloLancamento(options.vinculosCicloLancamento || []);
     var aguardando = [];
     var semDados = [];
     var apoioConferidos = 0;
@@ -989,6 +990,43 @@
       }
       var entrega2 = ciclosPorId.get(c.id + '-E2');
       if (entrega2) paresCiclosDupla.push({ baseId: c.id, base: c, entrega2: entrega2 });
+    });
+    // Vinculo manual ciclo x lancamento antecipado (Eric 15/12):
+    // a lideranca casa a correcao com o lancamento que o operador
+    // ja fez. Nao cria apontamento: viagem/paletes/material ja
+    // contam uma vez pelo lancamento; aqui so fecha a conferencia.
+    // Vinculo invalido/divergente e ignorado (volta a pendencia),
+    // nunca amarra por chute.
+    vinculosCicloLancamento.forEach(function (vinculo) {
+      var cicloVinculo = ciclosPorId.get(vinculo.cicloId);
+      var viagemVinculo = viagensConferiveis.find(function (v) { return v.id === vinculo.viagemId; });
+      if (!cicloVinculo || !viagemVinculo || cicloVinculo.apoio ||
+          /-E2$/.test(cicloVinculo.id) || ciclosPorId.has(cicloVinculo.id + '-E2') ||
+          viagemVinculo.correcao || viagemVinculo.duasEntregas ||
+          viagemVinculo.cicloMarcador ||
+          ciclosPreAmarrados.has(cicloVinculo.id) ||
+          viagensPreAmarradas.has(viagemVinculo.id) ||
+          cicloVinculo.frota !== viagemVinculo.frota ||
+          cicloVinculo.turno !== viagemVinculo.turno ||
+          cicloVinculo.dataRef !== viagemVinculo.dataRef ||
+          !motoristaCompativelVinculo(cicloVinculo.motorista, viagemVinculo.motorista) ||
+          (vinculo.frota && normFrota(vinculo.frota) !== cicloVinculo.frota) ||
+          (vinculo.turno && normTurn(vinculo.turno) !== cicloVinculo.turno) ||
+          (vinculo.dataRef && vinculo.dataRef !== cicloVinculo.dataRef)) return;
+      viagensPreAmarradas.add(viagemVinculo.id);
+      ciclosPreAmarrados.add(cicloVinculo.id);
+      if (cicloVinculo.status === 'CONCLUIDA') {
+        pares.push({
+          ciclo: cicloVinculo, viagem: viagemVinculo,
+          distanciaMs: Math.abs(viagemVinculo.horarioMs - cicloVinculo.fimMs),
+          confianca: 'alta', vinculoAntecipado: vinculo
+        });
+      } else {
+        aguardando.push({
+          tipo: 'viagem_ciclo_em_curso', viagem: viagemVinculo,
+          ciclo: cicloVinculo, vinculoAntecipado: vinculo
+        });
+      }
     });
     // Dupla confirmada pelo motorista: um lancamento normal unico
     // amarra no par base+E2. As duas entregas conferem/aguardam
@@ -1359,6 +1397,56 @@
         return;
       }
       pendencias.push(pendenciaCiclo(c));
+    });
+    // Candidatos a casar com lancamento antecipado: os dois lados
+    // ja estao pendentes (nao conferiram na janela normal, ex.:
+    // operador lancou bem antes e o motorista demorou a iniciar).
+    // Mesmo turno/data/frota e motorista compativel; lancamento
+    // depois do fim do ciclo (+60 min) nao e antecipado. A escolha
+    // e manual da lideranca com horario/material na tela — com
+    // mais de um candidato, nenhum e escolhido automaticamente.
+    function candidatoVinculo(cicloPend, viagemPend) {
+      if (!cicloPend || !viagemPend || cicloPend.apoio ||
+          /-E2$/.test(cicloPend.id || '') || ciclosPorId.has((cicloPend.id || '') + '-E2')) return false;
+      var v = viagemPend.viagem || viagemPend;
+      if (!v || v.correcao || v.duasEntregas || v.cicloMarcador) return false;
+      var limiteMs = (cicloPend.fimMs !== null && cicloPend.fimMs !== undefined
+        ? cicloPend.fimMs : cicloPend.inicioMs);
+      return cicloPend.frota === v.frota && cicloPend.turno === v.turno &&
+        cicloPend.dataRef === v.dataRef &&
+        motoristaCompativelVinculo(cicloPend.motorista, v.motorista) &&
+        limiteMs !== null && limiteMs !== undefined &&
+        v.horarioMs <= limiteMs + JANELA_DEPOIS;
+    }
+    var lancamentosPendentes = pendencias.filter(function (p) {
+      return p.tipo === 'lancamento_sem_ciclo';
+    });
+    pendencias.forEach(function (pend) {
+      if ((pend.tipo === 'ciclo_sem_lancamento' || pend.tipo === 'ambiguo') && pend.ciclo) {
+        var candidatos = lancamentosPendentes
+          .filter(function (lp) { return candidatoVinculo(pend.ciclo, lp); })
+          .map(function (lp) { return lp.viagem; });
+        (pend.candidatos || []).forEach(function (v) {
+          if (candidatoVinculo(pend.ciclo, v) &&
+              !candidatos.some(function (c) { return c.id === v.id; })) candidatos.push(v);
+        });
+        candidatos.sort(function (a, b) {
+          return Math.abs(a.horarioMs - (pend.inicioMs || pend.horarioMs || 0)) -
+            Math.abs(b.horarioMs - (pend.inicioMs || pend.horarioMs || 0));
+        });
+        pend.candidatosAntecipados = candidatos;
+        if (candidatos.length) {
+          pend.motivo += ' Há lançamento antecipado compatível do operador — casar com ele sem lançar material de novo.';
+        }
+      }
+      if (pend.tipo === 'lancamento_sem_ciclo') {
+        pend.candidatosCiclos = pendencias
+          .filter(function (cp) {
+            return (cp.tipo === 'ciclo_sem_lancamento' || cp.tipo === 'ambiguo') &&
+              cp.ciclo && candidatoVinculo(cp.ciclo, pend);
+          })
+          .map(function (cp) { return cp.ciclo; });
+      }
     });
     var pendenciasVistas = new Set();
     pendencias = pendencias.filter(function (pend) {
@@ -2143,6 +2231,68 @@
     atual.push(novo);
     return { lista: atual, existente: null, adicionada: true };
   }
+  // Motorista compativel para vinculo manual: primeiro nome igual
+  // e sobrenome nao divergente. Nome curto do operador ('ANDRE')
+  // casa com o completo do ciclo ('ANDRE SANTOS'); homonimo com
+  // sobrenome diferente ('ANDRE SILVA') NAO casa.
+  function motoristaCompativelVinculo(a, b) {
+    var ta = normNomeChave(a).split(' ').filter(Boolean);
+    var tb = normNomeChave(b).split(' ').filter(Boolean);
+    if (!ta.length || !tb.length || ta[0] !== tb[0]) return false;
+    var menor = Math.min(ta.length, tb.length);
+    for (var i = 1; i < menor; i += 1) {
+      if (ta[i] !== tb[i]) return false;
+    }
+    return true;
+  }
+  /* Vinculo ciclo x lancamento antecipado (Eric 15/12): correcao
+     da viagem do motorista casando com o lancamento que o operador
+     ja fez, sem duplicar material/paletes/viagem. Mora em
+     config_frota (vinculos_ciclo_lancamento), auditoria de quem
+     casou; unico por ciclo E por viagem. */
+  function normalizarVinculosCicloLancamento(lista) {
+    var porCiclo = {};
+    var viagensVistas = {};
+    (Array.isArray(lista) ? lista : []).forEach(function (v) {
+      if (!v || !(v.cicloId || v.Ciclo_Id) || !(v.viagemId || v.ID_Viagem)) return;
+      var cicloId = String(v.cicloId || v.Ciclo_Id).trim();
+      var viagemId = String(v.viagemId || v.ID_Viagem).trim();
+      if (!cicloId || !viagemId || /[\s\[\]:]/.test(cicloId) ||
+          porCiclo[cicloId] || viagensVistas[viagemId]) return;
+      viagensVistas[viagemId] = true;
+      porCiclo[cicloId] = {
+        id: String(v.id || ('VINC-' + cicloId)),
+        cicloId: cicloId,
+        viagemId: viagemId,
+        frota: normFrota(v.frota || v.Frota),
+        motorista: normNome(v.motorista || v.Motorista),
+        turno: String(v.turno || v.Turno || ''),
+        dataRef: String(v.dataRef || v.Data_Ref || ''),
+        vinculadoPor: String(v.vinculadoPor || ''),
+        matriculaVinculadoPor: String(v.matriculaVinculadoPor || ''),
+        vinculadoEm: String(v.vinculadoEm || ''),
+        motivo: String(v.motivo || '')
+      };
+    });
+    return Object.values(porCiclo);
+  }
+  function mesclarVinculoCicloLancamento(lista, vinculo) {
+    var atual = normalizarVinculosCicloLancamento(lista);
+    var novo = normalizarVinculosCicloLancamento([vinculo])[0];
+    if (!novo) return { lista: atual, existente: null, adicionada: false, conflito: null };
+    var existente = atual.find(function (v) { return v.cicloId === novo.cicloId; });
+    if (existente) {
+      return existente.viagemId === novo.viagemId
+        ? { lista: atual, existente: existente, adicionada: false, conflito: null }
+        : { lista: atual, existente: null, adicionada: false, conflito: existente };
+    }
+    var conflitoViagem = atual.find(function (v) { return v.viagemId === novo.viagemId; });
+    if (conflitoViagem) {
+      return { lista: atual, existente: null, adicionada: false, conflito: conflitoViagem };
+    }
+    atual.push(novo);
+    return { lista: atual, existente: null, adicionada: true, conflito: null };
+  }
   function normalizarConfirmacoesDuplaSemCiclo(lista) {
     var porGrupo = {};
     (Array.isArray(lista) ? lista : []).forEach(function (c) {
@@ -2439,6 +2589,9 @@
     normalizarCorrecoes: normalizarCorrecoes,
     normalizarConfirmacoesSemCiclo: normalizarConfirmacoesSemCiclo,
     mesclarConfirmacaoSemCiclo: mesclarConfirmacaoSemCiclo,
+    motoristaCompativelVinculo: motoristaCompativelVinculo,
+    normalizarVinculosCicloLancamento: normalizarVinculosCicloLancamento,
+    mesclarVinculoCicloLancamento: mesclarVinculoCicloLancamento,
     normalizarConfirmacoesDuplaSemCiclo: normalizarConfirmacoesDuplaSemCiclo,
     mesclarConfirmacaoDuplaSemCiclo: mesclarConfirmacaoDuplaSemCiclo,
     parseMarcadorCiclo: parseMarcadorCiclo,

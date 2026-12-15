@@ -268,13 +268,21 @@ const Cockpit = (() => {
       return window.Util.normalizarConfirmacoesDuplaSemCiclo(cfg?.confirmacoes_dupla_sem_ciclo || []);
     } catch (_) { return []; }
   }
+  function vinculosCicloLancamento() {
+    try {
+      const cfg = (typeof DB !== 'undefined' && DB.getCachedConfigFrota)
+        ? DB.getCachedConfigFrota() : null;
+      return window.Util.normalizarVinculosCicloLancamento(cfg?.vinculos_ciclo_lancamento || []);
+    } catch (_) { return []; }
+  }
   function conferenciaViagens(dayRecords, targetDate, targetShift) {
     const filters = getFilters();
     return window.Util.conferirViagens(dayRecords, cachedCiclos(), {
       targetDate: targetDate || filters.targetDate,
       targetShift: targetShift || filters.targetShift,
       confirmacoesSemCiclo: confirmacoesSemCiclo(),
-      confirmacoesDuplaSemCiclo: confirmacoesDuplaSemCiclo()
+      confirmacoesDuplaSemCiclo: confirmacoesDuplaSemCiclo(),
+      vinculosCicloLancamento: vinculosCicloLancamento()
     });
   }
   function pendenciasViagens(dayRecords, targetDate, targetShift) {
@@ -300,6 +308,37 @@ const Cockpit = (() => {
       showToast(isNetworkError(err)
         ? 'Sem internet: confirmação ficou na fila do aparelho e será enviada ao reconectar.'
         : `Não consegui confirmar: ${String((err && err.message) || err || 'erro desconhecido')}`);
+    } finally {
+      confirmarSemCicloBusy = false;
+      try { await DB.sincronizarLeitura(); } catch (_) {}
+      render();
+    }
+  }
+  async function handleVincularAntecipado(pendencia, viagemId, cicloId) {
+    if (!pendencia || confirmarSemCicloBusy || !canCloseShift()) return;
+    const cand = (pendencia.candidatosAntecipados || []).find((c) => c.id === viagemId);
+    const ciclo = (pendencia.candidatosCiclos || []).find((c) => c.id === cicloId);
+    const paletes = cand ? cand.paletes : pendencia.paletes;
+    const horarioMs = cand ? cand.horarioMs : pendencia.horarioMs;
+    const horaTxt = horarioMs
+      ? window.Util.formatarDataHora(new Date(horarioMs), { hour: '2-digit', minute: '2-digit' }) : '';
+    if (!window.confirm(`Casar o ciclo da frota ${pendencia.frota} com o lançamento antecipado${horaTxt ? ' das ' + horaTxt : ''} (${paletes} paletes)?\n\nNenhum material novo será lançado: viagem e paletes contam uma vez só, pelo lançamento antecipado.`)) return;
+    confirmarSemCicloBusy = true;
+    try {
+      const res = await DB.sendOrQueue({
+        action: 'vincular_ciclo_lancamento',
+        Ciclo_Id: cicloId || pendencia.cicloId,
+        ID_Viagem: viagemId || pendencia.viagemId,
+        Frota: pendencia.frota,
+        Motorista: (ciclo && ciclo.motorista) || pendencia.motorista,
+        Turno: pendencia.turno,
+        Data_Ref: pendencia.dataRef
+      });
+      showToast(res?.mensagem || 'Ciclo casado com o lançamento antecipado.');
+    } catch (err) {
+      showToast(isNetworkError(err)
+        ? 'Sem internet: o vínculo ficou na fila do aparelho e será enviado ao reconectar.'
+        : `Não consegui casar: ${String((err && err.message) || err || 'erro desconhecido')}`);
     } finally {
       confirmarSemCicloBusy = false;
       try { await DB.sincronizarLeitura(); } catch (_) {}
@@ -352,14 +391,21 @@ const Cockpit = (() => {
     }
     const podeAgir = canCloseShift();
     const itens = pendencias.map((pend) => {
+      const vinculos = !podeAgir ? ''
+        : (pend.candidatosAntecipados || []).map((cand) =>
+            ` <button type="button" class="button button-primary" data-pendencia-acao="vincular-antecipado" data-pendencia-chave="${escapeHtml(pend.chave)}" data-pendencia-viagem="${escapeHtml(cand.id)}">Casar com lançamento antecipado ${escapeHtml(window.Util.formatarDataHora(new Date(cand.horarioMs), { hour: '2-digit', minute: '2-digit' }))} · ${cand.paletes} paletes</button>`).join('')
+          + (pend.candidatosCiclos || []).map((ciclo) =>
+            ` <button type="button" class="button button-primary" data-pendencia-acao="vincular-antecipado" data-pendencia-chave="${escapeHtml(pend.chave)}" data-pendencia-ciclo="${escapeHtml(ciclo.id)}">Casar com ciclo de ${escapeHtml(ciclo.motorista || 'motorista')}</button>`).join('');
       const acao = !podeAgir ? ''
         : pend.tipo === 'ciclo_sem_lancamento'
-          ? ` <button type="button" class="button button-primary" data-pendencia-acao="lancar" data-pendencia-chave="${escapeHtml(pend.chave)}">Lançar agora</button>`
-          : pend.tipo === 'dupla_sem_ciclo'
-            ? ` <button type="button" class="button button-primary" data-pendencia-acao="confirmar-dupla-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
-            : pend.tipo === 'lancamento_sem_ciclo'
-              ? ` <button type="button" class="button button-ghost" data-pendencia-acao="confirmar-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar execução sem ciclo</button>`
-              : '';
+          ? `${vinculos} <button type="button" class="button button-ghost" data-pendencia-acao="lancar" data-pendencia-chave="${escapeHtml(pend.chave)}">Lançar agora</button>`
+          : pend.tipo === 'ambiguo'
+            ? vinculos
+            : pend.tipo === 'dupla_sem_ciclo'
+              ? ` <button type="button" class="button button-primary" data-pendencia-acao="confirmar-dupla-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
+              : pend.tipo === 'lancamento_sem_ciclo'
+                ? `${vinculos} <button type="button" class="button button-ghost" data-pendencia-acao="confirmar-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar execução sem ciclo</button>`
+                : '';
       return `<li>${escapeHtml(pend.motivo)}${acao}</li>`;
     }).join('')
       + ambiguidades.map((a) => `<li>${escapeHtml(a.motivo)}</li>`).join('');
@@ -2807,6 +2853,8 @@ const Cockpit = (() => {
             handleConfirmarSemCiclo(pend);
           } else if (btn.dataset.pendenciaAcao === 'confirmar-dupla-sem-ciclo') {
             handleConfirmarDuplaSemCiclo(pend);
+          } else if (btn.dataset.pendenciaAcao === 'vincular-antecipado') {
+            handleVincularAntecipado(pend, btn.dataset.pendenciaViagem, btn.dataset.pendenciaCiclo);
           }
           return;
         }

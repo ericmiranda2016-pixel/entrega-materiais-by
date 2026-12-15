@@ -768,6 +768,7 @@ const DB = (() => {
       correcoes_conferencia: [],
       confirmacoes_sem_ciclo: [],
       confirmacoes_dupla_sem_ciclo: [],
+      vinculos_ciclo_lancamento: [],
       lotes_finalizados: [],
       materiais_finalizados: []
     };
@@ -819,6 +820,11 @@ const DB = (() => {
         catch (_) { base.confirmacoes_dupla_sem_ciclo = window.Util.normalizarConfirmacoesDuplaSemCiclo(doCache('confirmacoes_dupla_sem_ciclo')); }
         return;
       }
+      if (item.chave === 'vinculos_ciclo_lancamento') {
+        try { base.vinculos_ciclo_lancamento = window.Util.normalizarVinculosCicloLancamento(parseListaConfig(item)); }
+        catch (_) { base.vinculos_ciclo_lancamento = window.Util.normalizarVinculosCicloLancamento(doCache('vinculos_ciclo_lancamento')); }
+        return;
+      }
       if (item.chave === 'lotes_finalizados') {
         try { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(parseListaConfig(item)); }
         catch (_) { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(doCache('lotes_finalizados')); }
@@ -862,8 +868,8 @@ const DB = (() => {
       // Cache gravado por versao antiga/corrompido: lista com tipo
       // errado volta ao padrao vazio em vez de quebrar/mentir na tela.
       ['correcoes_conferencia', 'confirmacoes_sem_ciclo',
-        'confirmacoes_dupla_sem_ciclo', 'lotes_finalizados',
-        'materiais_finalizados'].forEach((chave) => {
+        'confirmacoes_dupla_sem_ciclo', 'vinculos_ciclo_lancamento',
+        'lotes_finalizados', 'materiais_finalizados'].forEach((chave) => {
         if (!Array.isArray(base[chave])) base[chave] = [];
       });
       if (base.governanca && (typeof base.governanca !== 'object' || Array.isArray(base.governanca))) {
@@ -4463,8 +4469,16 @@ const DB = (() => {
           Motorista: r.motorista, Frota: r.frota, Status: r.status,
           Observacao_Auditoria: r.observacao_auditoria
         }));
+        const [leituraVinculosCorr, leituraConfCorr] = await Promise.all([
+          lerConfigFrotaChave('vinculos_ciclo_lancamento'),
+          lerConfigFrotaChave('confirmacoes_sem_ciclo')
+        ]);
         const conf = window.Util.conferirViagens(registrosConf, [ciclo], {
-          targetDate: dataRef, targetShift: turno, toleranciaCicloEmCursoMs: 0
+          targetDate: dataRef, targetShift: turno, toleranciaCicloEmCursoMs: 0,
+          vinculosCicloLancamento: window.Util.normalizarVinculosCicloLancamento(
+            parseConfigFrotaValor('vinculos_ciclo_lancamento', leituraVinculosCorr.valorRaw, [])),
+          confirmacoesSemCiclo: window.Util.normalizarConfirmacoesSemCiclo(
+            parseConfigFrotaValor('confirmacoes_sem_ciclo', leituraConfCorr.valorRaw, []))
         });
         const pendente = (conf.pendencias || []).some((pend) =>
           pend.tipo === 'ciclo_sem_lancamento' && pend.cicloId === cicloId);
@@ -4483,6 +4497,167 @@ const DB = (() => {
           };
         });
         return { ok: true, ...resultadoCorrecao };
+      }
+
+      // Vincular ciclo x lancamento antecipado (Eric 15/12): a
+      // correcao da viagem do motorista casa com o lancamento que
+      // o operador ja fez — NAO cria apontamento, entao material,
+      // paletes e viagem contam uma vez so (pelo lancamento).
+      // So Lideranca/Suporte/Admin, escolha manual; o banco
+      // revalida os dois lados ainda pendentes na mesma
+      // data/turno/frota e motorista compativel (homonimo com
+      // sobrenome divergente nao casa). Idempotente por ciclo e
+      // por viagem sob CAS; conflito vira erro, nunca sobrescreve.
+      if (payload.action === 'vincular_ciclo_lancamento') {
+        assertPermission(
+          session, () => isLeader || isSupport || isAdmin,
+          'Casar ciclo com lançamento antecipado é só para Suporte, Liderança ou Admin Geral.'
+        );
+        const cicloId = assertTextoObrigatorio(payload.Ciclo_Id || payload.cicloId, 'O ciclo do motorista');
+        const viagemId = assertTextoObrigatorio(payload.ID_Viagem || payload.viagemId, 'O lançamento antecipado');
+        if (/[\s\[\]:]/.test(cicloId) || cicloId.endsWith('-E2')) {
+          throw apiError('Ciclo inválido para vínculo com lançamento antecipado.', 'INVALID_INPUT');
+        }
+        const cicloRows = await restRequest(
+          `ciclos_viagens?select=id_viagem,frota,motorista,turno,data_ref,status,inicio_carregamento,saida_rota,chegada_descarga,fim_entrega,fim_retorno,origem,destino&id_viagem=eq.${encodeURIComponent(cicloId)}&limit=1`
+        );
+        const ciclo = Array.isArray(cicloRows) && cicloRows.length ? cicloRows[0] : null;
+        if (!ciclo) throw apiError('Ciclo do motorista não encontrado. Atualize os dados e confira.', 'NOT_FOUND');
+        if (String(ciclo.destino || '').trim().toUpperCase() === 'APOIO') {
+          throw apiError('Viagem de apoio já conta pelo ciclo e não recebe vínculo.', 'INVALID_INPUT');
+        }
+        if (!['EM_CURSO', 'CONCLUIDA'].includes(String(ciclo.status || '').toUpperCase())) {
+          throw apiError('Só ciclo em curso ou concluído casa com lançamento antecipado.', 'INVALID_INPUT');
+        }
+        const turno = assertTurnoDaSessao(session, ciclo.turno);
+        const dataRef = assertDataOperacionalJanela(
+          assertTextoObrigatorio(ciclo.data_ref, 'A data do ciclo'), 'Data do vínculo');
+        const frota = assertTextoObrigatorio(ciclo.frota, 'A frota do ciclo').toUpperCase();
+        const motoristaCiclo = assertTextoObrigatorio(ciclo.motorista, 'O motorista do ciclo').toUpperCase();
+        const lancRows = await restRequest(
+          `apontamentos?select=id_apontamento,id_viagem,data_hora,data_ref,hora_ref,turno,nome_lote,modelo_base,componente,qtd_enviada,motorista,frota,status,observacao_auditoria&id_viagem=eq.${encodeURIComponent(viagemId)}&limit=50`
+        );
+        const lancamentos = (Array.isArray(lancRows) ? lancRows : [])
+          .filter((r) => String(r.status || '').toUpperCase() !== 'ESTORNADO');
+        if (!lancamentos.length) {
+          throw apiError('Lançamento antecipado não encontrado. Atualize os dados e confira.', 'NOT_FOUND');
+        }
+        if (lancamentos.some((r) => turnKey(r.turno) !== turnKey(turno) ||
+            String(r.data_ref || '') !== dataRef ||
+            String(r.frota || '').trim().toUpperCase() !== frota)) {
+          throw apiError('Lançamento antecipado diverge de turno/data/frota do ciclo. Não foi casado.', 'INVALID_INPUT');
+        }
+        const motoristaLanc = String(lancamentos[0].motorista || '').trim().toUpperCase();
+        if (!window.Util.motoristaCompativelVinculo(motoristaCiclo, motoristaLanc)) {
+          throw apiError('Motorista do lançamento diverge do motorista do ciclo. Não foi casado para não creditar a pessoa errada.', 'INVALID_INPUT');
+        }
+        if (lancamentos.some((r) => window.Util.parseMarcadorCiclo(r) ||
+            window.Util.parseMarcador2Entregas(r) ||
+            window.Util.isCorrecaoConferencia({
+              ID_Apontamento: r.id_apontamento, ID_Viagem: r.id_viagem,
+              Observacao_Auditoria: r.observacao_auditoria
+            }))) {
+          throw apiError('Este lançamento já é correção/dupla e não casa como antecipado simples.', 'INVALID_INPUT');
+        }
+        const horarioLancMs = Math.min(...lancamentos
+          .map((r) => new Date(r.data_hora).getTime()).filter(Number.isFinite));
+        const fimCicloMs = new Date(ciclo.fim_entrega || ciclo.fim_retorno ||
+          ciclo.chegada_descarga || ciclo.saida_rota || ciclo.inicio_carregamento).getTime();
+        if (!Number.isFinite(horarioLancMs) || !Number.isFinite(fimCicloMs) ||
+            horarioLancMs > fimCicloMs + 60 * 60000) {
+          throw apiError('Lançamento é posterior ao ciclo: não é o antecipado desta viagem.', 'INVALID_INPUT');
+        }
+        const [apontRows, ciclosRows, leituraVinculos, leituraConf, leituraDupla] =
+          await Promise.all([
+            restRequest(`apontamentos?select=id_apontamento,id_viagem,data_hora,data_ref,hora_ref,turno,nome_lote,modelo_base,componente,qtd_enviada,motorista,frota,status,observacao_auditoria&data_ref=eq.${encodeURIComponent(dataRef)}&turno=eq.${encodeURIComponent(turno)}&frota=eq.${encodeURIComponent(frota)}&limit=1000`),
+            restRequest(`ciclos_viagens?select=id_viagem,frota,motorista,turno,data_ref,status,inicio_carregamento,saida_rota,chegada_descarga,fim_entrega,fim_retorno,origem,destino&data_ref=eq.${encodeURIComponent(dataRef)}&turno=eq.${encodeURIComponent(turno)}&frota=eq.${encodeURIComponent(frota)}&limit=1000`),
+            lerConfigFrotaChave('vinculos_ciclo_lancamento'),
+            lerConfigFrotaChave('confirmacoes_sem_ciclo'),
+            lerConfigFrotaChave('confirmacoes_dupla_sem_ciclo')
+          ]);
+        const vinculosAtuais = window.Util.normalizarVinculosCicloLancamento(
+          parseConfigFrotaValor('vinculos_ciclo_lancamento', leituraVinculos.valorRaw, []));
+        const jaVinculado = vinculosAtuais.find((v) => v.cicloId === cicloId);
+        if (jaVinculado && jaVinculado.viagemId === viagemId) {
+          return { ok: true, jaGravada: true, vinculo: jaVinculado,
+            mensagem: 'Ciclo já estava casado com este lançamento antecipado.' };
+        }
+        if (jaVinculado || vinculosAtuais.some((v) => v.viagemId === viagemId)) {
+          throw apiError('Este ciclo ou lançamento já está casado com outro par. Atualize os dados.', 'DUPLICATE_CYCLE_LAUNCH');
+        }
+        if ((Array.isArray(ciclosRows) ? ciclosRows : [])
+            .some((c) => String(c.id_viagem || '') === `${cicloId}-E2`)) {
+          throw apiError('Ciclo com entrega 2 (dupla) não casa como antecipado simples.', 'INVALID_INPUT');
+        }
+        const registrosConf = (Array.isArray(apontRows) ? apontRows : []).map((r) => ({
+          ID_Apontamento: r.id_apontamento, ID_Viagem: r.id_viagem,
+          DataHora: r.data_hora, Data_Ref: r.data_ref, Hora_Ref: r.hora_ref,
+          Turno: r.turno, Nome_Lote: r.nome_lote, Modelo_Base: r.modelo_base,
+          Componente: r.componente, Qtd_Enviada: r.qtd_enviada,
+          Motorista: r.motorista, Frota: r.frota, Status: r.status,
+          Observacao_Auditoria: r.observacao_auditoria
+        }));
+        const conf = window.Util.conferirViagens(
+          registrosConf, Array.isArray(ciclosRows) ? ciclosRows : [], {
+            targetDate: dataRef, targetShift: turno, toleranciaCicloEmCursoMs: 0,
+            vinculosCicloLancamento: vinculosAtuais,
+            confirmacoesSemCiclo: window.Util.normalizarConfirmacoesSemCiclo(
+              parseConfigFrotaValor('confirmacoes_sem_ciclo', leituraConf.valorRaw, [])),
+            confirmacoesDuplaSemCiclo: window.Util.normalizarConfirmacoesDuplaSemCiclo(
+              parseConfigFrotaValor('confirmacoes_dupla_sem_ciclo', leituraDupla.valorRaw, []))
+          });
+        const jaConferido = (conf.pares || []).some((p) =>
+          p.ciclo && p.ciclo.id === cicloId && p.viagem && p.viagem.id === viagemId);
+        if (jaConferido) {
+          return { ok: true, jaGravada: true,
+            mensagem: 'Ciclo e lançamento já estavam conferidos — nada foi duplicado.' };
+        }
+        const cicloPendente = (conf.pendencias || []).some((pend) =>
+          (pend.tipo === 'ciclo_sem_lancamento' || pend.tipo === 'ambiguo') &&
+          pend.cicloId === cicloId);
+        const lancPendente = (conf.pendencias || []).some((pend) =>
+          (pend.tipo === 'lancamento_sem_ciclo' && pend.viagemId === viagemId) ||
+          (pend.tipo === 'ambiguo' && pend.cicloId === cicloId &&
+            (pend.candidatos || []).some((v) => v.id === viagemId)));
+        if (!cicloPendente || !lancPendente) {
+          throw apiError('Ciclo ou lançamento já conferiu com outro par. Atualize os dados para não duplicar.', 'DUPLICATE_CYCLE_LAUNCH');
+        }
+        const vinculo = {
+          id: `VINC-${cicloId}`,
+          cicloId,
+          viagemId,
+          frota,
+          motorista: motoristaCiclo,
+          turno,
+          dataRef,
+          vinculadoPor: String(session.Nome || '').trim(),
+          matriculaVinculadoPor: String(session.Matricula || ''),
+          vinculadoEm: new Date().toISOString(),
+          motivo: String(payload.Motivo ||
+            'Correção casada com o lançamento antecipado do operador, sem novo material.').slice(0, 240)
+        };
+        const resultado = await atualizarConfigFrota('vinculos_ciclo_lancamento', [], (atualBruto) => {
+          const atual = window.Util.normalizarVinculosCicloLancamento(
+            Array.isArray(atualBruto) ? atualBruto : [])
+            .filter((v) => !v.dataRef || v.dataRef >= dateDaysAgoStr(14))
+            .slice(-500);
+          const { lista, existente, adicionada, conflito } =
+            window.Util.mesclarVinculoCicloLancamento(atual, vinculo);
+          if (conflito) {
+            throw apiError('Este ciclo ou lançamento já foi casado com outro par em outro aparelho.', 'DUPLICATE_CYCLE_LAUNCH');
+          }
+          return {
+            valor: lista.slice(-500),
+            gravar: adicionada,
+            resultado: { jaGravada: !adicionada, vinculo: existente || vinculo }
+          };
+        });
+        return {
+          ok: true, ...resultado,
+          mensagem: resultado.jaGravada
+            ? 'Ciclo já estava casado com este lançamento antecipado.'
+            : 'Ciclo casado com o lançamento antecipado — nenhum material novo foi lançado.'
+        };
       }
 
       // Confirmar execucao sem ciclo (Eric 15/12): lideranca confirma

@@ -1953,7 +1953,8 @@
       const conf = window.Util.conferirViagens(records, ciclos, {
         targetDate: dateRef(), targetShift: currentShift(),
         confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || [],
-        confirmacoesDuplaSemCiclo: cfg.confirmacoes_dupla_sem_ciclo || []
+        confirmacoesDuplaSemCiclo: cfg.confirmacoes_dupla_sem_ciclo || [],
+        vinculosCicloLancamento: cfg.vinculos_ciclo_lancamento || []
       });
       return (conf.pendencias || []).filter((pend) => ['ciclo_sem_lancamento', 'dupla_sem_ciclo'].includes(pend.tipo));
     } catch (_) { return []; }
@@ -1987,7 +1988,7 @@
           ? ' <strong>Correção: Liderança, Suporte ou Admin Geral.</strong>'
           : pend.tipo === 'dupla_sem_ciclo'
             ? ` <button type="button" class="button button-primary" data-confirmar-dupla-pendencia="${escapeHtml(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
-            : ` <button type="button" class="button button-primary" data-lancar-pendencia="${escapeHtml(pend.chave)}">Lançar agora</button>`}
+            : `${(pend.candidatosAntecipados || []).map((cand) => ` <button type="button" class="button button-primary" data-vincular-pendencia="${escapeHtml(pend.chave)}" data-vincular-viagem="${escapeHtml(cand.id)}">Casar com lançamento antecipado ${escapeHtml(window.Util.formatarDataHora(new Date(cand.horarioMs), { hour: '2-digit', minute: '2-digit' }))} · ${cand.paletes} paletes</button>`).join('')} <button type="button" class="button button-ghost" data-lancar-pendencia="${escapeHtml(pend.chave)}">Lançar agora</button>`}
         </div>`).join('')}</div>
     </article>` : '';
     if (contextoHost) {
@@ -2546,6 +2547,7 @@
       if (payload.ID_Apontamento) return item.ID_Apontamento === payload.ID_Apontamento;
       if (payload.ID_Lote) return item.ID_Lote === payload.ID_Lote;
       if (payload.Grupo_Dupla) return item.Grupo_Dupla === payload.Grupo_Dupla;
+      if (payload.Ciclo_Id) return item.Ciclo_Id === payload.Ciclo_Id;
       if (payload.ID_Viagem) return item.ID_Viagem === payload.ID_Viagem;
       if (payload.ID_Recurso) return item.ID_Recurso === payload.ID_Recurso;
       if (payload.Modelo_Base) return item.Modelo_Base === payload.Modelo_Base;
@@ -4449,7 +4451,37 @@
       else if (action === 'focus-resource') scrollToEmptyTarget('resourceName');
       else if (action === 'focus-stock-lot') scrollToEmptyTarget('estLotSelect');
     });
-    document.addEventListener('click', (event) => {
+    document.addEventListener('click', async (event) => {
+      const vincBtn = event.target.closest('[data-vincular-pendencia]');
+      if (vincBtn && !vincBtn.disabled) {
+        const pend = pendenciasOperacaoMap.get(vincBtn.dataset.vincularPendencia);
+        const cand = pend && (pend.candidatosAntecipados || [])
+          .find((c) => c.id === vincBtn.dataset.vincularViagem);
+        if (!pend || !cand || !canCorrectPendencias()) return;
+        const itensTxt = (cand.itens || []).map((i) =>
+          [window.Util.rotuloLote(i.modelo, i.lote), i.componente, i.paletes + ' paletes']
+            .filter(Boolean).join(' ')).join('; ');
+        if (!window.confirm(`Casar o ciclo da frota ${pend.frota} (${pend.motorista || 'motorista'}) com o lançamento antecipado das ${window.Util.formatarDataHora(new Date(cand.horarioMs), { hour: '2-digit', minute: '2-digit' })} (${cand.paletes} paletes${itensTxt ? ' · ' + itensTxt : ''})?\n\nNenhum material novo será lançado: viagem e paletes contam uma vez só, pelo lançamento antecipado.`)) return;
+        vincBtn.disabled = true;
+        try {
+          const res = await DB.sendOrQueue({
+            action: 'vincular_ciclo_lancamento',
+            Ciclo_Id: pend.cicloId, ID_Viagem: cand.id,
+            Frota: pend.frota, Motorista: pend.motorista,
+            Turno: pend.turno, Data_Ref: pend.dataRef
+          });
+          showToast(res?.mensagem || 'Ciclo casado com o lançamento antecipado.', 6000);
+        } catch (error) {
+          showToast(queued({ action: 'vincular_ciclo_lancamento', Ciclo_Id: pend.cicloId })
+            ? 'Sem conexão: o vínculo ficou na fila do aparelho.'
+            : `Não consegui casar: ${error.message || error}`, 7000);
+        } finally {
+          vincBtn.disabled = false;
+          try { await silentSync(); } catch (_) {}
+          refreshViews();
+        }
+        return;
+      }
       const btn = event.target.closest('[data-lancar-pendencia]');
       if (!btn) return;
       const pend = pendenciasOperacaoMap.get(btn.dataset.lancarPendencia);

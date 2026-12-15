@@ -902,7 +902,8 @@ const Frota = (() => {
       const conf = window.Util.conferirViagens(apontamentos, state.ciclosViagens || [], {
         targetDate, targetShift,
         confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || [],
-        confirmacoesDuplaSemCiclo: cfg.confirmacoes_dupla_sem_ciclo || []
+        confirmacoesDuplaSemCiclo: cfg.confirmacoes_dupla_sem_ciclo || [],
+        vinculosCicloLancamento: cfg.vinculos_ciclo_lancamento || []
       });
       return conf.pendencias || [];
     } catch (_) { return []; }
@@ -929,16 +930,23 @@ const Frota = (() => {
     const podeConfirmar = window.Util.podeCorrigirConferencia(perfil);
     const podeLancar = podeConfirmar;
     const lista = pendencias.map((pend) => {
+      const vinculos = (paraMotorista || !podeConfirmar) ? ''
+        : (pend.candidatosAntecipados || []).map((cand) =>
+            ` <button type="button" class="button button-primary" data-pendencia-frota-acao="vincular-antecipado" data-pendencia-chave="${esc(pend.chave)}" data-pendencia-viagem="${esc(cand.id)}">Casar com lançamento antecipado ${esc(window.Util.formatarDataHora(new Date(cand.horarioMs), { hour: '2-digit', minute: '2-digit' }))} · ${cand.paletes} paletes</button>`).join('')
+          + (pend.candidatosCiclos || []).map((ciclo) =>
+            ` <button type="button" class="button button-primary" data-pendencia-frota-acao="vincular-antecipado" data-pendencia-chave="${esc(pend.chave)}" data-pendencia-ciclo="${esc(ciclo.id)}">Casar com ciclo de ${esc(ciclo.motorista || 'motorista')}</button>`).join('');
       const acao = paraMotorista
         ? (pend.tipo === 'lancamento_sem_ciclo'
           ? ' <strong>Inicie o carregamento/ciclo nesta frota para a conferência fechar.</strong>' : '')
         : pend.tipo === 'ciclo_sem_lancamento' && podeLancar
-          ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="lancar" data-pendencia-chave="${esc(pend.chave)}">Lançar agora</button>`
-          : pend.tipo === 'dupla_sem_ciclo' && podeConfirmar
-            ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="confirmar-dupla-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
-            : pend.tipo === 'lancamento_sem_ciclo' && podeConfirmar
-              ? ` <button type="button" class="button button-ghost" data-pendencia-frota-acao="confirmar-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar execução sem ciclo</button>`
-            : '';
+          ? `${vinculos} <button type="button" class="button button-ghost" data-pendencia-frota-acao="lancar" data-pendencia-chave="${esc(pend.chave)}">Lançar agora</button>`
+          : pend.tipo === 'ambiguo' && podeConfirmar
+            ? vinculos
+            : pend.tipo === 'dupla_sem_ciclo' && podeConfirmar
+              ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="confirmar-dupla-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
+              : pend.tipo === 'lancamento_sem_ciclo' && podeConfirmar
+                ? `${vinculos} <button type="button" class="button button-ghost" data-pendencia-frota-acao="confirmar-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar execução sem ciclo</button>`
+              : '';
       return `<div>${esc(pend.motivo)}${acao}</div>`;
     }).join('');
     return `<article class="card" style="border:1px solid #F59E0B;background:rgba(245,158,11,.10)" role="alert">
@@ -954,6 +962,23 @@ const Frota = (() => {
         if (!pend || !window.Util.podeCorrigirConferencia(state.session?.Perfil)) return;
         if (btn.dataset.pendenciaFrotaAcao === 'lancar') {
           window.dispatchEvent(new CustomEvent('byd:lancar-pendencia', { detail: pend }));
+          return;
+        }
+        if (btn.dataset.pendenciaFrotaAcao === 'vincular-antecipado') {
+          const cand = (pend.candidatosAntecipados || [])
+            .find((c) => c.id === btn.dataset.pendenciaViagem);
+          const cicloCand = (pend.candidatosCiclos || [])
+            .find((c) => c.id === btn.dataset.pendenciaCiclo);
+          const paletes = cand ? cand.paletes : pend.paletes;
+          if (!window.confirm(`Casar o ciclo da frota ${pend.frota} com o lançamento antecipado (${paletes} paletes)?\n\nNenhum material novo será lançado: viagem e paletes contam uma vez só, pelo lançamento antecipado.`)) return;
+          await runAction({
+            action: 'vincular_ciclo_lancamento',
+            Ciclo_Id: (cicloCand && cicloCand.id) || pend.cicloId,
+            ID_Viagem: (cand && cand.id) || pend.viagemId,
+            Frota: pend.frota,
+            Motorista: (cicloCand && cicloCand.motorista) || pend.motorista,
+            Turno: pend.turno, Data_Ref: pend.dataRef
+          }, 'Ciclo casado com o lançamento antecipado — nenhum material novo foi lançado.');
           return;
         }
         if (btn.dataset.pendenciaFrotaAcao === 'confirmar-dupla-sem-ciclo') {
