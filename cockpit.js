@@ -993,6 +993,22 @@ const Cockpit = (() => {
 
     const map = new Map();
 
+    // Lote herdado pendente (pacote 4): criado em outro turno mas
+    // com saldo/componente devendo palete, ou movimentado na data
+    // alvo pelo turno alvo, aparece neste Cockpit. Concluído de
+    // outro turno sem movimento continua fora.
+    const matsFinalizadosHerdado = materiaisFinalizados();
+    const lotesFinalizadosHerdado = lotesFinalizados();
+    const herdadoVisivel = new Set(movedOnTargetDate);
+    progressList.forEach((p) => {
+      if (window.Util.loteEstaFinalizado(lotesFinalizadosHerdado, p.Modelo_Base, p.Nome_Lote)) return;
+      const pendente = (Array.isArray(p.Itens) ? p.Itens : []).some((it) =>
+        Number(it.Saldo) > 0
+        && !window.Util.materialEstaFinalizado(
+          matsFinalizadosHerdado, p.Modelo_Base, p.Nome_Lote, it.Componente));
+      if (pendente) herdadoVisivel.add(window.Util.chaveLote(p.Modelo_Base, p.Nome_Lote));
+    });
+
     const ensureLot = (name, model, shift = '') => {
       const mKey = normModel(model);
       // Identidade canônica MODELO+CÓDIGO: duplicado antigo com
@@ -1000,8 +1016,9 @@ const Cockpit = (() => {
       const lName = window.Util.rotuloLote(mKey, name);
       const sNorm = normTurn(shift);
       if (!lName || !mKey) return null;
-      if (targetShift !== 'ALL' && sNorm !== 'ALL' && sNorm !== targetShift) return null;
       const key = window.Util.chaveLote(mKey, lName);
+      if (targetShift !== 'ALL' && sNorm !== 'ALL' && sNorm !== targetShift
+        && !herdadoVisivel.has(key)) return null;
       if (!map.has(key)) {
         const def = catalog[mKey] || { total: 0, components: [] };
         map.set(key, {
@@ -1101,7 +1118,8 @@ const Cockpit = (() => {
 
     return [...map.values()].filter((lot) => {
       if (targetShift !== 'ALL') {
-        if (lot.shift && lot.shift !== targetShift) return false;
+        if (lot.shift && lot.shift !== targetShift
+          && !herdadoVisivel.has(window.Util.chaveLote(lot.model, lot.name))) return false;
         if (isLocked && lockedTurn && !lot.shift) {
           const key = window.Util.chaveLote(lot.model, lot.name);
           const hasShiftActivity = validRecords.some(

@@ -1170,15 +1170,40 @@ const DB = (() => {
   }
 
   // Total já enviado (não estornado) de lote+componente, opcionalmente
-  // ignorando um apontamento (edição).
+  // ignorando um apontamento (edição). Identidade CANÔNICA: a leitura
+  // funde grafias ("560" + "EQE 560"), então o teto também soma todas
+  // — consultar só a grafia exata deixava passar da meta (pacote 4).
   async function fetchEnviadoTotal(nomeLote, modeloBase, componente, ignorarId = '') {
+    const base = window.Util.normalizarModeloBase(modeloBase);
+    const chave = window.Util.chaveComponenteLote(base, nomeLote, componente);
     const rows = await restRequest(
-      `apontamentos?select=id_apontamento,qtd_enviada,status&modelo_base=ilike.${encodeURIComponent(modeloBase)}&nome_lote=ilike.${encodeURIComponent(nomeLote)}&componente=ilike.${encodeURIComponent(componente)}&limit=1000`
+      `apontamentos?select=id_apontamento,nome_lote,modelo_base,componente,qtd_enviada,status&modelo_base=ilike.${encodeURIComponent(base)}&componente=ilike.${encodeURIComponent(componente)}&limit=5000`
     );
+    const vistos = new Set();
     return (Array.isArray(rows) ? rows : [])
+      .filter((r) => window.Util.chaveComponenteLote(r.modelo_base, r.nome_lote, r.componente) === chave)
       .filter((r) => String(r.status || '').toUpperCase() !== 'ESTORNADO')
       .filter((r) => !ignorarId || String(r.id_apontamento) !== String(ignorarId))
+      .filter((r) => {
+        const id = String(r.id_apontamento || '');
+        if (!id) return true;
+        if (vistos.has(id)) return false;
+        vistos.add(id);
+        return true;
+      })
       .reduce((sum, r) => sum + (Number(r.qtd_enviada) || 0), 0);
+  }
+
+  // Saldo agregado fundindo grafias do mesmo lote+componente, igual
+  // à leitura (somarSaldoComponente): teto de entrada não pode olhar
+  // só a linha da grafia exata e ignorar o recebido na outra.
+  async function fetchSaldoComponenteCanonico(modeloBase, nomeLote, componente) {
+    const base = window.Util.normalizarModeloBase(modeloBase);
+    const rows = await restRequest(
+      `estoque_saldo?select=*&modelo_base=ilike.${encodeURIComponent(base)}&componente=ilike.${encodeURIComponent(componente)}&limit=1000`
+    );
+    const mapeadas = (Array.isArray(rows) ? rows : []).map(mapEstoqueSaldoRow);
+    return window.Util.somarSaldoComponente(mapeadas, base, nomeLote, componente);
   }
 
   // Materiais finalizados (Eric 14/12 18:56): lista em config_frota,
@@ -1193,6 +1218,30 @@ const DB = (() => {
       return window.Util.normalizarMateriaisFinalizados(
         JSON.parse((Array.isArray(rows) && rows[0]?.valor) || '[]'));
     } catch (_) { return []; }
+  }
+  // Lotes finalizados (Eric 14/12 18:47): config_frota chave
+  // lotes_finalizados. Finalizado sai de pendentes/cobrança e o
+  // saldo não vira viagem — entrada/alocação/lançamento novos
+  // bloqueiam na camada de dados, não só na tela (pacote 4).
+  async function fetchLotesFinalizados() {
+    const rows = await restRequest(
+      'config_frota?select=valor&chave=eq.lotes_finalizados&limit=1'
+    ).catch(() => []);
+    try {
+      return window.Util.normalizarLotesFinalizados(
+        JSON.parse((Array.isArray(rows) && rows[0]?.valor) || '[]'));
+    } catch (_) { return []; }
+  }
+  async function assertLoteNaoFinalizado(modelo, nomeLote) {
+    if (String(nomeLote || '').trim().toUpperCase() === 'AVULSO') return;
+    const lista = await fetchLotesFinalizados();
+    if (window.Util.loteEstaFinalizado(lista, modelo, nomeLote)) {
+      throw apiError(
+        `Lote finalizado: ${window.Util.rotuloLote(modelo, nomeLote)}. ` +
+        'Entrada, alocação e lançamento bloqueados. Reabra o lote no Cockpit se ele voltou.',
+        'INVALID_INPUT'
+      );
+    }
   }
   async function assertMaterialNaoFinalizado(modelo, nomeLote, componente) {
     const lista = await fetchMateriaisFinalizados();
@@ -1236,10 +1285,6 @@ const DB = (() => {
       }
     }
     return new Date(t).toISOString();
-  }
-
-  function buildStockKeyId(modelo, lote, componente) {
-    return `${String(modelo || '').trim().toUpperCase()}|${String(lote || '').trim().toLocaleLowerCase('pt-BR')}|${String(componente || '').trim().toLocaleLowerCase('pt-BR')}`;
   }
 
   function diffMinutes(startIso, endIso) {
@@ -1446,6 +1491,46 @@ const DB = (() => {
         if (!compCatalog) {
           throw apiError(`Componente "${componente}" não pertence ao modelo ${modeloBase}.`, 'INVALID_INPUT');
         }
+        if (modeloBase === 'SA2/SA6') {
+          throw apiError('Modelo legado SA2/SA6 não recebe lançamento novo: escolha SA2 ou SA6.', 'INVALID_INPUT');
+        }
+
+        // Idempotência igual à do apontamento (pacote 4): replay da
+        // fila/rede com o mesmo ID e mesmos dados é sucesso sem
+        // gravar de novo; entrada ESTORNADA nunca ressuscita (o
+        // merge-duplicates antigo voltava o status para ATIVO) e ID
+        // reutilizado com outros dados é erro, não sobrescrita.
+        const idEntrada = String(payload.ID_Entrada || `EN-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`);
+        const existentesEntrada = await restRequest(
+          `entradas_estoque?select=*&id_entrada=eq.${encodeURIComponent(idEntrada)}&limit=1`
+        );
+        const entradaExistente = Array.isArray(existentesEntrada) && existentesEntrada.length
+          ? existentesEntrada[0] : null;
+        if (entradaExistente) {
+          if (String(entradaExistente.status || '').toUpperCase() === 'ESTORNADO') {
+            throw apiError(
+              'Esta entrada já foi estornada e não pode ser recriada. Lance uma nova entrada.',
+              'INVALID_INPUT'
+            );
+          }
+          const identica = window.Util.chaveComponenteLote(
+              entradaExistente.modelo_base, entradaExistente.nome_lote, entradaExistente.componente)
+            === window.Util.chaveComponenteLote(modeloBase, isAvulso ? 'AVULSO' : nomeLote, compCatalog.Nome)
+            && Number(entradaExistente.qtd_recebida) === qtd;
+          if (!identica) {
+            throw apiError('ID de entrada já utilizado com outros dados. Lance uma nova entrada.', 'INVALID_INPUT');
+          }
+          const saldoReplay = await fetchSaldoComponenteCanonico(
+            modeloBase, entradaExistente.nome_lote, compCatalog.Nome).catch(() => null);
+          return {
+            ok: true,
+            jaGravada: true,
+            ID_Entrada: idEntrada,
+            entrada: mapEntradaEstoqueRow(entradaExistente),
+            saldo: saldoReplay,
+            mensagem: 'Entrada já estava gravada.'
+          };
+        }
 
         // Valida lote ativo (exceto pool AVULSO) e teto Entrado + qtd <= Meta (D5)
         if (!isAvulso) {
@@ -1456,12 +1541,13 @@ const DB = (() => {
           // Grava com o nome como está no lote (linkage do trigger),
           // mesmo se o operador digitou outra variação do código.
           nomeLote = String(loteAtivo.nome_lote || nomeLote).trim();
+          await assertLoteNaoFinalizado(modeloBase, nomeLote);
           await assertMaterialNaoFinalizado(modeloBase, nomeLote, compCatalog.Nome);
 
-          const stockId = buildStockKeyId(modeloBase, nomeLote, compCatalog.Nome);
-          const saldoRows = await restRequest(`estoque_saldo?select=entrado_total,enviado_total,meta&id=eq.${encodeURIComponent(stockId)}&limit=1`);
-          const currentSaldo = Array.isArray(saldoRows) && saldoRows.length ? saldoRows[0] : null;
-          const entradoAtual = Number(currentSaldo?.entrado_total) || 0;
+          // Saldo fundido por grafias canônicas (pacote 4): recebido
+          // na grafia antiga conta no teto igual ao da grafia nova.
+          const currentSaldo = await fetchSaldoComponenteCanonico(modeloBase, nomeLote, compCatalog.Nome);
+          const entradoAtual = Number(currentSaldo?.Entrado_Total) || 0;
           const metaOficial = Number(compCatalog.Meta) || 0;
 
           // Teto de entrada: meta, ou o total já enviado ao piso se ele
@@ -1469,14 +1555,9 @@ const DB = (() => {
           // sem isso o acerto era cortado/bloqueado e o furo nunca baixava).
           let tetoEntrada = metaOficial;
           if (entradoAtual + qtd > metaOficial) {
-            let enviadoAtual = Number(currentSaldo?.enviado_total) || 0;
+            let enviadoAtual = Number(currentSaldo?.Enviado_Total) || 0;
             try {
-              const apRows = await restRequest(
-                `apontamentos?select=qtd_enviada,status&modelo_base=ilike.${encodeURIComponent(modeloBase)}&nome_lote=ilike.${encodeURIComponent(nomeLote)}&componente=ilike.${encodeURIComponent(compCatalog.Nome)}&limit=1000`
-              );
-              const enviadoApont = (Array.isArray(apRows) ? apRows : [])
-                .filter((r) => String(r.status || '').toUpperCase() !== 'ESTORNADO')
-                .reduce((sum, r) => sum + (Number(r.qtd_enviada) || 0), 0);
+              const enviadoApont = await fetchEnviadoTotal(nomeLote, modeloBase, compCatalog.Nome);
               enviadoAtual = Math.max(enviadoAtual, enviadoApont);
             } catch (_) {}
             tetoEntrada = Math.max(metaOficial, enviadoAtual);
@@ -1490,7 +1571,6 @@ const DB = (() => {
         }
 
         const nowIso = payload.DataHora || new Date().toISOString();
-        const idEntrada = String(payload.ID_Entrada || `EN-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`);
         const row = {
           id_entrada: idEntrada,
           data_hora: nowIso,
@@ -1509,21 +1589,20 @@ const DB = (() => {
           observacao_auditoria: ''
         };
 
+        // ignore-duplicates: corrida com o mesmo ID não sobrescreve
+        // nem ressuscita estornado; a conferência prévia acima já
+        // validou replay idêntico × ID reutilizado.
         await restRequest('entradas_estoque?on_conflict=id_entrada', {
           method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
           body: row
         });
 
         mirrorToSheets({ ...payload, ...row, ID_Entrada: idEntrada });
 
-        // Lê o saldo atualizado pelo trigger para feedback imediato
-        const updatedSaldoRows = await restRequest(
-          `estoque_saldo?select=*&id=eq.${encodeURIComponent(buildStockKeyId(modeloBase, row.nome_lote, compCatalog.Nome))}&limit=1`
-        ).catch(() => []);
-        const updatedSaldo = Array.isArray(updatedSaldoRows) && updatedSaldoRows.length
-          ? mapEstoqueSaldoRow(updatedSaldoRows[0])
-          : null;
+        // Saldo fundido por grafias para feedback imediato.
+        const updatedSaldo = await fetchSaldoComponenteCanonico(
+          modeloBase, row.nome_lote, compCatalog.Nome).catch(() => null);
 
         return {
           ok: true,
@@ -1547,18 +1626,35 @@ const DB = (() => {
         if (!motivo) throw apiError('O motivo do estorno é obrigatório.', 'INVALID_INPUT');
 
         const existingRows = await restRequest(
-          `entradas_estoque?select=id_entrada,status&id_entrada=eq.${encodeURIComponent(idEntrada)}&limit=1`
+          `entradas_estoque?select=*&id_entrada=eq.${encodeURIComponent(idEntrada)}&limit=1`
         );
         const existing = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
         if (!existing) throw apiError('Entrada de estoque não encontrada.', 'NOT_FOUND');
         if (String(existing.status || '').toUpperCase() === 'ESTORNADO') {
           return { ok: true, jaEstornada: true, mensagem: 'Entrada já estava estornada.' };
         }
+        // Turno/dono do registro (pacote 4): entrada de lote só
+        // estorna quem é do turno dela (Admin Geral qualquer turno),
+        // igual ao apontamento. Pool AVULSO é compartilhado entre
+        // turnos e a alocação estorna entrada de turno anterior —
+        // por isso AVULSO não trava por turno.
+        const ehAvulso = String(existing.nome_lote || '').trim().toUpperCase() === 'AVULSO';
+        if (!isAdmin && !ehAvulso
+          && turnKey(existing.turno) !== turnKey(session.Turno_Vinculado)) {
+          throw apiError(
+            'Você só pode estornar entradas do seu próprio turno. ' +
+            'Entrada de outro turno: liderança daquele turno ou Admin Geral.',
+            'FORBIDDEN'
+          );
+        }
 
         const horaAgora = new Date().toLocaleTimeString('pt-BR');
         const auditoria = `Estornado por ${session.Nome} (${session.Matricula}) às ${horaAgora}: ${motivo}`;
 
-        const updated = await restRequest(`entradas_estoque?id_entrada=eq.${encodeURIComponent(idEntrada)}`, {
+        // PATCH atômico: só estorna se ainda não estiver estornada
+        // (toque duplo/dois aparelhos não reescrevem a auditoria).
+        const updated = await restRequest(
+          `entradas_estoque?id_entrada=eq.${encodeURIComponent(idEntrada)}&status=neq.ESTORNADO`, {
           method: 'PATCH',
           headers: { Prefer: 'return=representation' },
           body: {
@@ -1567,7 +1663,16 @@ const DB = (() => {
             observacao_auditoria: auditoria
           }
         });
-        assertLinhasAfetadas(updated, 'Entrada de estoque não encontrada.');
+        if (!Array.isArray(updated) || !updated.length) {
+          const recheck = await restRequest(
+            `entradas_estoque?select=id_entrada,status&id_entrada=eq.${encodeURIComponent(idEntrada)}&limit=1`
+          ).catch(() => []);
+          if (Array.isArray(recheck) && recheck.length
+            && String(recheck[0].status || '').toUpperCase() === 'ESTORNADO') {
+            return { ok: true, jaEstornada: true, mensagem: 'Entrada já estava estornada.' };
+          }
+          throw apiError('Entrada de estoque não encontrada.', 'NOT_FOUND');
+        }
 
         mirrorToSheets({
           ...payload,
@@ -2563,7 +2668,12 @@ const DB = (() => {
         // somando os itens novos da própria viagem.
         const grupos = new Map();
         for (const item of novos) {
-          const key = `${item.modelo_base}|${item.nome_lote.toLocaleLowerCase('pt-BR')}|${item.componente.toLocaleLowerCase('pt-BR')}`;
+          if (item.modelo_base === 'SA2/SA6') {
+            throw apiError('Modelo legado SA2/SA6 não recebe lançamento novo: escolha SA2 ou SA6.', 'INVALID_INPUT');
+          }
+          // Grupo pela chave canônica: itens do mesmo lote em
+          // grafias diferentes somam no mesmo teto (pacote 4).
+          const key = window.Util.chaveComponenteLote(item.modelo_base, item.nome_lote, item.componente);
           if (!grupos.has(key)) grupos.set(key, { item, total: 0 });
           grupos.get(key).total += item.qtd_enviada;
         }
@@ -2578,6 +2688,7 @@ const DB = (() => {
           item.nome_lote = String(lote.nome_lote || item.nome_lote).trim();
           const { componente: compCatalog } = await fetchComponenteCatalogo(item.modelo_base, item.componente);
           item.componente = compCatalog.Nome;
+          await assertLoteNaoFinalizado(item.modelo_base, item.nome_lote);
           await assertMaterialNaoFinalizado(item.modelo_base, item.nome_lote, compCatalog.Nome);
           const meta = Number(compCatalog.Meta) || 0;
           if (meta > 0) {
@@ -2593,9 +2704,8 @@ const DB = (() => {
         // Nome/componente oficiais do catálogo em todos os itens novos.
         for (const item of novos) {
           const grupo = [...grupos.values()].find(({ item: ref }) =>
-            ref.modelo_base === item.modelo_base
-            && ref.nome_lote.toLocaleLowerCase('pt-BR') === item.nome_lote.toLocaleLowerCase('pt-BR')
-            && ref.componente.toLocaleLowerCase('pt-BR') === item.componente.toLocaleLowerCase('pt-BR'));
+            window.Util.chaveComponenteLote(ref.modelo_base, ref.nome_lote, ref.componente)
+              === window.Util.chaveComponenteLote(item.modelo_base, item.nome_lote, item.componente));
           if (grupo) {
             item.nome_lote = grupo.item.nome_lote;
             item.componente = grupo.item.componente;
@@ -2627,7 +2737,11 @@ const DB = (() => {
           throw apiError('Lançamento estornado não pode ser editado. Lance uma nova viagem.', 'INVALID_INPUT');
         }
         const nomeLote = assertTextoObrigatorio(payload.Nome_Lote, 'O lote');
-        const modeloBase = assertTextoObrigatorio(payload.Modelo_Base, 'O modelo').toUpperCase();
+        const modeloBase = window.Util.normalizarModeloBase(
+          assertTextoObrigatorio(payload.Modelo_Base, 'O modelo'));
+        if (modeloBase === 'SA2/SA6') {
+          throw apiError('Modelo legado SA2/SA6 não recebe lançamento: escolha SA2 ou SA6.', 'INVALID_INPUT');
+        }
         const componente = assertTextoObrigatorio(payload.Componente, 'O componente');
         const qtd = assertQuantidadeInteiraPositiva(payload.Qtd_Enviada, 'A quantidade enviada');
         const motorista = assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase();
@@ -2638,15 +2752,23 @@ const DB = (() => {
           throw apiError(`Lote "${nomeLote}" (${modeloBase}) não está ativo ou não foi encontrado.`, 'NOT_FOUND');
         }
         const { componente: compCatalog } = await fetchComponenteCatalogo(modeloBase, componente);
+        await assertLoteNaoFinalizado(modeloBase, String(lote.nome_lote || nomeLote));
         await assertMaterialNaoFinalizado(modeloBase, String(lote.nome_lote || nomeLote), compCatalog.Nome);
         const meta = Number(compCatalog.Meta) || 0;
         if (meta > 0) {
           const enviadoOutros = await fetchEnviadoTotal(
             String(lote.nome_lote || nomeLote), modeloBase, compCatalog.Nome, idApontamento
           );
-          // Teto = meta, ou o total já enviado se ele já passou da
-          // meta (divergência antiga não trava edição para baixo).
-          const teto = Math.max(meta, enviadoOutros + (Number(existente.qtd_enviada) || 0));
+          // Teto = meta; só no MESMO lote+componente o total já
+          // enviado acima da meta não trava edição para baixo.
+          // Mover para outro lote/componente respeita a meta do
+          // destino (antes a qtd antiga inflava o teto do destino).
+          const mesmoDestino = window.Util.chaveComponenteLote(
+              existente.modelo_base, existente.nome_lote, existente.componente)
+            === window.Util.chaveComponenteLote(modeloBase, lote.nome_lote || nomeLote, compCatalog.Nome);
+          const teto = mesmoDestino
+            ? Math.max(meta, enviadoOutros + (Number(existente.qtd_enviada) || 0))
+            : meta;
           if (enviadoOutros + qtd > teto) {
             throw apiError(
               `Quantidade (${enviadoOutros + qtd}) ultrapassa a meta do lote (${meta} paletes).`,
@@ -2656,7 +2778,7 @@ const DB = (() => {
         }
 
         const updated = await restRequest(
-          `apontamentos?id_apontamento=eq.${encodeURIComponent(idApontamento)}`,
+          `apontamentos?id_apontamento=eq.${encodeURIComponent(idApontamento)}&status=neq.ESTORNADO`,
           {
             method: 'PATCH',
             headers: { Prefer: 'return=representation' },
@@ -2671,7 +2793,7 @@ const DB = (() => {
             }
           }
         );
-        assertLinhasAfetadas(updated, 'Lançamento não encontrado.');
+        assertLinhasAfetadas(updated, 'Lançamento estornado ou não encontrado. Lance uma nova viagem.');
         mirrorToSheets(payload);
         return { ok: true };
       }
@@ -2711,7 +2833,7 @@ const DB = (() => {
           return { ok: true, jaEstornado: true, mensagem: 'Lançamento já estava estornado.' };
         }
         const updated = await restRequest(
-          `apontamentos?id_apontamento=eq.${encodeURIComponent(idApontamento)}`,
+          `apontamentos?id_apontamento=eq.${encodeURIComponent(idApontamento)}&status=neq.ESTORNADO`,
           {
             method: 'PATCH',
             headers: { Prefer: 'return=representation' },
@@ -2722,7 +2844,9 @@ const DB = (() => {
             }
           }
         );
-        assertLinhasAfetadas(updated, 'Lançamento não encontrado.');
+        if (!Array.isArray(updated) || !updated.length) {
+          return { ok: true, jaEstornado: true, mensagem: 'Lançamento já estava estornado.' };
+        }
         mirrorToSheets(payload);
         return { ok: true };
       }

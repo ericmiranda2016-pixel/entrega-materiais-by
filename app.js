@@ -81,7 +81,16 @@
 
   function mergeLotCollections(remoteRows, localRows, authoritativeRemote = false) {
     const remote = remoteRows.map(normalizeLotRow);
-    const merged = remote.filter(isActiveLot).map(({ Ativo, ...lot }) => lot);
+    // Dedupe remoto×remoto pela identidade canônica (pacote 4):
+    // cadastro duplicado "560" + "EQE 560" é um lote só, senão
+    // Estoque/Cockpit dobravam o mesmo lote. Prefere grafia canônica.
+    const merged = [];
+    remote.filter(isActiveLot).forEach(({ Ativo, ...lot }) => {
+      const idx = merged.findIndex((existing) => sameLot(existing, lot));
+      if (idx === -1) { merged.push(lot); return; }
+      const canonico = window.Util.rotuloLote(lot.model, lot.name);
+      if (merged[idx].name !== canonico && lot.name === canonico) merged[idx] = lot;
+    });
     const now = Date.now();
     localRows.map(normalizeLotRow).forEach((lot) => {
       if (!lot.name || !lot.model || !isActiveLot(lot)) return;
@@ -330,9 +339,20 @@
   }
 
   function buildCurrentSnapshot() {
+    // Cadastro dedupado (activeLots já fundiu grafias): Estoque não
+    // lê a lista crua do snapshot com lote duplicado (pacote 4).
+    const cadastroLotes = activeLots.map((lot) => ({
+      ID_Lote: lot.id,
+      Nome_Lote: lot.name,
+      Modelo_Base: lot.model,
+      Turno_Vinculado: lot.shift,
+      Data_Criacao: lot.createdAt,
+      Ativo: 'SIM'
+    }));
     if (latestSnapshot) {
       return {
         ...latestSnapshot,
+        Cadastro_Lista_Lotes: cadastroLotes,
         TB_Apontamentos: records,
         Cadastro_Recursos_Turno: allResources,
         Cadastro_Modelos: modelList(),
@@ -347,7 +367,7 @@
       TB_Apontamentos: records,
       Cadastro_Recursos_Turno: allResources,
       Cadastro_Modelos: modelList(),
-      Cadastro_Lista_Lotes: safeJson('Cadastro_Lista_Lotes', []),
+      Cadastro_Lista_Lotes: cadastroLotes,
       Controle_Turnos: shiftControls,
       Estoque_Saldo: stockBalances,
       Entradas_Estoque: stockEntries,
@@ -1830,13 +1850,23 @@
     const singleShift = isSingleShiftProfile();
     const myTurn = turnKey(linkedShift());
 
-    const scopedLots = singleShift
-      ? activeLots.filter((lot) => !lot.shift || turnKey(lot.shift) === myTurn)
-      : activeLots;
-
+    // Lote herdado pendente aparece no Cockpit do turno seguinte
+    // (pacote 4): escopo é pendência/atividade, não turno criador.
+    // Concluído/finalizado de outro turno continua fora.
+    const progressPendente = (p) =>
+      !progressIsComplete(p) && !lotFinalizadoOperacao(p.Modelo_Base, p.Nome_Lote);
     const scopedProgress = singleShift
-      ? lotProgress.filter((p) => !p.Turno_Vinculado || turnKey(p.Turno_Vinculado) === myTurn)
+      ? lotProgress.filter((p) =>
+          !p.Turno_Vinculado || turnKey(p.Turno_Vinculado) === myTurn || progressPendente(p))
       : lotProgress;
+
+    const scopedLots = singleShift
+      ? activeLots.filter((lot) =>
+          !lot.shift || turnKey(lot.shift) === myTurn
+          || scopedProgress.some((p) =>
+            progressPendente(p)
+            && window.Util.mesmoLoteCanonico(p.Modelo_Base, p.Nome_Lote, lot.model, lot.name)))
+      : activeLots;
 
     const scopedShiftControls = singleShift
       ? shiftControls.filter((c) => turnKey(c.Turno) === myTurn)
@@ -3316,11 +3346,21 @@
   }
 
   function openEdit(record) {
+    if (String(record.Status || '').toUpperCase() === 'ESTORNADO') {
+      showToast('Lançamento estornado não pode ser editado. Lance uma nova viagem.', 4500);
+      return;
+    }
     el('editRecordId').value = record.ID_Apontamento;
-    el('editLotName').value = record.Nome_Lote || '';
-    el('editModelSelect').replaceChildren(...Object.keys(CATALOG).map((model) => new Option(model, model)));
-    const model = normalizeModelKey(record.Modelo_Base) || Object.keys(CATALOG)[0];
-    el('editModelSelect').value = model;
+    el('editLotName').value = window.Util.rotuloLote(record.Modelo_Base, record.Nome_Lote) || '';
+    // Modelo legado SA2/SA6 não é ofertado (pacote 4): registro
+    // antigo escolhe SA2 ou SA6 na edição, igual ao lançamento novo.
+    const modelosEditaveis = Object.keys(CATALOG).filter((model) => model !== 'SA2/SA6');
+    el('editModelSelect').replaceChildren(
+      new Option('Selecione o modelo', ''),
+      ...modelosEditaveis.map((model) => new Option(model, model))
+    );
+    const model = normalizeModelKey(record.Modelo_Base);
+    el('editModelSelect').value = modelosEditaveis.includes(model) ? model : '';
     el('editQuantityInput').value = String(record.Qtd_Enviada ?? 1);
 
     const shift = record.Turno || currentShift();
@@ -3352,12 +3392,28 @@
       showToast('Lançamento não encontrado no histórico.', 5000);
       return;
     }
+    if (String(record.Status || '').toUpperCase() === 'ESTORNADO') {
+      showToast('Lançamento estornado não pode ser editado. Lance uma nova viagem.', 4500);
+      return;
+    }
     const quantity = Number(el('editQuantityInput').value);
+    const modeloEditado = window.Util.normalizarModeloBase(el('editModelSelect').value);
+    if (!modeloEditado || modeloEditado === 'SA2/SA6') {
+      showToast('Escolha o modelo do lançamento (SA2 e SA6 são modelos diferentes).', 5000);
+      return;
+    }
+    // Lote canonizado modelo+código, igual ao lançamento (pacote 4):
+    // texto livre sem canonizar criava grafia nova do mesmo lote.
+    const loteCanonico = window.Util.normalizarLote(modeloEditado, el('editLotName').value);
+    if (!loteCanonico) {
+      showToast('Confira o lote: modelo primeiro, depois o código (ex.: EQE 540).', 5000);
+      return;
+    }
     const payload = {
       action: 'editar_apontamento',
       ID_Apontamento: record.ID_Apontamento,
-      Nome_Lote: el('editLotName').value.trim(),
-      Modelo_Base: el('editModelSelect').value,
+      Nome_Lote: loteCanonico.nome,
+      Modelo_Base: modeloEditado,
       Componente: el('editComponentSelect').value,
       Qtd_Enviada: quantity,
       Motorista: el('editDriverInput').value.trim(),
@@ -3366,6 +3422,40 @@
     if (!payload.Nome_Lote || !payload.Componente || !Number.isInteger(quantity) || quantity <= 0) {
       showToast('Confira lote, componente e quantidade.', 5000);
       return;
+    }
+    // Mesmas travas do lançamento novo, antes de enfileirar offline:
+    // lote ativo, lote/material não finalizados e teto da meta.
+    const lotDestino = activeLots.find((lot) =>
+      window.Util.mesmoLoteCanonico(lot.model, lot.name, payload.Modelo_Base, payload.Nome_Lote));
+    if (!lotDestino) {
+      showToast(`Lote ${payload.Nome_Lote} (${payload.Modelo_Base}) não está ativo. Confira modelo e código.`, 5000);
+      return;
+    }
+    if (lotFinalizadoOperacao(payload.Modelo_Base, payload.Nome_Lote)) {
+      showToast(`Lote finalizado: ${payload.Nome_Lote}. Edição bloqueada até reabrir o lote no Cockpit.`, 5000);
+      return;
+    }
+    if (materialFinalizadoOperacao(payload.Modelo_Base, payload.Nome_Lote, payload.Componente)) {
+      showToast(`Material finalizado: ${payload.Nome_Lote} · ${payload.Componente}. Edição bloqueada até reabrir o material.`, 5000);
+      return;
+    }
+    const definitionDestino = CATALOG[normalizeModelKey(payload.Modelo_Base)];
+    const compDestino = definitionDestino?.components.find(
+      (c) => c.name.toLocaleLowerCase('pt-BR') === payload.Componente.toLocaleLowerCase('pt-BR'));
+    if (compDestino && compDestino.meta > 0) {
+      const mesmoDestino = window.Util.chaveComponenteLote(
+          record.Modelo_Base, record.Nome_Lote, record.Componente)
+        === window.Util.chaveComponenteLote(payload.Modelo_Base, payload.Nome_Lote, payload.Componente);
+      const enviadoAtual = sentForLotComponent(lotDestino, compDestino.name);
+      const enviadoOutros = Math.max(0, enviadoAtual - (mesmoDestino ? Number(record.Qtd_Enviada) || 0 : 0));
+      const teto = mesmoDestino ? Math.max(compDestino.meta, enviadoAtual) : compDestino.meta;
+      if (enviadoOutros + quantity > teto) {
+        showToast(
+          `Quantidade (${enviadoOutros + quantity}) ultrapassa a meta do lote ${payload.Nome_Lote} · ${compDestino.name} (${compDestino.meta} paletes).`,
+          5000
+        );
+        return;
+      }
     }
     const button = el('saveEditButton');
     button.disabled = true;
@@ -3394,9 +3484,7 @@
       });
       if (record.Status !== 'ESTORNADO') upsertProgressForRecord(record, Number(payload.Qtd_Enviada));
       const lot = activeLots.find((item) =>
-        item.name.toLowerCase() === record.Nome_Lote.toLowerCase() &&
-        normalizeModelKey(item.model) === normalizeModelKey(record.Modelo_Base) &&
-        turnKey(item.shift) === turnKey(record.Turno)
+        window.Util.mesmoLoteCanonico(item.model, item.name, record.Modelo_Base, record.Nome_Lote)
       );
       if (lot) lot.model = record.Modelo_Base;
       persistLots();

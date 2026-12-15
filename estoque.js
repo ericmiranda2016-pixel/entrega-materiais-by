@@ -122,6 +122,15 @@ window.Estoque = (() => {
   function materialFinalizado(modelo, lote, componente) {
     return window.Util.materialEstaFinalizado(materiaisFinalizados(), modelo, lote, componente);
   }
+  function lotesFinalizados() {
+    const lista = state.snapshot?.Config_Frota?.lotes_finalizados
+      || (typeof DB !== 'undefined' && DB.getCachedConfigFrota
+        ? DB.getCachedConfigFrota().lotes_finalizados : []);
+    return window.Util.normalizarLotesFinalizados(lista || []);
+  }
+  function loteFinalizado(modelo, lote) {
+    return window.Util.loteEstaFinalizado(lotesFinalizados(), modelo, lote);
+  }
   function canFinalizarMaterial() {
     const role = String(state.session?.Perfil || '').toUpperCase();
     return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ESTOQUISTA'].includes(role);
@@ -281,16 +290,36 @@ window.Estoque = (() => {
     return totalEnviado >= totalMeta && totalEntrado >= totalMeta && !hasNegativeStock;
   }
 
-  // Lotes ativos dos 3 turnos para continuidade operacional entre Turno A, Turno B e Turno C
+  // Lotes ativos dos 3 turnos para continuidade operacional entre Turno A, Turno B e Turno C.
+  // Dedupe pela identidade canônica (pacote 4): cadastro duplicado
+  // "560" + "EQE 560" é um lote só — sem dedupe, divergência,
+  // passagem e Saldo Físico dobravam. Prefere a grafia canônica.
   function getActiveLots() {
     const all = Array.isArray(state.snapshot?.Cadastro_Lista_Lotes) ? state.snapshot.Cadastro_Lista_Lotes : [];
-    return all.filter(
-      (l) => String(l.Ativo || 'SIM').toUpperCase() === 'SIM' && !isLotFinished(l)
-    );
+    const porChave = new Map();
+    all.forEach((l) => {
+      if (String(l.Ativo || 'SIM').toUpperCase() !== 'SIM') return;
+      const chave = buildLotKey(l);
+      const atual = porChave.get(chave);
+      if (!atual) { porChave.set(chave, l); return; }
+      const canonico = window.Util.rotuloLote(l.Modelo_Base, l.Nome_Lote);
+      if (String(atual.Nome_Lote || '').trim() !== canonico
+        && String(l.Nome_Lote || '').trim() === canonico) {
+        porChave.set(chave, l);
+      }
+    });
+    return [...porChave.values()].filter((l) => !isLotFinished(l));
+  }
+
+  // Lotes que aceitam entrada/alocação: ativo, não concluído e não
+  // finalizado pela liderança (finalizado continua no saldo físico
+  // do pátio, mas não recebe material novo — pacote 4).
+  function getLotsParaEntrada() {
+    return getActiveLots().filter((l) => !loteFinalizado(l.Modelo_Base, l.Nome_Lote));
   }
 
   function getSelectedLotObj() {
-    const lots = getActiveLots();
+    const lots = getLotsParaEntrada();
     if (!lots.length) {
       state.selectedLotKey = '';
       return null;
@@ -308,6 +337,7 @@ window.Estoque = (() => {
     const lots = getActiveLots();
     const models = getModels();
     lots.forEach((lot) => {
+      if (loteFinalizado(lot.Modelo_Base, lot.Nome_Lote)) return;
       const model = models.find(
         (m) => mesmoModelo(m.Modelo_Base, lot.Modelo_Base)
       );
@@ -337,7 +367,8 @@ window.Estoque = (() => {
       const entrado = Number(s.Entrado_Total) || 0;
       const enviado = Number(s.Enviado_Total) || 0;
       const emEstoque = entrado - enviado;
-      if (emEstoque < 0 && !materialFinalizado(s.Modelo_Base, s.Nome_Lote, s.Componente)) {
+      if (emEstoque < 0 && !loteFinalizado(s.Modelo_Base, s.Nome_Lote)
+        && !materialFinalizado(s.Modelo_Base, s.Nome_Lote, s.Componente)) {
         list.push({
           Modelo_Base: s.Modelo_Base,
           Nome_Lote: s.Nome_Lote,
@@ -353,10 +384,38 @@ window.Estoque = (() => {
     return list;
   }
 
+  // Pool AVULSO pelo saldo FÍSICO (entrado − enviado), agregado por
+  // modelo+componente (pacote 4): usar o recebido bruto alocava
+  // palete que já tinha saído e linhas duplicadas dobravam o pool.
   function getAvulsoPool() {
-    return getSaldos().filter(
-      (s) => String(s.Nome_Lote || '').toUpperCase() === 'AVULSO' && Number(s.Entrado_Total) > 0
-    );
+    const porChave = new Map();
+    const vistos = new Set();
+    getSaldos().forEach((s) => {
+      if (String(s.Nome_Lote || '').trim().toUpperCase() !== 'AVULSO') return;
+      const id = String(s.id || s.ID_Saldo || '');
+      if (id) {
+        if (vistos.has(id)) return;
+        vistos.add(id);
+      }
+      const chave = window.Util.chaveComponenteLote(s.Modelo_Base, 'AVULSO', s.Componente);
+      const atual = porChave.get(chave) || {
+        Modelo_Base: window.Util.normalizarModeloBase(s.Modelo_Base),
+        Nome_Lote: 'AVULSO',
+        Componente: s.Componente,
+        Entrado_Bruto: 0,
+        Enviado_Total: 0,
+        Em_Estoque: 0
+      };
+      atual.Entrado_Bruto += Number(s.Entrado_Total) || 0;
+      atual.Enviado_Total += Number(s.Enviado_Total) || 0;
+      atual.Em_Estoque += (s.Em_Estoque === null || s.Em_Estoque === undefined || s.Em_Estoque === '')
+        ? (Number(s.Entrado_Total) || 0) - (Number(s.Enviado_Total) || 0)
+        : (Number(s.Em_Estoque) || 0);
+      porChave.set(chave, atual);
+    });
+    return [...porChave.values()]
+      .map((a) => ({ ...a, Entrado_Total: Math.max(0, a.Em_Estoque) }))
+      .filter((a) => a.Entrado_Total > 0);
   }
 
   function detectLastTurnForLot(lot) {
@@ -833,6 +892,10 @@ window.Estoque = (() => {
       notify('Selecione o componente recebido.', true);
       return;
     }
+    if (!isAvulso && loteFinalizado(modeloBase, nomeLote)) {
+      notify(`Lote finalizado: ${window.Util.rotuloLote(modeloBase, nomeLote)}. Entrada bloqueada até reabrir o lote no Cockpit.`, true);
+      return;
+    }
     if (!isAvulso && materialFinalizado(modeloBase, nomeLote, componente)) {
       notify(`Material finalizado: ${window.Util.rotuloLote(modeloBase, nomeLote)} · ${componente}. Lançamento bloqueado até reabrir o material.`, true);
       return;
@@ -840,6 +903,24 @@ window.Estoque = (() => {
     if (qtd <= 0) {
       notify('Informe uma quantidade maior que zero.', true);
       return;
+    }
+    // Revalida o teto na gravação (não só clamp da tela): saldo pode
+    // ter mudado por outro aparelho desde o render (pacote 4).
+    if (!isAvulso) {
+      const modelObj = getModels().find((m) => mesmoModelo(m.Modelo_Base, modeloBase));
+      const compCatalog = (modelObj?.Componentes || []).find(
+        (c) => String(c.Nome).toLocaleLowerCase('pt-BR') === componente.toLocaleLowerCase('pt-BR'));
+      if (compCatalog) {
+        const metrics = getComponentMetrics(modeloBase, nomeLote, compCatalog);
+        if (qtd > metrics.tetoEntrada) {
+          notify(
+            `Entrada bloqueada: ${componente} aceita no máximo ${metrics.tetoEntrada} paletes agora ` +
+            `(meta ${metrics.meta}, já entrou ${metrics.entrado}). Atualize a tela e confira.`,
+            true
+          );
+          return;
+        }
+      }
     }
 
     const now = new Date();
@@ -915,8 +996,19 @@ window.Estoque = (() => {
     }
   }
 
+  const voidingEntryIds = new Set();
   async function handleVoidEntry(idEntrada) {
+    if (voidingEntryIds.has(String(idEntrada))) return;
     if (!canWriteEstoque()) { notify('Seu perfil não pode estornar entrada de estoque.', true); return; }
+    voidingEntryIds.add(String(idEntrada));
+    try {
+      await handleVoidEntryInner(idEntrada);
+    } finally {
+      voidingEntryIds.delete(String(idEntrada));
+    }
+  }
+
+  async function handleVoidEntryInner(idEntrada) {
     const motivo = window.prompt('Informe o motivo obrigatório do estorno desta entrada:');
     if (motivo === null) return;
     if (!String(motivo).trim()) {
@@ -969,7 +1061,7 @@ window.Estoque = (() => {
     if (state.allocatingItem) return;
     if (!canWriteEstoque()) { notify('Seu perfil não pode alocar material avulso.', true); return; }
 
-    const lots = getActiveLots().filter(
+    const lots = getLotsParaEntrada().filter(
       (l) => mesmoModelo(l.Modelo_Base, avulsoItem.Modelo_Base)
     );
     if (!lots.length) {
@@ -1020,6 +1112,10 @@ window.Estoque = (() => {
     );
     if (!targetLot) {
       notify('Lote não encontrado entre os lotes ativos deste modelo.', true);
+      return;
+    }
+    if (loteFinalizado(targetLot.Modelo_Base, targetLot.Nome_Lote)) {
+      notify(`Lote finalizado ${targetLot.Nome_Lote}: alocação bloqueada até reabrir o lote no Cockpit. Nada foi alterado no AVULSO.`, true);
       return;
     }
     if (materialFinalizado(targetLot.Modelo_Base, targetLot.Nome_Lote, avulsoItem.Componente)) {
@@ -1227,7 +1323,7 @@ window.Estoque = (() => {
     const container = document.getElementById('estoqueContainer');
     if (!container) return;
 
-    const lots = getActiveLots();
+    const lots = getLotsParaEntrada();
     const models = getModels();
     const isAvulso = state.mode === 'AVULSO';
     const selectedLot = isAvulso ? null : getSelectedLotObj();
