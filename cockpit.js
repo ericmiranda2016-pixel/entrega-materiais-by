@@ -1860,13 +1860,17 @@ const Cockpit = (() => {
         }
         const t3 = (Number(c.min_transito) || 0) + (Number(c.min_descarga) || 0) + (Number(c.min_retorno) || 0);
         const cicloRef = t3 > 0 ? t3 : (Number(c.min_total) || 0);
-        if (c.status === 'CONCLUIDA') {
+        const apoioAutomatico = String(c.destino || '').trim().toUpperCase() === 'APOIO'
+          && (c.min_total === null || c.min_total === undefined
+            || String(c.ocorrencia || '').includes('[PASSAGEM AUTOMÁTICA'));
+        if (c.status === 'CONCLUIDA' && !apoioAutomatico) {
           d.ciclosConcluidos += 1;
           d.cicloMinTotal += cicloRef;
           if (cicloRef >= 50) d.atrasos += 1;
         }
-        const entries = String(c.ocorrencia || '').split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
-        d.ocorrencias += entries.length || (c.houve_ocorrencia === 'Sim' ? 1 : 0);
+        const entries = String(c.ocorrencia || '').split(/\s*\|\s*/).map((s) => s.trim())
+          .filter((e) => e && !/^\[(PASSAGEM AUTOMÁTICA|DESCARGA HERDADA|ENTREGA 2 HERDADA)/.test(e));
+        d.ocorrencias += entries.length || (entries.length === 0 && !String(c.ocorrencia || '').includes('[PASSAGEM AUTOMÁTICA') && c.houve_ocorrencia === 'Sim' ? 1 : 0);
       });
 
     // Contagem do operador + correcoes + apoio credita viagem e
@@ -2066,7 +2070,8 @@ const Cockpit = (() => {
       .sort((a, b) => b.cicloRef - a.cicloRef)
       .slice(0, 3)
       .forEach(({ c, cicloRef }) => {
-        const justificativa = semNomeMotorista(String(c.ocorrencia || '').split(/\s*\|\s*/).filter(Boolean).pop() || '', c.motorista);
+        const justificativa = semNomeMotorista(String(c.ocorrencia || '').split(/\s*\|\s*/).map((e) => e.trim())
+          .filter((e) => e && !/^\[(PASSAGEM AUTOMÁTICA|DESCARGA HERDADA|ENTREGA 2 HERDADA)/.test(e)).pop() || '', c.motorista);
         items.push({
           hora: timeHM(c.fim_retorno || c.fim_entrega) || 'auto',
           tag: 'ATRASO', tagZh: '延误',
@@ -2076,7 +2081,8 @@ const Cockpit = (() => {
       });
 
     ciclosTurno.forEach((c) => {
-      String(c.ocorrencia || '').split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean)
+      String(c.ocorrencia || '').split(/\s*\|\s*/).map((s) => s.trim())
+        .filter((e) => e && !/^\[(PASSAGEM AUTOMÁTICA|DESCARGA HERDADA|ENTREGA 2 HERDADA)/.test(e))
         .forEach((entry) => {
           const horaMatch = entry.match(/\[(\d{2}:\d{2})/);
           items.push({

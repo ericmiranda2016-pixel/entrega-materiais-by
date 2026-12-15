@@ -1882,9 +1882,65 @@ const DB = (() => {
       // conflito transitório (503): a fila tenta de novo e a
       // transição é revalidada/reconciliada, nunca sobrescreve a
       // etapa mais nova com a leitura velha.
-      const patchFrota = async (frota, esperado, body) => {
+      const patchFrota = async (frota, esperado, bodyOriginal) => {
         const base = esperado || await fetchFrotaAtual(frota);
         if (!base) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
+        const body = { ...bodyOriginal };
+        // Trigger bloquear_frota_ocupada compara nome gravado x novo
+        // literal: sessao de nome curto ("ANGELO JOSE") avancando a
+        // propria frota gravada com nome completo travava no banco
+        // depois de gravar o ciclo. Sem migracao: patch de transicao
+        // preserva o titular GRAVADO quando e a mesma pessoa
+        // (matricula igual ou um nome comeco do outro).
+        const titularGravado = String(base.motorista_atual || '').trim();
+        const titularNovo = String(body.motorista_atual || '').trim();
+        if (titularGravado && titularNovo
+          && canonNomeMotorista(titularGravado) !== canonNomeMotorista(titularNovo)
+          && (isSameDriverRecord(base, titularNovo, body.matricula_atual)
+            || nomeEhComecoDe(titularNovo, titularGravado)
+            || nomeEhComecoDe(titularGravado, titularNovo))) {
+          body.motorista_atual = titularGravado.toUpperCase();
+          if (String(base.matricula_atual || '').trim()) {
+            body.matricula_atual = String(base.matricula_atual).trim();
+          }
+        }
+        // Marcadores de carga herdada/passagem nao sobrevivem a
+        // estado terminal sem viagem nem a troca de viagem: senao
+        // a proxima viagem nasce "herdada" falsa (proxima=/destino2=
+        // velhos no ponto, marca na observacao).
+        const limparMarcadores = (texto) => String(texto || '')
+          .replace(/\[PASSAGEM-AUTOMATICA-CARREGADA\]/g, '')
+          .replace(/\[CARGA-HERDADA-PASSAGEM\]/g, '')
+          .replace(/;proxima=[^;\s]+;destino2=[^;]*/g, '')
+          .replace(/Passagem automática · CARREGADA[^;]*/g, '')
+          .replace(/Carga herdada[^.]*\./g, '')
+          .replace(/Descarga herdada[^.]*\./g, '')
+          .replace(/Entrega 2 herdada[^.]*\./g, '')
+          .replace(/\s{2,}/g, ' ').trim();
+        const statusNovo = String(body.status || base.status || '').trim().toUpperCase();
+        const viagemNova = body.viagem_atual_id !== undefined
+          ? String(body.viagem_atual_id || '') : String(base.viagem_atual_id || '');
+        const terminalSemViagem = ['DISPONIVEL', 'AGUARDANDO_TURNO', 'MANUTENCAO'].includes(statusNovo)
+          && !viagemNova;
+        // Troca p/ viagem NOVA (iniciar carregamento): marcador da
+        // anterior sai. Ativar entrega 2 herdada (EM_ROTA) mantem.
+        const trocouViagem = body.viagem_atual_id !== undefined
+          && viagemNova && viagemNova !== String(base.viagem_atual_id || '')
+          && statusNovo === 'CARREGANDO';
+        if (terminalSemViagem || trocouViagem) {
+          if (body.ponto_referencia === undefined) {
+            const limpo = limparMarcadores(base.ponto_referencia);
+            if (limpo !== String(base.ponto_referencia || '').trim()) body.ponto_referencia = limpo;
+          } else if (terminalSemViagem) {
+            body.ponto_referencia = limparMarcadores(body.ponto_referencia);
+          }
+          if (body.observacao === undefined) {
+            const limpo = limparMarcadores(base.observacao);
+            if (limpo !== String(base.observacao || '').trim()) body.observacao = limpo;
+          } else if (terminalSemViagem) {
+            body.observacao = limparMarcadores(body.observacao);
+          }
+        }
         // Um único or= (só a versão vazia legada): repetir or= na
         // query não é garantido no PostgREST. Viagem/etapa vazias
         // ficam fora — versão+status já são o CAS.
@@ -1955,6 +2011,32 @@ const DB = (() => {
         if (atual.includes(texto)) return atual;
         return [atual, texto].filter(Boolean).join(' | ');
       };
+      // Titular com nome curto de sessao x nome completo gravado
+      // (caso Angelo): matricula/nome exatos liberam direto; sem
+      // eles, so link unico nome curto -> completo no registro do
+      // turno. Homonimo completo diferente continua bloqueado.
+      const souTitularFrota = async (row, motoristaNome, matriculaNome, turnoRef) => {
+        if (!row) return false;
+        if (isSameDriverRecord(row, motoristaNome, matriculaNome)) return true;
+        if (!nomeEhComecoDe(motoristaNome, row.motorista_atual)
+          && !nomeEhComecoDe(row.motorista_atual, motoristaNome)) return false;
+        const turnoAlvo = turnoRef || row.turno_atual;
+        const [patioRows, recursoRows, cicloRows] = await Promise.all([
+          restRequest('frotas_patio?select=motorista_atual,turno_atual').catch(() => []),
+          restRequest('recursos_turno?select=nome,turno_vinculado&tipo=eq.MOTORISTA&ativo=eq.SIM').catch(() => []),
+          restRequest('ciclos_viagens?select=motorista,turno&status=eq.EM_CURSO').catch(() => [])
+        ]);
+        const mesmoTurno = (t) => !t || ['ALL', 'TODOS', 'GERAL'].includes(turnKey(t))
+          || turnKey(t) === turnKey(turnoAlvo);
+        const registro = [
+          ...(Array.isArray(patioRows) ? patioRows : []).filter((r) => mesmoTurno(r.turno_atual)).map((r) => r.motorista_atual),
+          ...(Array.isArray(recursoRows) ? recursoRows : []).filter((r) => mesmoTurno(r.turno_vinculado)).map((r) => r.nome),
+          ...(Array.isArray(cicloRows) ? cicloRows : []).filter((r) => mesmoTurno(r.turno)).map((r) => r.motorista),
+          row.motorista_atual
+        ];
+        return nomeCurtoLinkadoUnico(motoristaNome, row.motorista_atual, registro)
+          || nomeCurtoLinkadoUnico(row.motorista_atual, motoristaNome, [...registro, motoristaNome]);
+      };
 
       if (payload.action === 'assumir_frota') {
         assertPermission(session, () => isMotorista, 'Apenas motorista pode assumir uma frota.');
@@ -1964,10 +2046,12 @@ const DB = (() => {
 
         const allPatio = await restRequest('frotas_patio?select=*');
         const patio = Array.isArray(allPatio) ? allPatio : [];
-        const otherActive = patio.find(
-          (row) => row.frota !== frota && isSameDriverRecord(row, motorista, matricula) &&
-            !['AGUARDANDO_TURNO', 'MANUTENCAO'].includes(String(row.status || '').toUpperCase())
-        );
+        let otherActive = null;
+        for (const row of patio) {
+          if (row.frota === frota
+            || ['AGUARDANDO_TURNO', 'MANUTENCAO'].includes(String(row.status || '').toUpperCase())) continue;
+          if (await souTitularFrota(row, motorista, matricula, turno)) { otherActive = row; break; }
+        }
         if (otherActive) {
           throw apiError(
             `Você já está conduzindo a frota ${otherActive.frota}. Faça a passagem de turno dela antes de assumir outra.`,
@@ -1980,14 +2064,15 @@ const DB = (() => {
         if (current && statusAtual === 'MANUTENCAO' && !payload.forcar) {
           throw apiError(`A frota ${frota} está sinalizada em MANUTENÇÃO.`, 'FORBIDDEN');
         }
-        if (current && isSameDriverRecord(current, motorista, matricula)
+        if (current && await souTitularFrota(current, motorista, matricula, turno)
           && ['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) {
           throw apiError(
             `A frota ${frota} já está em viagem com você. Finalize o ciclo antes de assumir de novo.`,
             'FORBIDDEN'
           );
         }
-        if (isFrotaOccupiedByOther(current, motorista, matricula)) {
+        if (isFrotaOccupiedByOther(current, motorista, matricula)
+          && !await souTitularFrota(current, motorista, matricula, turno)) {
           throw apiError(
             `Frota bloqueada! Em condução por ${current.motorista_atual} (${current.turno_atual || 'outro turno'}). Aguarde a passagem de turno.`,
             'FORBIDDEN'
@@ -2009,6 +2094,17 @@ const DB = (() => {
         // ainda aguardava saída (CARREGANDO no fim do turno), assume
         // CARREGANDO para seguir a mesma viagem do motorista anterior.
         const aguardavaSaida = cargaPassagem && /aguardando sa[ií]da/i.test(textoFrotaPassagem(current));
+        // Re-assumir a propria frota gravada com nome completo:
+        // preservar o titular gravado p/ trigger nao barrar o
+        // nome curto da sessao (mesma defesa do patchFrota).
+        const souTitularAssumir = !cargaPassagem && current
+          && String(current.motorista_atual || '').trim()
+          && await souTitularFrota(current, motorista, matricula, turno);
+        const titularAssumir = souTitularAssumir
+          ? String(current.motorista_atual).trim().toUpperCase() : motorista;
+        const matriculaAssumir = titularAssumir !== motorista
+          && String(current?.matricula_atual || '').trim()
+          ? String(current.matricula_atual).trim() : matricula;
         const updateBody = cargaPassagem ? {
           local_atual: localAtual,
           ponto_referencia: pontoRef,
@@ -2026,8 +2122,8 @@ const DB = (() => {
           local_atual: localAtual,
           ponto_referencia: pontoRef,
           status: 'DISPONIVEL',
-          motorista_atual: motorista,
-          matricula_atual: matricula,
+          motorista_atual: titularAssumir,
+          matricula_atual: matriculaAssumir,
           turno_atual: turno,
           destino: '',
           viagem_atual_id: '',
@@ -2043,6 +2139,13 @@ const DB = (() => {
             'motorista_atual.is.null',
             ...(matricula ? [`matricula_atual.eq.${encodeURIComponent(matricula)}`] : []),
             ...(motorista ? [`motorista_atual.eq.${encodeURIComponent(motorista)}`] : []),
+            // Titular gravado nome completo: filtro atomico tambem
+            // aceita a linha dele (sessao nome curto nao casava).
+            ...(souTitularAssumir ? [
+              `motorista_atual.eq.${encodeURIComponent(String(current.motorista_atual).trim())}`,
+              ...(String(current.matricula_atual || '').trim()
+                ? [`matricula_atual.eq.${encodeURIComponent(String(current.matricula_atual).trim())}`] : [])
+            ] : []),
             ...(payload.forcar ? ['status.eq.MANUTENCAO'] : [])
           ].join(',');
           const updatedRows = await restRequest(
@@ -2108,9 +2211,10 @@ const DB = (() => {
           assertGestaoDoTurno(current.turno_atual || payload.turno || session.Turno_Vinculado);
         } else {
           assertTurnoDaSessao(session, payload.turno);
-          if (!isSameDriverRecord(current, motorista, matricula)) {
+          if (!await souTitularFrota(current, motorista, matricula, session.Turno_Vinculado)) {
             if (statusAtual === 'AGUARDANDO_TURNO'
-              && String(current.ultimo_motorista || '').trim().toUpperCase() === motorista) {
+              && (String(current.ultimo_motorista || '').trim().toUpperCase() === motorista
+                || nomeEhComecoDe(motorista, current.ultimo_motorista))) {
               return { ok: true, jaPassada: true, mensagem: `Passagem da ${frota} já estava registrada.` };
             }
             throw apiError(
@@ -2346,7 +2450,7 @@ const DB = (() => {
           const matriculaTitular = String(row.matricula_atual || ciclo?.matricula || '').trim();
           const auditoria = `[PASSAGEM AUTOMÁTICA ${janela.dataOperacional} ${turnoAtual}] `
             + `fim do turno às ${janela.fim.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}; `
-            + `disparada por ${session.Nome} (${role})`;
+            + `disparada via ${role}`;
           let carregada = false;
           let aguardavaSaida = false;
           let localPassagem = String(row.local_atual || 'Tenda 10').trim();
@@ -2368,14 +2472,16 @@ const DB = (() => {
           };
 
           if (status === 'CARREGANDO' && String(row.destino || ciclo?.destino || '').trim().toUpperCase() === 'APOIO') {
+            // Apoio encerrado pelo sistema no fim do turno: conta
+            // a viagem, mas NAO inventa ocorrencia nem lead time
+            // (min_total nulo = fora de SLA/media; auditoria fica
+            // no evento de passagem + observacao da frota, sem nome).
             await patchCicloCondicional(ciclo, {
               saida_rota: ciclo?.saida_rota || fimCicloIso,
               chegada_descarga: ciclo?.chegada_descarga || fimCicloIso,
               fim_entrega: fimCicloIso,
-              min_total: diffMinutes(ciclo?.inicio_carregamento, fimCicloIso),
+              min_total: null,
               status: 'CONCLUIDA',
-              houve_ocorrencia: 'Sim',
-              ocorrencia: appendAuditoriaCiclo(ciclo, auditoria),
               atualizado_em: fimIso
             });
           } else if (status === 'CARREGANDO') {
@@ -2528,7 +2634,7 @@ const DB = (() => {
         const { motorista, matricula } = frotaIdentidade();
         const current = await fetchFrotaAtual(frota);
         if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
-        if (!isSameDriverRecord(current, motorista, matricula)) {
+        if (!await souTitularFrota(current, motorista, matricula, turno)) {
           throw apiError(`Frota bloqueada! Em condução por ${current.motorista_atual || 'outro motorista'}.`, 'FORBIDDEN');
         }
         const statusAtual = String(current.status || '').toUpperCase();
@@ -2570,6 +2676,11 @@ const DB = (() => {
                     inicio_carregamento: nowIso,
                     saida_rota: nowIso,
                     min_carregamento: 0,
+                    // E2 herdada continua do turno/data do ciclo 1
+                    // (conta p/ original e casa na conferencia dele),
+                    // nao do turno de quem seguiu a descarga.
+                    turno: ciclo?.turno || ciclo2.turno,
+                    data_ref: ciclo?.data_ref || ciclo2.data_ref,
                     status: 'EM_CURSO',
                     houve_ocorrencia: 'Sim',
                     ocorrencia: appendAuditoriaCiclo(ciclo2,
@@ -2639,7 +2750,7 @@ const DB = (() => {
         if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
         const statusAtual = String(current.status || '').toUpperCase();
         const { motorista, matricula } = frotaIdentidade();
-        const souTitular = isSameDriverRecord(current, motorista, matricula);
+        const souTitular = await souTitularFrota(current, motorista, matricula, current.turno_atual || session.Turno_Vinculado);
 
         if (emManutencao) {
           assertPermission(
@@ -2650,6 +2761,9 @@ const DB = (() => {
           if (isGestao && !souTitular) assertGestaoDoTurno(current.turno_atual || payload.turno || session.Turno_Vinculado);
           if (['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) {
             throw apiError('Finalize a viagem em andamento antes de sinalizar manutenção.', 'FORBIDDEN');
+          }
+          if (ehCargaPassagem(current) || ehCargaHerdada(current)) {
+            throw apiError('Frota carregada aguardando descarga: conclua a descarga/passagem antes de sinalizar manutenção, para não perder a carga herdada.', 'FORBIDDEN');
           }
           if (isFrotaOccupiedByOther(current, motorista, matricula) && !isGestao) {
             throw apiError(`A frota ${frota} está em condução por ${current.motorista_atual}.`, 'FORBIDDEN');
@@ -2709,7 +2823,7 @@ const DB = (() => {
 
         const current = await fetchFrotaAtual(frota);
         if (!current) throw apiError('Frota não encontrada no pátio. Assuma a frota antes de carregar.', 'NOT_FOUND');
-        if (!isSameDriverRecord(current, motorista, matricula)) {
+        if (!await souTitularFrota(current, motorista, matricula, turno)) {
           throw apiError(
             `Frota bloqueada! Em condução por ${current.motorista_atual || 'outro motorista'}.`,
             'FORBIDDEN'
@@ -2914,10 +3028,12 @@ const DB = (() => {
             headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
             body: {
               id_viagem: idViagem2,
+              // E2 nasce na identidade do ciclo 1: turno novo com
+              // data antiga sumia da conferencia do turno original.
               data_ref: ciclo.data_ref,
-              turno,
-              matricula,
-              motorista,
+              turno: ciclo.turno || turno,
+              matricula: ciclo.matricula || matricula,
+              motorista: ciclo.motorista || motorista,
               frota,
               origem: destino1,
               destino: destino2,
@@ -2942,6 +3058,8 @@ const DB = (() => {
                 body: {
                   origem: destino1,
                   destino: destino2,
+                  turno: ciclo.turno || ciclo2.turno,
+                  data_ref: ciclo.data_ref || ciclo2.data_ref,
                   inicio_carregamento: fimEntrega1Iso,
                   saida_rota: fimEntrega1Iso,
                   min_carregamento: 0,
@@ -3333,7 +3451,7 @@ const DB = (() => {
         if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
         if (isGestao) {
           assertGestaoDoTurno(current.turno_atual || current.ultimo_turno || payload.turno || session.Turno_Vinculado);
-        } else if (!(isMotorista && isSameDriverRecord(current, motorista, matricula))) {
+        } else if (!(isMotorista && await souTitularFrota(current, motorista, matricula, current.turno_atual || session.Turno_Vinculado))) {
           throw apiError('Apenas o motorista da frota ou a liderança pode registrar ocorrência nela.', 'FORBIDDEN');
         }
         const nowIso = new Date().toISOString();
@@ -3353,7 +3471,14 @@ const DB = (() => {
           });
           assertLinhasAfetadas(updated, 'Viagem não encontrada para registrar a ocorrência.');
         }
-        await patchFrota(frota, current, { observacao: ocorrencia, atualizado_em: nowIso });
+        // Ocorrencia nao apaga marcador de carga herdada/passagem
+        // gravado na observacao (senao a descarga herdada some).
+        const marcasPreservar = [MARCA_CARGA_HERDADA, MARCA_PASSAGEM_AUTO_CARREGADA]
+          .filter((m) => textoFrotaPassagem(current).includes(m) && !ocorrencia.includes(m));
+        await patchFrota(frota, current, {
+          observacao: [...marcasPreservar, ocorrencia].join(' ').trim(),
+          atualizado_em: nowIso
+        });
         return { ok: true, mensagem: 'Ocorrência registrada no painel da gestão!' };
       }
 

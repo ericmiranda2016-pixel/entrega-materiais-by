@@ -92,7 +92,7 @@ const Frota = (() => {
     maintLocal: '',
     customMaintLocalText: '',
     showPostDeliveryChoice: false,
-    modoApoio: localStorage.getItem('byd_modo_apoio') === '1',
+    modoApoio: Boolean(localStorage.getItem('byd_modo_apoio')),
     lastCompletedTripId: '',
     lastDeliveryLocation: '',
     showHandoverModal: false,
@@ -238,10 +238,12 @@ const Frota = (() => {
   }
 
   function splitOccurrenceEntries(rawText) {
+    // Auditoria do sistema (passagem automatica/descarga herdada)
+    // nao e ocorrencia do motorista: fora de contagem/PNG.
     return String(rawText || '')
       .split(/\s*\|\s*/)
       .map((s) => s.trim())
-      .filter(Boolean);
+      .filter((s) => s && !/^\[(PASSAGEM AUTOMÁTICA|DESCARGA HERDADA|ENTREGA 2 HERDADA)/.test(s));
   }
 
   function getAvailableLocations(extraLocals = []) {
@@ -1122,7 +1124,10 @@ const Frota = (() => {
       const soma3Etapas = tTransito + tDescarga + tRetorno;
       const cicloRef = soma3Etapas > 0 ? soma3Etapas : (Number(c.min_total) || 0);
 
-      if (c.status === 'CONCLUIDA') {
+      const apoioAutomatico = String(c.destino || '').trim().toUpperCase() === 'APOIO'
+        && (c.min_total === null || c.min_total === undefined
+          || String(c.ocorrencia || '').includes('[PASSAGEM AUTOMÁTICA'));
+      if (c.status === 'CONCLUIDA' && !apoioAutomatico) {
         d.concluidas += 1;
         d.totalMin += cicloRef;
         d.carregMin += Number(c.min_carregamento) || 0;
@@ -1284,9 +1289,14 @@ const Frota = (() => {
     // Modo Apoio é do motorista que entrou: outro login no mesmo
     // aparelho não herda o modo.
     const apoioDono = localStorage.getItem('byd_modo_apoio');
-    if (state.modoApoio && apoioDono && apoioDono !== '1' && apoioDono !== String(s.Matricula || '')) {
+    if (apoioDono && apoioDono !== '1' && apoioDono !== String(s.Matricula || '')) {
       state.modoApoio = false;
       localStorage.removeItem('byd_modo_apoio');
+    } else if (apoioDono) {
+      // Reload restaura o Modo Apoio do dono (gravado por matricula).
+      state.modoApoio = true;
+    } else {
+      state.modoApoio = false;
     }
     const opDate = operationalDateStr(myTurn);
     const stats = computeShiftStats(opDate, myTurn);
