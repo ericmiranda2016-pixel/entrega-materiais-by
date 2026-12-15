@@ -219,10 +219,28 @@
     };
   }
 
+  // Próxima ocorrência do MESMO turno depois desta janela. A
+  // passagem vencida nunca atravessa esse início: a partir dele,
+  // quem está na frota já pode ser o motorista da nova ocorrência
+  // (ex.: B de ontem vencido às 23:15 não pode expulsar o B de
+  // hoje que assumiu às 14:35).
+  function proximoInicioTurnoMotorista(janela) {
+    if (!janela) return null;
+    for (var offset = 1; offset <= 8; offset++) {
+      var base = new Date(
+        janela.inicio.getFullYear(), janela.inicio.getMonth(), janela.inicio.getDate() + offset
+      );
+      var proxima = janelaTurnoMotorista(janela.chave, base);
+      if (proxima && proxima.inicio > janela.inicio) return proxima.inicio;
+    }
+    return null;
+  }
+
   // Janela relevante agora: em alerta (alerta <= agora < fim) ou
-  // vencida há no máximo 18 h (aparelho abriu depois / replay).
-  // Fora disso devolve null — passagem antiga é da liderança,
-  // não força retroativa de dias atrás.
+  // vencida há no máximo 18 h (aparelho abriu depois / replay),
+  // mas sempre encerrando no início da próxima ocorrência do
+  // mesmo turno — o que vier primeiro. Fora disso devolve null:
+  // passagem antiga é da liderança, não força retroativa.
   function janelaPassagemMotorista(shiftValue, agora) {
     var now = agora instanceof Date ? new Date(agora.getTime()) : new Date(agora || Date.now());
     if (Number.isNaN(now.getTime())) return null;
@@ -231,7 +249,15 @@
       var base = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
       var janela = janelaTurnoMotorista(shiftValue, base);
       if (!janela) continue;
-      if (now >= janela.alerta && now.getTime() - janela.fim.getTime() <= 18 * 3600000) {
+      janela.proximoInicio = proximoInicioTurnoMotorista(janela);
+      var teto18h = janela.fim.getTime() + 18 * 3600000;
+      janela.limitePassagem = new Date(
+        janela.proximoInicio ? Math.min(teto18h, janela.proximoInicio.getTime()) : teto18h
+      );
+      var dentroDoLimite = janela.proximoInicio && janela.limitePassagem.getTime() === janela.proximoInicio.getTime()
+        ? now < janela.limitePassagem
+        : now <= janela.limitePassagem;
+      if (now >= janela.alerta && dentroDoLimite) {
         if (!melhor || janela.fim > melhor.fim) melhor = janela;
       }
     }

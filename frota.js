@@ -825,10 +825,18 @@ const Frota = (() => {
   function pendenciasPassagemAutomatica(now = new Date()) {
     return (state.frotasPatio || []).map((f) => {
       const status = String(f.status || '').toUpperCase();
-      if (['AGUARDANDO_TURNO', 'MANUTENCAO'].includes(status)) return null;
+      if (!['DISPONIVEL', 'CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(status)) return null;
       if (!f.motorista_atual && !f.matricula_atual) return null;
       const janela = window.Util.janelaPassagemMotorista(f.turno_atual, now);
-      return janela ? { frota: f, janela } : null;
+      if (!janela) return null;
+      const etapaInicio = f.etapa_inicio ? new Date(f.etapa_inicio) : null;
+      if (etapaInicio && !Number.isNaN(etapaInicio.getTime())) {
+        if (janela.proximoInicio && etapaInicio >= janela.proximoInicio) return null;
+        // Disponível assumida depois do fim pode ser o motorista
+        // seguinte: não alerta nem dispara contra ele.
+        if (janela.estado === 'VENCIDA' && status === 'DISPONIVEL' && etapaInicio > janela.fim) return null;
+      }
+      return { frota: f, janela };
     }).filter(Boolean);
   }
 
@@ -971,7 +979,19 @@ const Frota = (() => {
     DB.sendOrQueue({
       action: 'passagem_automatica_frotas',
       id_passagem_automatica: idPassagem,
-      executar_em: now.toISOString()
+      executar_em: now.toISOString(),
+      // Snapshot da varredura: replay offline só passa estas
+      // frotas se titular/status/etapa/viagem continuarem iguais.
+      snapshot_frotas: vencidas.map(({ frota: f, janela }) => ({
+        frota: f.frota,
+        motorista_atual: f.motorista_atual || '',
+        matricula_atual: f.matricula_atual || '',
+        turno_atual: f.turno_atual || '',
+        status: f.status || '',
+        etapa_inicio: f.etapa_inicio || '',
+        viagem_atual_id: f.viagem_atual_id || '',
+        data_operacional: janela.dataOperacional
+      }))
     }).then(async (res) => {
       if (res?.processadas?.length) toast(res.mensagem, 7000);
       const snapshot = await DB.sincronizarLeitura().catch(() => null);

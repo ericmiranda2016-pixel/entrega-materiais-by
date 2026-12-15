@@ -2148,6 +2148,15 @@ const DB = (() => {
           throw apiError('Horário da passagem automática inválido ou no futuro.', 'INVALID_INPUT');
         }
         const frotaFiltro = String(payload.frota || '').trim().toUpperCase();
+        // Snapshot do disparo (frota.js): replay offline só passa
+        // quem era titular/status/etapa/viagem no momento da
+        // varredura. Sem snapshot (fila antiga), valem as defesas
+        // de janela/etapa/status abaixo.
+        const snapshots = new Map(
+          (Array.isArray(payload.snapshot_frotas) ? payload.snapshot_frotas : [])
+            .map((item) => [String(item?.frota || '').trim().toUpperCase(), item])
+            .filter(([frotaSnapshot]) => frotaSnapshot)
+        );
         const patioRows = await restRequest('frotas_patio?select=*');
         const patio = (Array.isArray(patioRows) ? patioRows : [])
           .filter((row) => !frotaFiltro || String(row.frota || '').toUpperCase() === frotaFiltro);
@@ -2187,6 +2196,14 @@ const DB = (() => {
             if (!String(row.observacao || '').includes('[PASSAGEM AUTOMÁTICA')) continue;
             const janela = window.Util.janelaPassagemMotorista(turnoAtual, executarEm);
             if (!janela || janela.estado !== 'VENCIDA') continue;
+            // Replay só completa o evento da passagem que está
+            // gravada nesta frota — nunca carimba a janela atual
+            // numa passagem automática antiga de outro dia/turno.
+            const marcaEsperada = `[PASSAGEM AUTOMÁTICA ${janela.dataOperacional} ${turnoAtual}]`;
+            if (!String(row.observacao || '').includes(marcaEsperada)) continue;
+            const etapaPassagem = row.etapa_inicio ? new Date(row.etapa_inicio) : null;
+            if (!etapaPassagem || Number.isNaN(etapaPassagem.getTime())
+              || Math.abs(etapaPassagem.getTime() - janela.fim.getTime()) > 60000) continue;
             await registrarEventoPassagemAuto({
               frota,
               motoristaEvento: row.ultimo_motorista,
@@ -2203,6 +2220,56 @@ const DB = (() => {
             if (janela) ignoradas.push({ frota, motivo: 'antes_do_fim', fim: janela.fim.toISOString() });
             continue;
           }
+          // Replay antigo não força passagem fora da janela: a
+          // mesma ocorrência precisa continuar vencida AGORA
+          // (antes do próximo início do mesmo turno e do teto de
+          // 18 h). Executar_em velho, sozinho, não autoriza nada.
+          const janelaAgora = window.Util.janelaPassagemMotorista(turnoAtual, agoraReal);
+          if (!janelaAgora || janelaAgora.estado !== 'VENCIDA'
+            || janelaAgora.dataOperacional !== janela.dataOperacional
+            || janelaAgora.fim.getTime() !== janela.fim.getTime()) {
+            ignoradas.push({ frota, motivo: 'janela_expirada' });
+            continue;
+          }
+          if (!['DISPONIVEL', 'CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(status)) {
+            ignoradas.push({ frota, motivo: `status_${status}` });
+            continue;
+          }
+          // Snapshot do disparo: se titular/status/etapa/viagem
+          // mudaram desde a varredura, quem está na frota pode ser
+          // outro motorista — não passa.
+          const snapshot = snapshots.get(frota);
+          if (snapshots.size && !snapshot) {
+            ignoradas.push({ frota, motivo: 'fora_do_snapshot' });
+            continue;
+          }
+          if (snapshot) {
+            const mesmoSnapshot = String(snapshot.motorista_atual || '') === String(row.motorista_atual || '')
+              && String(snapshot.matricula_atual || '') === String(row.matricula_atual || '')
+              && normalizeShiftForSql(snapshot.turno_atual) === turnoAtual
+              && String(snapshot.status || '').trim().toUpperCase() === status
+              && String(snapshot.etapa_inicio || '') === String(row.etapa_inicio || '')
+              && String(snapshot.viagem_atual_id || '') === String(row.viagem_atual_id || '')
+              && String(snapshot.data_operacional || '') === janela.dataOperacional;
+            if (!mesmoSnapshot) {
+              ignoradas.push({ frota, motivo: 'snapshot_divergente' });
+              continue;
+            }
+          }
+          const etapaInicio = row.etapa_inicio ? new Date(row.etapa_inicio) : null;
+          const etapaValida = etapaInicio && !Number.isNaN(etapaInicio.getTime());
+          if (etapaValida && janela.proximoInicio && etapaInicio >= janela.proximoInicio) {
+            ignoradas.push({ frota, motivo: 'etapa_apos_proximo_turno' });
+            continue;
+          }
+          // DISPONIVEL com etapa começada depois do fim pode ser o
+          // motorista seguinte que já assumiu (assumir grava
+          // etapa_inicio=agora). Sem snapshot provando o titular
+          // esquecido, não expulsa: liderança resolve.
+          if (!snapshot && status === 'DISPONIVEL' && etapaValida && etapaInicio > janela.fim) {
+            ignoradas.push({ frota, motivo: 'disponivel_apos_fim_sem_snapshot' });
+            continue;
+          }
           const fimIso = janela.fim.toISOString();
           // Varredura atrasada: ciclo fecha no último marco real se
           // ele passou do fim (nunca volta no tempo); o evento de
@@ -2216,6 +2283,15 @@ const DB = (() => {
             // Viagem começou depois do fim: não é esquecimento deste
             // turno — liderança confere, sistema não finaliza.
             ignoradas.push({ frota, motivo: 'viagem_apos_fim' });
+            continue;
+          }
+          // Etapa ativa começada depois do fim só é esquecimento
+          // se o ciclo nasceu até o fim (ele avançou a etapa e
+          // esqueceu a passagem). Sem ciclo válido dessa janela,
+          // pode ser trabalho novo de outro titular.
+          if (!snapshot && status !== 'DISPONIVEL' && etapaValida && etapaInicio > janela.fim
+            && !(inicioCiclo && !Number.isNaN(inicioCiclo.getTime()) && inicioCiclo <= janela.fim)) {
+            ignoradas.push({ frota, motivo: 'etapa_apos_fim_sem_ciclo' });
             continue;
           }
           const marcosCiclo = [ciclo?.inicio_carregamento, ciclo?.saida_rota, ciclo?.chegada_descarga]
@@ -2349,6 +2425,8 @@ const DB = (() => {
             `turno_atual=eq.${encodeURIComponent(row.turno_atual || turnoAtual)}`
           ];
           if (row.motorista_atual) filtros.push(`motorista_atual=eq.${encodeURIComponent(row.motorista_atual)}`);
+          if (row.matricula_atual) filtros.push(`matricula_atual=eq.${encodeURIComponent(row.matricula_atual)}`);
+          if (row.etapa_inicio) filtros.push(`etapa_inicio=eq.${encodeURIComponent(row.etapa_inicio)}`);
           if (idViagem) filtros.push(`viagem_atual_id=eq.${encodeURIComponent(idViagem)}`);
           const updated = await restRequest(`frotas_patio?${filtros.join('&')}`, {
             method: 'PATCH',
