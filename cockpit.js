@@ -753,6 +753,9 @@ const Cockpit = (() => {
   function canCloseShift() {
     return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO'].includes(closingRole());
   }
+  function canFinalizarMaterial() {
+    return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ESTOQUISTA'].includes(closingRole());
+  }
 
   // Finalizar lote (Eric 14/12 18:47): mesma permissao da passagem
   // (Lideranca/Suporte/Admin). Lista mora em config_frota
@@ -801,6 +804,45 @@ const Cockpit = (() => {
         : `Não consegui ${reabrir ? 'reabrir' : 'finalizar'}: ${String((err && err.message) || err || 'erro desconhecido')}`);
     } finally {
       finalizarLoteBusy = false;
+      try { await DB.sincronizarLeitura(); } catch (_) {}
+      render();
+    }
+  }
+
+  let finalizarMaterialBusy = false;
+  async function handleFinalizarMaterial(btn) {
+    if (finalizarMaterialBusy || !canFinalizarMaterial()) return;
+    const nome = btn.dataset.matLot || '';
+    const modelo = btn.dataset.matModel || '';
+    const componente = btn.dataset.matComp || '';
+    const saldo = Math.max(0, Number(btn.dataset.matSaldo) || 0);
+    const emEstoque = Number(btn.dataset.matEstoque) || 0;
+    const reabrir = btn.dataset.matAcao === 'reabrir';
+    const rotulo = window.Util.rotuloLote(modelo, nome);
+    const pergunta = reabrir
+      ? `Reabrir o material ${componente} do lote ${rotulo}? Ele volta para cobrança e pendentes.`
+      : `Finalizar só o material ${componente} do lote ${rotulo}, sem finalizar o lote?\n\nFalta enviar: ${saldo} palete(s) · Em estoque: ${emEstoque}.\nSó esse componente vai a 100% e sai de cobrança/divergência, sem viagem, palete no KPI ou estoque inventado. Outros componentes seguem intactos. Reabrir desfaz.`;
+    if (!window.confirm(pergunta)) return;
+    finalizarMaterialBusy = true;
+    btn.disabled = true;
+    try {
+      const res = await DB.sendOrQueue({
+        action: reabrir ? 'reabrir_material' : 'finalizar_material',
+        Nome_Lote: nome,
+        Modelo_Base: modelo,
+        Componente: componente,
+        Turno: getFilters().targetShift,
+        Turno_Origem: btn.dataset.matOrigem || getFilters().targetShift,
+        Saldo_Restante: saldo,
+        Em_Estoque: emEstoque
+      });
+      showToast(res?.mensagem || (reabrir ? 'Material reaberto.' : 'Material finalizado. Lote segue aberto.'));
+    } catch (err) {
+      showToast(isNetworkError(err)
+        ? 'Sem internet: ficou na fila do aparelho e será enviado ao reconectar.'
+        : `Não consegui ${reabrir ? 'reabrir' : 'finalizar'}: ${String((err && err.message) || err || 'erro desconhecido')}`);
+    } finally {
+      finalizarMaterialBusy = false;
       try { await DB.sincronizarLeitura(); } catch (_) {}
       render();
     }
@@ -2959,6 +3001,8 @@ const Cockpit = (() => {
     if (!container.dataset.finalizarBound) {
       container.dataset.finalizarBound = '1';
       container.addEventListener('click', (event) => {
+        const btnMat = event.target.closest('[data-mat-acao]');
+        if (btnMat) { handleFinalizarMaterial(btnMat); return; }
         const btn = event.target.closest('[data-finalizar-acao]');
         if (btn) handleFinalizarLote(btn);
       });
@@ -3033,6 +3077,7 @@ const Cockpit = (() => {
                   <span>Piso: <strong>${c.sent}/${c.meta}</strong> (Falta ${saldoPiso}) · Est: <strong style="${stockVal < 0 ? 'color:var(--danger-text)' : ''}">${stockVal}</strong> (Cobrar ${faltaRec})</span>
                 </div>
                 <div class="item-track"><span style="width:${c.meta > 0 ? Math.min(100, Math.round((c.sent / c.meta) * 100)) : 0}%"></span></div>
+                ${canFinalizarMaterial() && !lot.finalizado ? `<button type="button" class="button ${c.materialFinalizado ? 'button-ghost' : ''}" data-mat-acao="${c.materialFinalizado ? 'reabrir' : 'finalizar'}" data-mat-model="${escapeHtml(lot.model)}" data-mat-lot="${escapeHtml(lot.name)}" data-mat-comp="${escapeHtml(c.name)}" data-mat-origem="${escapeHtml(lot.shift || '')}" data-mat-saldo="${saldoPiso}" data-mat-estoque="${stockVal}">${c.materialFinalizado ? 'Reabrir material' : 'Finalizar material'}</button>` : ''}
               </div>`;
             }).join('')}
           </div>

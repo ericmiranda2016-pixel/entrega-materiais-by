@@ -3026,7 +3026,7 @@
     return { lista: filtrada, removido: filtrada.length !== atual.length };
   }
 
-  /* Material finalizado do turno anterior (Eric 15/12; so herdado, nunca do turno atual):
+  /* Material finalizado por componente (Eric 15/12 18:43; sem finalizar lote):
      igual finalizar lote, mas por lote+componente. Material que
      acabou de verdade nao fica cobrando recebimento, nao aparece
      como pendente/divergencia e nao aceita lancamento novo — e

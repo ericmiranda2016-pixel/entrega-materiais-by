@@ -108,11 +108,9 @@ window.Estoque = (() => {
     return Array.isArray(state.snapshot?.TB_Apontamentos) ? state.snapshot.TB_Apontamentos : [];
   }
 
-  // Finalizar material do turno ANTERIOR (Eric 15/12): botao so
-  // para material/lote herdado de outro turno, nunca do atual.
-  // Lista em config_frota (materiais_finalizados), sem apagar
-  // dado; finalizado sai de cobranca/divergencia e completa a
-  // saida ate a meta na leitura. Reabrir desfaz.
+  // Finalizar material por componente (Eric 15/12 18:43): sem
+  // finalizar o lote. Lista config_frota materiais_finalizados;
+  // so esse componente vai a 100%/sai de cobranca. Reabrir desfaz.
   function materiaisFinalizados() {
     const lista = state.snapshot?.Config_Frota?.materiais_finalizados
       || (typeof DB !== 'undefined' && DB.getCachedConfigFrota
@@ -131,7 +129,7 @@ window.Estoque = (() => {
   function loteFinalizado(modelo, lote) {
     return window.Util.loteEstaFinalizado(lotesFinalizados(), modelo, lote);
   }
-  function canFinalizarMaterialAnterior() {
+  function canFinalizarMaterial() {
     const role = String(state.session?.Perfil || '').toUpperCase();
     return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ESTOQUISTA'].includes(role);
   }
@@ -154,17 +152,14 @@ window.Estoque = (() => {
         .map((r) => ({ turno: r.Turno, dataHora: r.DataHora })));
     return window.Util.turnoOrigemHerdadoLote(lot, movimentos, getActiveShift());
   }
-  // Todos os lotes herdados em aberto (nao so o selecionado no
-  // passo 1): o card de finalizar material tem que aparecer
-  // mesmo se o lote selecionado for do turno atual.
-  function lotesHerdadosParaMaterial() {
-    if (!canFinalizarMaterialAnterior()) return [];
+  // Todos os lotes em aberto: botao por componente, lote intacto.
+  function lotesParaFinalizarMaterial() {
+    if (!canFinalizarMaterial()) return [];
     const models = getModels();
     return getActiveLots()
       .filter((lot) => !loteFinalizado(lot.Modelo_Base, lot.Nome_Lote))
       .map((lot) => {
-        const origem = turnoOrigemHerdado(lot);
-        if (!origem) return null;
+        const origem = turnoOrigemHerdado(lot) || getActiveShift();
         const model = models.find((m) => mesmoModelo(m.Modelo_Base, lot.Modelo_Base));
         if (!model || !Array.isArray(model.Componentes) || !model.Componentes.length) return null;
         return {
@@ -177,8 +172,8 @@ window.Estoque = (() => {
       .filter(Boolean);
   }
   let finalizarMaterialBusy = false;
-  async function handleFinalizarMaterialAnterior(btn) {
-    if (finalizarMaterialBusy || !canFinalizarMaterialAnterior()) return;
+  async function handleFinalizarMaterial(btn) {
+    if (finalizarMaterialBusy || !canFinalizarMaterial()) return;
     const modelo = btn.getAttribute('data-mat-model') || '';
     const lote = btn.getAttribute('data-mat-lot') || '';
     const componente = btn.getAttribute('data-mat-comp') || '';
@@ -186,14 +181,10 @@ window.Estoque = (() => {
     const saldo = Math.max(0, Number(btn.getAttribute('data-mat-saldo')) || 0);
     const emEstoque = Number(btn.getAttribute('data-mat-estoque')) || 0;
     const reabrir = btn.getAttribute('data-mat-acao') === 'reabrir';
-    if (!turnoOrigem || normTurn(turnoOrigem) === normTurn(getActiveShift())) {
-      notify('Finalizar material é só para material herdado do turno anterior.', true);
-      return;
-    }
     const rotulo = window.Util.rotuloLote(modelo, lote);
     const pergunta = reabrir
-      ? `Reabrir o material ${componente} do lote ${rotulo} (herdado do ${turnoOrigem})? Ele volta para cobrança, pendentes e aceita lançamento.`
-      : `Finalizar o material ${componente} do lote ${rotulo}, herdado do ${turnoOrigem}?\n\nFalta enviar: ${saldo} palete(s) · Em estoque: ${emEstoque}.\nO saldo de saída será completado até a meta no Cockpit e no relatório, sem gerar viagem nem lançamento e sem apagar dado nenhum. Ele sai de cobrança, divergência e pendentes até reabrir.`;
+      ? `Reabrir o material ${componente} do lote ${rotulo}? Ele volta para cobrança, pendentes e aceita lançamento.`
+      : `Finalizar só o material ${componente} do lote ${rotulo}, sem finalizar o lote?\n\nFalta enviar: ${saldo} palete(s) · Em estoque: ${emEstoque}.\nSó esse componente vai a 100% e sai de cobrança/divergência, sem viagem, palete no KPI ou estoque inventado. Outros componentes seguem intactos. Reabrir desfaz.`;
     if (!window.confirm(pergunta)) return;
     finalizarMaterialBusy = true;
     btn.disabled = true;
@@ -204,11 +195,11 @@ window.Estoque = (() => {
         Modelo_Base: modelo,
         Componente: componente,
         Turno: getActiveShift(),
-        Turno_Origem: turnoOrigem,
+        Turno_Origem: turnoOrigem || getActiveShift(),
         Saldo_Restante: saldo,
         Em_Estoque: emEstoque
       });
-      notify(res?.mensagem || (reabrir ? 'Material reaberto.' : 'Material do turno anterior finalizado.'));
+      notify(res?.mensagem || (reabrir ? 'Material reaberto.' : 'Material finalizado. Lote segue aberto.'));
     } catch (err) {
       notify(err.code === 'NETWORK_ERROR'
         ? 'Sem internet: ficou na fila do aparelho e será enviado ao reconectar.'
@@ -1458,8 +1449,8 @@ window.Estoque = (() => {
     const avulsoPool = getAvulsoPool();
     const handoverLots = getHandoverSummary();
     const currentShift = getActiveShift();
-    const lotesHerdados = lotesHerdadosParaMaterial();
-    const materiaisAnterioresFinalizados = materiaisFinalizados().filter((f) => f.turnoOrigem && normTurn(f.turnoOrigem) !== normTurn(currentShift));
+    const lotesMaterial = lotesParaFinalizarMaterial();
+    const materiaisFinalizadosLista = materiaisFinalizados();
     const lock = getLockedShiftInfo();
     const todayStr = operationalDateStr(currentShift);
     const todayEntries = getEntradas().filter(
@@ -1626,37 +1617,37 @@ window.Estoque = (() => {
         </div>
       </article>
 
-      ${lotesHerdados.length ? `
+      ${lotesMaterial.length ? `
         <article class="card">
           <div class="card-header u-642634d5">
-            <h3 class="card-title">Finalizar material do turno anterior</h3>
-            <span class="meta-badge">${lotesHerdados.length} lote(s) herdado(s)</span>
+            <h3 class="card-title">Finalizar material</h3>
+            <span class="meta-badge">${lotesMaterial.length} lote(s) em aberto</span>
           </div>
-          <p class="muted-small u-6ecbc86b">Só material herdado de outro turno: sai de cobrança e divergência e completa a saída até a meta, sem viagem fantasma e sem apagar dado. Reabrir desfaz.</p>
+          <p class="muted-small u-6ecbc86b">Por componente, sem finalizar o lote: só ele vai a 100% e sai de cobrança/divergência, sem viagem ou palete no KPI. Reabrir desfaz.</p>
           <div class="stack">
-            ${lotesHerdados.map((h) => h.componentes.map((c) => `
+            ${lotesMaterial.map((h) => h.componentes.map((c) => `
               <div class="trip-item u-21f78854">
                 <div class="u-3f9f96c6">
-                  <p class="trip-item-title">${esc(window.Util.rotuloLote(h.lot.Modelo_Base, h.lot.Nome_Lote))} (${esc(h.origem)}) · ${esc(c.nome)}${c.finalizado ? ' <span class="status-tag ok">Finalizado</span>' : ''}</p>
+                  <p class="trip-item-title">${esc(window.Util.rotuloLote(h.lot.Modelo_Base, h.lot.Nome_Lote))} · ${esc(c.nome)}${c.finalizado ? ' <span class="status-tag ok">Finalizado</span>' : ''}</p>
                   <p class="trip-item-meta">Falta enviar: <strong>${c.faltaEnviar}</strong> · Em estoque: <strong>${c.emEstoque}</strong> · Falta receber: <strong>${c.faltaReceber}</strong></p>
                 </div>
-                <button type="button" class="button ${c.finalizado ? 'button-ghost' : ''} u-6d567387" data-mat-acao="${c.finalizado ? 'reabrir' : 'finalizar'}" data-mat-model="${esc(h.lot.Modelo_Base)}" data-mat-lot="${esc(h.lot.Nome_Lote)}" data-mat-comp="${esc(c.nome)}" data-mat-origem="${esc(h.origem)}" data-mat-saldo="${c.faltaEnviar}" data-mat-estoque="${c.emEstoque}">${c.finalizado ? 'Reabrir material' : 'Finalizar material do turno anterior'}</button>
+                <button type="button" class="button ${c.finalizado ? 'button-ghost' : ''} u-6d567387" data-mat-acao="${c.finalizado ? 'reabrir' : 'finalizar'}" data-mat-model="${esc(h.lot.Modelo_Base)}" data-mat-lot="${esc(h.lot.Nome_Lote)}" data-mat-comp="${esc(c.nome)}" data-mat-origem="${esc(h.origem)}" data-mat-saldo="${c.faltaEnviar}" data-mat-estoque="${c.emEstoque}">${c.finalizado ? 'Reabrir material' : 'Finalizar material'}</button>
               </div>
             `).join('')).join('')}
           </div>
         </article>
       ` : ''}
-      ${materiaisAnterioresFinalizados.length && canFinalizarMaterialAnterior() ? `
+      ${materiaisFinalizadosLista.length && canFinalizarMaterial() ? `
         <article class="card">
           <div class="card-header u-642634d5">
-            <h3 class="card-title">Materiais do turno anterior finalizados</h3>
+            <h3 class="card-title">Materiais finalizados</h3>
           </div>
           <div class="stack">
-            ${materiaisAnterioresFinalizados.map((f) => `
+            ${materiaisFinalizadosLista.map((f) => `
               <div class="trip-item u-21f78854">
                 <div class="u-3f9f96c6">
                   <p class="trip-item-title">${esc(window.Util.rotuloLote(f.modelo, f.nome))} · ${esc(f.componente)} <span class="status-tag ok">Finalizado</span></p>
-                  <p class="trip-item-meta">Herdado do ${esc(f.turnoOrigem)} · saldo restante: <strong>${f.saldoRestante}</strong></p>
+                  <p class="trip-item-meta">Saldo restante: <strong>${f.saldoRestante}</strong></p>
                 </div>
                 <button type="button" class="button button-ghost u-6d567387" data-mat-acao="reabrir" data-mat-model="${esc(f.modelo)}" data-mat-lot="${esc(f.nome)}" data-mat-comp="${esc(f.componente)}" data-mat-origem="${esc(f.turnoOrigem)}" data-mat-saldo="${f.saldoRestante}" data-mat-estoque="${f.emEstoque}">Reabrir material</button>
               </div>
@@ -1857,7 +1848,7 @@ window.Estoque = (() => {
     });
 
     container.querySelectorAll('[data-mat-acao]').forEach((btn) => {
-      btn.addEventListener('click', () => handleFinalizarMaterialAnterior(btn));
+      btn.addEventListener('click', () => handleFinalizarMaterial(btn));
     });
 
     container.querySelectorAll('[data-est-alloc]').forEach((btn) => {

@@ -5365,16 +5365,15 @@ const DB = (() => {
         };
       }
 
-      // Finalizar material do turno ANTERIOR (Eric 15/12): volta
-      // so para material/lote herdado de outro turno; material do
-      // turno atual nao finaliza aqui (segue Finalizar lote no
-      // Cockpit). CAS corrigido, sem apagar dado: grava na lista
-      // materiais_finalizados e a leitura completa a saida ate a
-      // meta, fora de cobranca/divergencia. Reabrir desfaz.
+      // Finalizar material por componente (Eric 15/12 18:43):
+      // qualquer lote/componente, sem finalizar o lote inteiro.
+      // CAS, sem apagar dado: grava materiais_finalizados e a
+      // leitura completa so esse componente ate a meta, fora de
+      // cobranca/divergencia, sem viagem/palete KPI. Reabrir desfaz.
       if (['finalizar_material', 'reabrir_material'].includes(payload.action)) {
         assertPermission(
           session, () => isLeader || isSupport || isAdmin || isEstoquista,
-          'Finalizar material do turno anterior e so para Lideranca, Suporte, Admin Geral ou Estoquista.'
+          'Finalizar material e so para Lideranca, Suporte, Admin Geral ou Estoquista.'
         );
         const canonicoMat = window.Util.normalizarLote(
           payload.Modelo_Base, assertTextoObrigatorio(payload.Nome_Lote, 'O lote')
@@ -5382,25 +5381,13 @@ const DB = (() => {
         if (!canonicoMat) throw apiError('Informe o modelo e o codigo do lote.', 'INVALID_INPUT');
         const componenteMat = assertTextoObrigatorio(payload.Componente, 'O material');
         const turnoAtualMat = assertTurnoDaSessao(session, payload.Turno);
-        const turnoOrigemMat = normalizeShiftForSql(payload.Turno_Origem);
-        if (!turnoOrigemMat || turnKey(turnoOrigemMat) === turnKey(turnoAtualMat)) {
-          const errAtual = apiError(
-            'Finalizar material e so para material herdado do turno anterior, nao do turno atual.',
-            'INVALID_INPUT'
-          );
-          errAtual.status = 400;
-          throw errAtual;
-        }
+        const turnoOrigemMat = normalizeShiftForSql(payload.Turno_Origem) || turnoAtualMat;
         const resultadoMat = await atualizarConfigFrota('materiais_finalizados', [], (atualBruto) => {
           const listaMat = window.Util.normalizarMateriaisFinalizados(
             Array.isArray(atualBruto) ? atualBruto : []);
           const existenteMat = listaMat.find((f) =>
             window.Util.chaveComponenteLote(f.modelo, f.nome, f.componente) ===
             window.Util.chaveComponenteLote(canonicoMat.modeloBase, canonicoMat.nome, componenteMat));
-          if (existenteMat && existenteMat.turnoOrigem &&
-              turnKey(existenteMat.turnoOrigem) === turnKey(turnoAtualMat)) {
-            throw apiError('Material do turno atual nao pode ser finalizado/reaberto por aqui.', 'INVALID_INPUT');
-          }
           const r = payload.action === 'finalizar_material'
             ? window.Util.mesclarMaterialFinalizado(listaMat, {
               modelo: canonicoMat.modeloBase,
@@ -5423,7 +5410,7 @@ const DB = (() => {
           ok: true,
           materiais_finalizados: resultadoMat.lista,
           mensagem: payload.action === 'finalizar_material'
-            ? `Material do ${turnoOrigemMat} finalizado: ${canonicoMat.nome} · ${componenteMat}. Nao gera viagem nem cobranca.`
+            ? `Material finalizado: ${canonicoMat.nome} · ${componenteMat}. Lote segue aberto; nao gera viagem nem cobranca.`
             : `Material reaberto: ${canonicoMat.nome} · ${componenteMat}.`
         };
       }
