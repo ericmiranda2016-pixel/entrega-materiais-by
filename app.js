@@ -739,7 +739,7 @@
       beginListSkeletons();
       const snapshot = await DB.sincronizarLeitura();
       applySnapshot(snapshot);
-      if (!snapshot.offline) setLastRefreshTime();
+      if (!snapshot.offline && !snapshot.partial) setLastRefreshTime();
     } catch (error) {
       if (goToLoginIfUnauthorized(error)) return;
       showToast(error.message || 'Não foi possível sincronizar os dados.');
@@ -905,7 +905,7 @@
     if (Array.isArray(snapshot.Controle_Turnos)) shiftControls = snapshot.Controle_Turnos;
     if (Array.isArray(snapshot.Estoque_Saldo)) {
       stockBalances = snapshot.Estoque_Saldo;
-      hasStockTracking = !snapshot.offline || stockBalances.length > 0;
+      hasStockTracking = (!snapshot.offline && !(snapshot.partialTables || []).includes('estoque_saldo')) || stockBalances.length > 0;
     }
     if (Array.isArray(snapshot.Entradas_Estoque)) {
       stockEntries = snapshot.Entradas_Estoque;
@@ -913,7 +913,8 @@
     if (Array.isArray(snapshot.Avarias_Turno)) {
       avariasTurno = snapshot.Avarias_Turno;
     }
-    const hasAuthoritativeLots = !snapshot.offline && Array.isArray(snapshot.Cadastro_Lista_Lotes);
+    // Sync parcial de lotes: a lista veio do cache, não é autoritativa.
+    const hasAuthoritativeLots = !snapshot.offline && !(snapshot.partialTables || []).includes('lotes') && Array.isArray(snapshot.Cadastro_Lista_Lotes);
     if (Array.isArray(snapshot.Cadastro_Lista_Lotes)) {
       activeLots = mergeLotCollections(snapshot.Cadastro_Lista_Lotes, activeLots, hasAuthoritativeLots);
       persistLots();
@@ -938,7 +939,7 @@
     localStorage.setItem('Progresso_Lotes', JSON.stringify(lotProgress));
     if (Array.isArray(snapshot.Config_Usuarios)) adminUsers = visibleUsers(snapshot.Config_Usuarios);
     else if (canOpenAdminViews()) adminUsers = offlineUsers();
-    adminDataOffline = Boolean(snapshot.offline);
+    adminDataOffline = Boolean(snapshot.offline) || (snapshot.partialTables || []).includes('usuarios');
 
     if (window.Frota && typeof Frota.updateFromSnapshot === 'function') {
       Frota.updateFromSnapshot(snapshot);
@@ -1771,7 +1772,7 @@
       if (snapshot && !snapshot.offline) {
         applySnapshot(snapshot);
         refreshViews();
-        setLastRefreshTime();
+        if (!snapshot.partial) setLastRefreshTime();
       }
     } catch (error) {
       if (error.code === 'AUTH_REQUIRED') goToLoginIfUnauthorized(error);
@@ -1785,7 +1786,7 @@
       (snapshot) => {
         applySnapshot(snapshot);
         refreshViews();
-        setLastRefreshTime();
+        if (snapshot && !snapshot.offline && !snapshot.partial) setLastRefreshTime();
       },
       (status, connected) => {
         if (connected) pollingBackoffMs = 15000;
@@ -2398,7 +2399,7 @@
         if (window.Frota && typeof Frota.updateFromSnapshot === 'function') {
           Frota.updateFromSnapshot(result.snapshot || {});
         }
-        if (result.snapshot && !result.snapshot.offline) setLastRefreshTime();
+        if (result.snapshot && !result.snapshot.offline && !result.snapshot.partial) setLastRefreshTime();
         showToast(`Sincronizado! ${result.sent || 0} pendência(s) enviada(s).`);
         return;
       }
@@ -2408,7 +2409,7 @@
       renderLots();
       DB.setCache(records);
       refreshViews();
-      if (result.snapshot && !result.snapshot.offline) setLastRefreshTime();
+      if (result.snapshot && !result.snapshot.offline && !result.snapshot.partial) setLastRefreshTime();
       showToast(`Sincronizado! ${result.sent || 0} pendência(s) enviada(s).`);
     } catch (error) {
       if (!goToLoginIfUnauthorized(error)) showToast(error.message || 'Falha ao sincronizar.', 5000);

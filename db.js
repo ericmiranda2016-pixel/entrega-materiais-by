@@ -93,12 +93,18 @@ const DB = (() => {
   let supabaseClient = null;
   let realtimeChannel = null;
   let realtimeConnected = false;
+  // Canal criado mas morto (CLOSED/erro): distinto de conectando,
+  // para o listener de rede saber que pode reinscrever.
+  let realtimeChannelDead = false;
   let realtimeFailures = 0;
   let realtimeBlockedByNetwork = false;
   let realtimeDebounceTimer = null;
   let lifecycleListenersBound = false;
   let lastRealtimeHandlers = { onSnapshotUpdate: null, onStatusChange: null };
   let syncInFlight = null;
+  // Mutex da fila offline: dois syncQueue simultâneos executariam o
+  // mesmo item e o setQueue de um apagaria o resultado do outro.
+  let queueSyncInFlight = null;
   // Sessão convidada do Coordenador (link direto ?coordenador=1, sem
   // login): vive SÓ em memória. Nunca é gravada no localStorage, para
   // não sobrescrever/apagar uma sessão real salva no mesmo aparelho;
@@ -164,7 +170,12 @@ const DB = (() => {
       try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
       if (!response.ok) {
         const msg = (data && (data.message || data.details || data.hint)) || `HTTP ${response.status}`;
-        throw new Error(msg);
+        const httpError = new Error(msg);
+        // Status preservado: 429/5xx é transitório (fila offline),
+        // 4xx de validação não é — sem o status os dois viravam
+        // SERVER_ERROR e a ação se perdia em vez de enfileirar.
+        httpError.status = response.status;
+        throw httpError;
       }
       return data;
     } finally {
@@ -253,7 +264,9 @@ const DB = (() => {
     if (/load failed|failed to fetch|networkerror|fetch|abort|timeout/i.test(msg)) {
       return apiError('Falha de rede ao conectar com o Supabase.', 'NETWORK_ERROR');
     }
-    return apiError(msg || 'Erro no banco de dados Supabase.', 'SERVER_ERROR');
+    const translated = apiError(msg || 'Erro no banco de dados Supabase.', 'SERVER_ERROR');
+    if (err && Number(err.status)) translated.status = Number(err.status);
+    return translated;
   }
 
   function isAuthorizationError(error) {
@@ -3302,6 +3315,23 @@ const DB = (() => {
     'LAST_ADMIN'
   ];
 
+  // Transitório = vale tentar de novo depois, na mesma ordem: rede,
+  // timeout, 429 (rate limit) e 5xx do servidor. O resto ou é
+  // definitivo (marca e avisa) ou autorização (para e propaga).
+  function isTransientQueueError(error) {
+    if (!error) return false;
+    if (error.code === 'NETWORK_ERROR') return true;
+    const status = Number(error.status) || 0;
+    return status === 429 || status >= 500;
+  }
+
+  // Identidade estável de cada item da fila: é o que permite mesclar
+  // no fim do sync os itens enfileirados DURANTE o sync (sem o
+  // setQueue final apagá-los) e respeitar remoções feitas no meio.
+  function newQueueUid() {
+    return `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
   function queueItemId(item) {
     if (!item) return '';
     const primeiroItem = Array.isArray(item.itens) && item.itens.length ? item.itens[0] : {};
@@ -3378,6 +3408,7 @@ const DB = (() => {
       };
     }
     if (!queueItem._queuedAt) queueItem._queuedAt = new Date().toISOString();
+    if (!queueItem._queueUid) queueItem._queueUid = newQueueUid();
     let queue = getQueue();
     const id = queueItemId(queueItem);
     if (id && !['editar_apontamento', 'reverse', 'estornar_apontamento', 'estornar_entrada', 'salvar_recurso', 'avancar_etapa_frota'].includes(queueItem.action)) {
@@ -3455,7 +3486,9 @@ const DB = (() => {
     try {
       return await executeSupabaseWrite(payload, activeSession);
     } catch (error) {
-      if (error.code === 'NETWORK_ERROR') {
+      // Rede, 429 e 5xx enfileiram para replay na ordem; erro de
+      // validação/permissão continua voltando direto para a UI.
+      if (isTransientQueueError(error)) {
         queueDriverEvent(payload, activeSession);
         enqueue(payload);
       }
@@ -3463,17 +3496,35 @@ const DB = (() => {
     }
   }
 
-  async function syncQueue() {
+  // Mutex: quem chamar syncQueue com um sync já rodando espera o
+  // MESMO sync (não executa item em dobro nem sobrescreve a fila).
+  // Item enfileirado durante o sync é mesclado no fim, na ordem, e
+  // fica para o próximo sync — nunca é apagado pelo setQueue final.
+  function syncQueue() {
+    if (queueSyncInFlight) return queueSyncInFlight;
+    queueSyncInFlight = (async () => {
+      try {
+        return await syncQueueOnce();
+      } finally {
+        queueSyncInFlight = null;
+      }
+    })();
+    return queueSyncInFlight;
+  }
+
+  async function syncQueueOnce() {
     // Correção enfileirada pela versão antiga (apontamento qtd 0)
     // pode estar marcada com erro definitivo do check constraint:
     // o caminho novo (config_frota) aceita o mesmo payload, então
     // desmarca para tentar de novo em vez de ficar travada.
     const queue = getQueue().map((item) => {
-      if (item && item.action === 'corrigir_viagem_conferencia' && item._queueError) {
-        const { _queueError, _queueErrorCode, _queueErrorEm, ...limpo } = item;
+      if (!item || typeof item !== 'object') return item;
+      const comUid = item._queueUid ? item : { ...item, _queueUid: newQueueUid() };
+      if (comUid.action === 'corrigir_viagem_conferencia' && comUid._queueError) {
+        const { _queueError, _queueErrorCode, _queueErrorEm, ...limpo } = comUid;
         return limpo;
       }
-      return item;
+      return comUid;
     });
     const session = getSession();
     if (!queue.length || !session || !navigator.onLine) return 0;
@@ -3481,16 +3532,37 @@ const DB = (() => {
     // a sincronização de leitura NÃO esvazia a fila offline de quem usou
     // o aparelho antes — a fila fica intacta para o dono dela enviar.
     if (String(session.Perfil || '').toUpperCase() === 'COORDENADOR') return 0;
-    if (!hasPendingQueueWork()) return 0;
+    if (!queue.some((item) => item && !item._queueError)) return 0;
+    // Persiste os uids dos itens legados antes de processar: é a
+    // referência para mesclar/remover certo no fim.
+    setQueue(queue);
+    const originalUids = new Set(queue.map((item) => item && item._queueUid).filter(Boolean));
+
+    // Grava o resultado mesclando com a fila atual do aparelho:
+    // - itens que sobraram (remaining + não processados) só voltam se
+    //   ainda estiverem na fila atual (remoção no meio é respeitada);
+    // - itens novos enfileirados durante o sync entram no fim, na
+    //   ordem em que foram enfileirados.
+    const persistMerged = (sobraram) => {
+      const atual = getQueue();
+      const uidsAtuais = new Set(atual.map((item) => item && item._queueUid).filter(Boolean));
+      const mantidos = sobraram.filter((item) => item && uidsAtuais.has(item._queueUid));
+      const novos = atual.filter((item) => item && (!item._queueUid || !originalUids.has(item._queueUid)));
+      setQueue(mantidos.concat(novos));
+    };
 
     const remaining = [];
     let sent = 0;
     const errosDefinitivos = [];
+    const emitErros = () => {
+      const totalErros = getQueueErrors().length;
+      errosDefinitivos.forEach((detail) => emitQueueError({ ...detail, totalErros }));
+    };
 
     for (let index = 0; index < queue.length; index++) {
       const payload = queue[index];
-      if (payload._queueError) {
-        remaining.push(payload);
+      if (!payload || payload._queueError) {
+        if (payload) remaining.push(payload);
         continue;
       }
       // Roda como quem enfileirou; item antigo sem snapshot de sessão
@@ -3543,25 +3615,36 @@ const DB = (() => {
           });
           continue;
         }
-        if (isAuthorizationError(error)) {
-          setQueue(remaining.concat(queue.slice(index)));
-          errosDefinitivos.forEach((detail) => emitQueueError({
-            ...detail,
-            totalErros: getQueueErrors().length
-          }));
-          throw error;
+        if (isTransientQueueError(error) || isAuthorizationError(error)) {
+          // PARA no primeiro transitório/autorização: executar o
+          // próximo fora de ordem perdia etapa (iniciar falhava por
+          // rede, avançar executava e caía em erro definitivo).
+          // Este item e todos os seguintes ficam na fila, na ordem,
+          // para a próxima tentativa.
+          const pendente = {
+            ...payload,
+            _queueAttempts: (Number(payload._queueAttempts) || 0) + 1,
+            _lastQueueError: error.message || ''
+          };
+          persistMerged(remaining.concat([pendente], queue.slice(index + 1)));
+          emitErros();
+          if (isAuthorizationError(error) && !isTransientQueueError(error)) throw error;
+          return sent;
         }
-        // Rede/servidor: continua pendente para a próxima tentativa.
-        remaining.push({
+        // Erro desconhecido: trata como transitório (não perde a
+        // ação nem quebra a ordem) e para o lote aqui.
+        const pendente = {
           ...payload,
           _queueAttempts: (Number(payload._queueAttempts) || 0) + 1,
           _lastQueueError: error.message || ''
-        });
+        };
+        persistMerged(remaining.concat([pendente], queue.slice(index + 1)));
+        emitErros();
+        return sent;
       }
     }
-    setQueue(remaining);
-    const totalErros = getQueueErrors().length;
-    errosDefinitivos.forEach((detail) => emitQueueError({ ...detail, totalErros }));
+    persistMerged(remaining);
+    emitErros();
     return sent;
   }
 
@@ -3752,7 +3835,9 @@ const DB = (() => {
       Relatorios_Turno: getCachedRelatorios(),
       Motorista_Turno_Eventos: getCachedMotoristaEventos(),
       Avarias_Turno: getCachedAvarias(),
-      offline: true
+      offline: true,
+      partial: false,
+      partialTables: []
     };
   }
 
@@ -3765,12 +3850,34 @@ const DB = (() => {
       }
 
       try {
-        const shiftControlsPromise = restRequest('controle_turnos?select=*&order=turno.asc').catch(() => null);
-        const shiftControlsRaw = await shiftControlsPromise;
-        const shiftControls = shiftControlsRaw
-          ? mergeShiftControls(shiftControlsRaw)
+        // Sync parcial (revisão 14/12/2026): cada tabela falha
+        // sozinha. Erro NÃO vira lista vazia — a fatia usa o cache
+        // bom do aparelho, o cache NÃO é sobrescrito e o snapshot
+        // sai marcado partial/partialTables para a UI não tratar
+        // como leitura completa/autoritativa.
+        const partialTables = [];
+        const fetchSlice = async (table, shouldFetch, request) => {
+          if (!shouldFetch) return { ok: false, skipped: true, data: null };
+          try {
+            const data = await request;
+            if (!Array.isArray(data)) throw new Error(`Resposta inválida de ${table}`);
+            return { ok: true, skipped: false, data };
+          } catch (_) {
+            partialTables.push(table);
+            return { ok: false, skipped: false, data: null };
+          }
+        };
+
+        const shiftControlsSlice = await fetchSlice(
+          'controle_turnos', true,
+          restRequest('controle_turnos?select=*&order=turno.asc')
+        );
+        const shiftControls = shiftControlsSlice.ok
+          ? mergeShiftControls(shiftControlsSlice.data)
           : getCachedShiftControls();
-        localStorage.setItem(SHIFT_CONTROL_CACHE_KEY, JSON.stringify(shiftControls));
+        if (shiftControlsSlice.ok) {
+          localStorage.setItem(SHIFT_CONTROL_CACHE_KEY, JSON.stringify(shiftControls));
+        }
 
         if (hasPendingQueueWork()) {
           await syncQueue().catch(() => 0);
@@ -3784,111 +3891,92 @@ const DB = (() => {
         const minDate = dateDaysAgoStr(isDriver ? DATA_WINDOW_DAYS_MOTORISTA : DATA_WINDOW_DAYS_GESTAO);
 
         const [
-          usersData,
-          resourcesData,
-          modelsData,
-          lotsData,
-          recordsData,
-          frotasPatioData,
-          ciclosViagensData,
-          configFrotaData,
-          entradasEstoqueData,
-          estoqueSaldoData,
-          passagensTurnoData,
-          relatoriosTurnoData,
-          motoristaEventosData,
-          avariasData
+          usersSlice,
+          resourcesSlice,
+          modelsSlice,
+          lotsSlice,
+          recordsSlice,
+          frotasPatioSlice,
+          ciclosViagensSlice,
+          configFrotaSlice,
+          entradasEstoqueSlice,
+          estoqueSaldoSlice,
+          passagensTurnoSlice,
+          relatoriosTurnoSlice,
+          motoristaEventosSlice,
+          avariasSlice
         ] = await Promise.all([
-          skipHeavyRecords
-            ? Promise.resolve(getCachedUsers())
-            : restRequest(`usuarios?select=${USUARIO_SELECT_SEM_PIN}&order=nome.asc`),
-          isEstoquista
-            ? Promise.resolve(getCachedResources())
-            : restRequest('recursos_turno?select=*&order=nome.asc'),
-          isDriver
-            ? Promise.resolve([])
-            : restRequest('modelos?select=*&order=modelo_base.asc'),
-          isDriver
-            ? Promise.resolve([])
-            : restRequest('lotes?select=*&ativo=eq.SIM&order=data_criacao.asc'),
-          isEstoquista
-            ? Promise.resolve([])
-            : restRequest(`apontamentos?select=${isDriver ? APONTAMENTOS_SELECT_MOTORISTA : '*'}&data_ref=gte.${encodeURIComponent(minDate)}&order=data_hora.desc&limit=500`),
-          isEstoquista
-            ? Promise.resolve([])
-            : restRequest('frotas_patio?select=*&order=frota.asc').catch(() => []),
-          isEstoquista
-            ? Promise.resolve([])
-            : restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=inicio_carregamento.desc&limit=300`).catch(() => []),
-          isEstoquista
-            ? Promise.resolve([])
-            : restRequest('config_frota?select=*').catch(() => []),
-          isDriver
-            ? Promise.resolve([])
-            : restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200').catch(() => []),
-          isDriver
-            ? Promise.resolve([])
-            : restRequest('estoque_saldo?select=*&order=nome_lote.asc').catch(() => []),
-          isDriver
-            ? Promise.resolve([])
-            : restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20').catch(() => []),
-          isDriver
-            ? Promise.resolve([])
-            : restRequest('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc&limit=30').catch(() => []),
-          // Tabela ainda pendente de aprovação: ausência = só cache local.
-          isEstoquista
-            ? Promise.resolve(null)
-            : restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(minDate)}&order=registrado_em.asc&limit=500`).catch(() => null),
-          // Avarias: tabela pode ainda não existir (SQL pendente) —
-          // ausência = cache local, nunca quebra o sync.
-          isDriver
-            ? Promise.resolve(null)
-            : restRequest(`avarias?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=criado_em.desc&limit=200`).catch(() => null)
+          fetchSlice('usuarios', !skipHeavyRecords,
+            skipHeavyRecords ? null : restRequest(`usuarios?select=${USUARIO_SELECT_SEM_PIN}&order=nome.asc`)),
+          fetchSlice('recursos_turno', !isEstoquista,
+            isEstoquista ? null : restRequest('recursos_turno?select=*&order=nome.asc')),
+          fetchSlice('modelos', !isDriver,
+            isDriver ? null : restRequest('modelos?select=*&order=modelo_base.asc')),
+          fetchSlice('lotes', !isDriver,
+            isDriver ? null : restRequest('lotes?select=*&ativo=eq.SIM&order=data_criacao.asc')),
+          fetchSlice('apontamentos', !isEstoquista,
+            isEstoquista ? null : restRequest(`apontamentos?select=${isDriver ? APONTAMENTOS_SELECT_MOTORISTA : '*'}&data_ref=gte.${encodeURIComponent(minDate)}&order=data_hora.desc&limit=500`)),
+          fetchSlice('frotas_patio', !isEstoquista,
+            isEstoquista ? null : restRequest('frotas_patio?select=*&order=frota.asc')),
+          fetchSlice('ciclos_viagens', !isEstoquista,
+            isEstoquista ? null : restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=inicio_carregamento.desc&limit=300`)),
+          fetchSlice('config_frota', !isEstoquista,
+            isEstoquista ? null : restRequest('config_frota?select=*')),
+          fetchSlice('entradas_estoque', !isDriver,
+            isDriver ? null : restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200')),
+          fetchSlice('estoque_saldo', !isDriver,
+            isDriver ? null : restRequest('estoque_saldo?select=*&order=nome_lote.asc')),
+          fetchSlice('passagens_turno', !isDriver,
+            isDriver ? null : restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20')),
+          fetchSlice('relatorios_turno', !isDriver,
+            isDriver ? null : restRequest('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc&limit=30')),
+          fetchSlice('motorista_turno_eventos', !isEstoquista,
+            isEstoquista ? null : restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(minDate)}&order=registrado_em.asc&limit=500`)),
+          fetchSlice('avarias', !isDriver,
+            isDriver ? null : restRequest(`avarias?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=criado_em.desc&limit=200`))
         ]);
 
-        const users = skipHeavyRecords ? getCachedUsers() : (usersData || []).map((row) => mapUserRow(row));
-        const resources = isEstoquista ? getCachedResources() : (resourcesData || []).map(mapResourceRow);
-        const models = isDriver ? readArray(MODEL_CACHE_KEY, []) : (modelsData || []).map(mapModelRow);
-        const lots = isDriver ? readArray(LOT_CACHE_KEY, []) : (lotsData || []).map(mapLotRow);
-        const recordsBrutos = isEstoquista ? getCache() : (recordsData || []).map(mapRecordRow);
-        const frotasPatio = isEstoquista ? readArray(FROTAS_PATIO_CACHE_KEY, []) : (frotasPatioData || []).map(mapFrotaPatioRow);
-        const ciclosViagens = isEstoquista ? readArray(CICLOS_VIAGENS_CACHE_KEY, []) : (ciclosViagensData || []).map(mapCicloViagemRow);
-        const configFrota = isEstoquista ? getCachedConfigFrota() : parseConfigFrotaRows(configFrotaData);
+        // Fatia que falhou ou foi pulada pelo perfil: cache bom.
+        const users = usersSlice.ok ? usersSlice.data.map((row) => mapUserRow(row)) : getCachedUsers();
+        const resources = resourcesSlice.ok ? resourcesSlice.data.map(mapResourceRow) : getCachedResources();
+        const models = modelsSlice.ok ? modelsSlice.data.map(mapModelRow) : readArray(MODEL_CACHE_KEY, []);
+        const lots = lotsSlice.ok ? lotsSlice.data.map(mapLotRow) : readArray(LOT_CACHE_KEY, []);
+        const recordsBrutos = recordsSlice.ok ? recordsSlice.data.map(mapRecordRow) : getCache();
+        const frotasPatio = frotasPatioSlice.ok ? frotasPatioSlice.data.map(mapFrotaPatioRow) : readArray(FROTAS_PATIO_CACHE_KEY, []);
+        const ciclosViagens = ciclosViagensSlice.ok ? ciclosViagensSlice.data.map(mapCicloViagemRow) : readArray(CICLOS_VIAGENS_CACHE_KEY, []);
+        const configFrota = configFrotaSlice.ok ? parseConfigFrotaRows(configFrotaSlice.data) : getCachedConfigFrota();
         // Correções (config_frota) entram como registro sintético
         // só na leitura — cache de apontamentos guarda o cru.
         const records = window.Util.registrosComCorrecoes(recordsBrutos, configFrota.correcoes_conferencia);
-        const entradasEstoque = isDriver ? getCachedEntradas() : (entradasEstoqueData || []).map(mapEntradaEstoqueRow);
-        const estoqueSaldo = isDriver ? getCachedEstoqueSaldo() : (estoqueSaldoData || []).map(mapEstoqueSaldoRow);
-        const passagensTurno = isDriver ? getCachedPassagens() : (passagensTurnoData || []).map(mapPassagemTurnoRow);
-        const relatoriosTurno = isDriver ? getCachedRelatorios() : (relatoriosTurnoData || []).map(mapRelatorioTurnoRow);
-        const motoristaEventos = mergeMotoristaEventos(motoristaEventosData);
-        const avarias = Array.isArray(avariasData)
-          ? avariasData.map(mapAvariaRow)
-          : getCachedAvarias();
+        const entradasEstoque = entradasEstoqueSlice.ok ? entradasEstoqueSlice.data.map(mapEntradaEstoqueRow) : getCachedEntradas();
+        const estoqueSaldo = estoqueSaldoSlice.ok ? estoqueSaldoSlice.data.map(mapEstoqueSaldoRow) : getCachedEstoqueSaldo();
+        const passagensTurno = passagensTurnoSlice.ok ? passagensTurnoSlice.data.map(mapPassagemTurnoRow) : getCachedPassagens();
+        const relatoriosTurno = relatoriosTurnoSlice.ok ? relatoriosTurnoSlice.data.map(mapRelatorioTurnoRow) : getCachedRelatorios();
+        const motoristaEventos = motoristaEventosSlice.ok
+          ? mergeMotoristaEventos(motoristaEventosSlice.data)
+          : getCachedMotoristaEventos();
+        const avarias = avariasSlice.ok ? avariasSlice.data.map(mapAvariaRow) : getCachedAvarias();
         // A5: progresso calculado no sync, do banco — vira a fonte no app.
         const progressoLotes = buildProgressoLotes(models, lots, records, estoqueSaldo);
 
-        if (!skipHeavyRecords) {
-          localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
-        }
-        if (!isEstoquista) setCache(recordsBrutos);
-        if (!isDriver) {
-          localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(models));
+        // Cache só é sobrescrito por leitura que deu certo.
+        if (usersSlice.ok) localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
+        if (recordsSlice.ok) setCache(recordsBrutos);
+        if (modelsSlice.ok) localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(models));
+        if (lotsSlice.ok) {
           localStorage.setItem(LOT_CACHE_KEY, JSON.stringify(lots));
           localStorage.setItem(LOCAL_LOTS_KEY, JSON.stringify(lots));
-          localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(entradasEstoque));
-          localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(estoqueSaldo));
-          localStorage.setItem(PASSAGENS_TURNO_CACHE_KEY, JSON.stringify(passagensTurno));
-          localStorage.setItem(RELATORIOS_TURNO_CACHE_KEY, JSON.stringify(relatoriosTurno));
-          localStorage.setItem(AVARIAS_CACHE_KEY, JSON.stringify(avarias));
         }
-        if (!isEstoquista) {
-          localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(resources));
-          localStorage.setItem(FROTAS_PATIO_CACHE_KEY, JSON.stringify(frotasPatio));
-          localStorage.setItem(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(ciclosViagens));
-          localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(configFrota));
-          localStorage.setItem(MOTORISTA_EVENTOS_CACHE_KEY, JSON.stringify(motoristaEventos));
-        }
+        if (entradasEstoqueSlice.ok) localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(entradasEstoque));
+        if (estoqueSaldoSlice.ok) localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(estoqueSaldo));
+        if (passagensTurnoSlice.ok) localStorage.setItem(PASSAGENS_TURNO_CACHE_KEY, JSON.stringify(passagensTurno));
+        if (relatoriosTurnoSlice.ok) localStorage.setItem(RELATORIOS_TURNO_CACHE_KEY, JSON.stringify(relatoriosTurno));
+        if (avariasSlice.ok) localStorage.setItem(AVARIAS_CACHE_KEY, JSON.stringify(avarias));
+        if (resourcesSlice.ok) localStorage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(resources));
+        if (frotasPatioSlice.ok) localStorage.setItem(FROTAS_PATIO_CACHE_KEY, JSON.stringify(frotasPatio));
+        if (ciclosViagensSlice.ok) localStorage.setItem(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(ciclosViagens));
+        if (configFrotaSlice.ok) localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(configFrota));
+        if (motoristaEventosSlice.ok) localStorage.setItem(MOTORISTA_EVENTOS_CACHE_KEY, JSON.stringify(motoristaEventos));
 
         const snapshot = {
           Config_Usuarios: users,
@@ -3907,9 +3995,11 @@ const DB = (() => {
           Motorista_Turno_Eventos: motoristaEventos,
           Avarias_Turno: avarias,
           Progresso_Lotes: progressoLotes,
-          offline: false
+          offline: false,
+          partial: partialTables.length > 0,
+          partialTables: [...partialTables].sort()
         };
-        // A6: guarda o último snapshot completo — base da sync por tabela.
+        // A6: guarda o último snapshot — base da sync por tabela.
         lastFullSnapshot = snapshot;
         return snapshot;
       } catch (err) {
@@ -3937,30 +4027,48 @@ const DB = (() => {
       } catch (_) {}
     };
 
+    // Voltar a rede reinscreve o realtime (antes só o polling
+    // cobria, e o canal morto nunca voltava sem recarregar o app).
+    const ensureRealtime = () => {
+      if (!getSession() || realtimeConnected) return;
+      if (realtimeChannel && !realtimeChannelDead) return; // ainda conectando
+      const handlers = lastRealtimeHandlers;
+      if (typeof handlers.onSnapshotUpdate !== 'function') return;
+      subscribeRealtime(handlers.onSnapshotUpdate, handlers.onStatusChange);
+    };
+
     window.addEventListener('online', () => {
       realtimeFailures = 0;
       realtimeBlockedByNetwork = false;
+      ensureRealtime();
       refreshNow();
     });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) refreshNow();
+      if (!document.hidden) {
+        ensureRealtime();
+        refreshNow();
+      }
     });
   }
 
   function teardownRealtimeSocketOnly() {
+    // Zera a referência ANTES de desinscrever: o CLOSED do canal
+    // antigo chega depois e não pode derrubar um canal novo.
+    const channel = realtimeChannel;
+    realtimeChannel = null;
+    realtimeChannelDead = false;
     realtimeConnected = false;
     clearTimeout(realtimeDebounceTimer);
     clearTimeout(realtimeEstoqueDebounceTimer);
     pendingRealtimeTables.clear();
     pendingRealtimePayloads.clear();
     pendingFullSync = false;
-    if (realtimeChannel && supabaseClient) {
+    if (channel && supabaseClient) {
       try {
-        realtimeChannel.unsubscribe();
-        supabaseClient.removeChannel(realtimeChannel);
+        channel.unsubscribe();
+        supabaseClient.removeChannel(channel);
       } catch (_) {}
     }
-    realtimeChannel = null;
   }
 
   // A6 — sync por tabela / pelo payload do evento. O sync completo
@@ -4095,8 +4203,9 @@ const DB = (() => {
 
     switch (table) {
       case 'controle_turnos': {
-        const raw = await restRequest('controle_turnos?select=*&order=turno.asc').catch(() => null);
-        const controls = raw ? mergeShiftControls(raw) : getCachedShiftControls();
+        const raw = await restRequest('controle_turnos?select=*&order=turno.asc');
+        if (!Array.isArray(raw)) throw new Error('A6: controle_turnos inválido');
+        const controls = mergeShiftControls(raw);
         localStorage.setItem(SHIFT_CONTROL_CACHE_KEY, JSON.stringify(controls));
         next = withReplacedSlice(snap, 'Controle_Turnos', controls);
         break;
@@ -4140,7 +4249,7 @@ const DB = (() => {
         }
         if (!rows || !(payloads || []).length) {
           const data = await restRequest(`apontamentos?select=${ctx.isDriver ? APONTAMENTOS_SELECT_MOTORISTA : '*'}&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=data_hora.desc&limit=500`);
-          rows = (data || []).map(mapRecordRow);
+          rows = data.map(mapRecordRow);
         }
         setCache(rows.filter((r) => !(r && r.Correcao_Config)));
         next = withReplacedSlice(snap, 'TB_Apontamentos',
@@ -4156,8 +4265,8 @@ const DB = (() => {
           compare: (a, b) => cmpStr(a.frota, b.frota)
         });
         if (!rows) {
-          const data = await restRequest('frotas_patio?select=*&order=frota.asc').catch(() => []);
-          rows = (data || []).map(mapFrotaPatioRow);
+          const data = await restRequest('frotas_patio?select=*&order=frota.asc');
+          rows = data.map(mapFrotaPatioRow);
         }
         localStorage.setItem(FROTAS_PATIO_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Frotas_Patio', rows);
@@ -4173,8 +4282,8 @@ const DB = (() => {
           inWindow: (r) => Boolean(r.data_ref) && r.data_ref >= ctx.minDate
         });
         if (!rows) {
-          const data = await restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=inicio_carregamento.desc&limit=300`).catch(() => []);
-          rows = (data || []).map(mapCicloViagemRow);
+          const data = await restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=inicio_carregamento.desc&limit=300`);
+          rows = data.map(mapCicloViagemRow);
         }
         localStorage.setItem(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Ciclos_Viagens', rows);
@@ -4182,7 +4291,8 @@ const DB = (() => {
       }
       case 'config_frota': {
         if (ctx.isEstoquista) return snap;
-        const data = await restRequest('config_frota?select=*').catch(() => []);
+        const data = await restRequest('config_frota?select=*');
+        if (!Array.isArray(data)) throw new Error('A6: config_frota inválida');
         const rows = parseConfigFrotaRows(data);
         localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Config_Frota', rows);
@@ -4199,8 +4309,8 @@ const DB = (() => {
           limit: 200
         });
         if (!rows) {
-          const data = await restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200').catch(() => []);
-          rows = (data || []).map(mapEntradaEstoqueRow);
+          const data = await restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200');
+          rows = data.map(mapEntradaEstoqueRow);
         }
         localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Entradas_Estoque', rows);
@@ -4214,8 +4324,8 @@ const DB = (() => {
           compare: (a, b) => cmpStr(a.Nome_Lote, b.Nome_Lote)
         });
         if (!rows) {
-          const data = await restRequest('estoque_saldo?select=*&order=nome_lote.asc').catch(() => []);
-          rows = (data || []).map(mapEstoqueSaldoRow);
+          const data = await restRequest('estoque_saldo?select=*&order=nome_lote.asc');
+          rows = data.map(mapEstoqueSaldoRow);
         }
         localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Estoque_Saldo', rows);
@@ -4224,16 +4334,16 @@ const DB = (() => {
       }
       case 'passagens_turno': {
         if (ctx.isDriver) return snap;
-        const data = await restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20').catch(() => []);
-        const rows = (data || []).map(mapPassagemTurnoRow);
+        const data = await restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20');
+        const rows = data.map(mapPassagemTurnoRow);
         localStorage.setItem(PASSAGENS_TURNO_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Passagens_Turno', rows);
         break;
       }
       case 'relatorios_turno': {
         if (ctx.isDriver) return snap;
-        const data = await restRequest('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc&limit=30').catch(() => []);
-        const rows = (data || []).map(mapRelatorioTurnoRow);
+        const data = await restRequest('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc&limit=30');
+        const rows = data.map(mapRelatorioTurnoRow);
         localStorage.setItem(RELATORIOS_TURNO_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Relatorios_Turno', rows);
         break;
@@ -4249,7 +4359,7 @@ const DB = (() => {
           inWindow: (r) => Boolean(r.data_operacional) && r.data_operacional >= ctx.minDate
         });
         if (!rows) {
-          const data = await restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(ctx.minDate)}&order=registrado_em.asc&limit=500`).catch(() => null);
+          const data = await restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(ctx.minDate)}&order=registrado_em.asc&limit=500`);
           rows = mergeMotoristaEventos(data);
         }
         localStorage.setItem(MOTORISTA_EVENTOS_CACHE_KEY, JSON.stringify(rows));
@@ -4266,8 +4376,8 @@ const DB = (() => {
           inWindow: (r) => Boolean(r.data_ref) && r.data_ref >= ctx.minDate
         });
         if (!rows) {
-          const data = await restRequest(`avarias?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=criado_em.desc&limit=200`).catch(() => null);
-          rows = Array.isArray(data) ? data.map(mapAvariaRow) : getCachedAvarias();
+          const data = await restRequest(`avarias?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=criado_em.desc&limit=200`);
+          rows = data.map(mapAvariaRow);
         }
         localStorage.setItem(AVARIAS_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Avarias_Turno', rows);
@@ -4277,6 +4387,10 @@ const DB = (() => {
         throw new Error('A6: tabela sem sync por tabela: ' + table);
     }
 
+    // Fatia relida com sucesso sai da lista parcial do snapshot.
+    const restantes = (Array.isArray(snap.partialTables) ? snap.partialTables : [])
+      .filter((t) => t !== table);
+    next = { ...next, partial: restantes.length > 0, partialTables: restantes };
     lastFullSnapshot = next;
     return next;
   }
@@ -4304,7 +4418,18 @@ const DB = (() => {
   // onlyEstoque=true: processa só entradas_estoque/estoque_saldo (timer
   // curto) e deixa as demais tabelas para o timer normal — um evento de
   // outra tabela não atrasa o estoque, e vice-versa.
-  async function runPendingTableSync(onlyEstoque = false) {
+  // Serializa os syncs por tabela: o timer curto do estoque e o
+  // timer geral rodando juntos partiam do mesmo snapshot e um
+  // sobrescrevia a fatia do outro no lastFullSnapshot.
+  let realtimeSyncChain = Promise.resolve();
+  function runPendingTableSync(onlyEstoque = false) {
+    realtimeSyncChain = realtimeSyncChain
+      .catch(() => {})
+      .then(() => runPendingTableSyncOnce(onlyEstoque));
+    return realtimeSyncChain;
+  }
+
+  async function runPendingTableSyncOnce(onlyEstoque = false) {
     const allTables = [...pendingRealtimeTables];
     const tables = onlyEstoque
       ? allTables.filter((t) => REALTIME_ESTOQUE_TABLES.has(t))
@@ -4350,23 +4475,51 @@ const DB = (() => {
     if (!lastFullSnapshot || ctx.isDriver || !navigator.onLine || !hasValidSupabaseConfig()) {
       return sincronizarLeitura();
     }
-    const [entradasData, saldoData] = await Promise.all([
-      restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200'),
+    // Não compete com um sync completo em andamento (o snapshot
+    // dele é mais novo que a base daqui).
+    if (syncInFlight) {
+      try { await syncInFlight; } catch (_) {}
+      if (!lastFullSnapshot) return sincronizarLeitura();
+    }
+    // Cada fatia falha sozinha: erro mantém snapshot/cache bons e
+    // marca parcial, em vez de descartar a outra fatia que deu certo.
+    const [entradasSlice, saldoSlice] = await Promise.all([
+      restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200')
+        .then((data) => ({ ok: Array.isArray(data), data }))
+        .catch(() => ({ ok: false, data: null })),
       restRequest('estoque_saldo?select=*&order=nome_lote.asc')
+        .then((data) => ({ ok: Array.isArray(data), data }))
+        .catch(() => ({ ok: false, data: null }))
     ]);
-    const entradas = (entradasData || []).map(mapEntradaEstoqueRow);
-    const saldo = (saldoData || []).map(mapEstoqueSaldoRow);
-    localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(entradas));
-    localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(saldo));
-    let next = withReplacedSlice(lastFullSnapshot, 'Entradas_Estoque', entradas);
-    next = withReplacedSlice(next, 'Estoque_Saldo', saldo);
+    let next = lastFullSnapshot;
+    const partial = new Set(Array.isArray(next.partialTables) ? next.partialTables : []);
+    if (entradasSlice.ok) {
+      const entradas = entradasSlice.data.map(mapEntradaEstoqueRow);
+      localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(entradas));
+      next = withReplacedSlice(next, 'Entradas_Estoque', entradas);
+      partial.delete('entradas_estoque');
+    } else {
+      partial.add('entradas_estoque');
+    }
+    if (saldoSlice.ok) {
+      const saldo = saldoSlice.data.map(mapEstoqueSaldoRow);
+      localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(saldo));
+      next = withReplacedSlice(next, 'Estoque_Saldo', saldo);
+      partial.delete('estoque_saldo');
+    } else {
+      partial.add('estoque_saldo');
+    }
     next = withRecomputedProgress(next);
+    const partialTables = [...partial].sort();
+    next = { ...next, partial: partialTables.length > 0, partialTables };
     lastFullSnapshot = next;
     return next;
   }
 
   async function subscribeRealtime(onSnapshotUpdate, onStatusChange) {
-    stopRealtime();
+    // Só o socket: handlers/bloqueio são tratados aqui (stopRealtime
+    // público, do logout, limpa handlers e reseta o bloqueio).
+    teardownRealtimeSocketOnly();
     lastRealtimeHandlers = { onSnapshotUpdate, onStatusChange };
     bindLifecycleListeners();
 
@@ -4376,7 +4529,7 @@ const DB = (() => {
     if (!sb) return;
 
     try {
-      realtimeChannel = sb
+      const channel = sb
         .channel(`byd-entrega-live-${Date.now()}`)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'controle_turnos' }, handleRealtimeEvent)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'apontamentos' }, handleRealtimeEvent)
@@ -4392,22 +4545,27 @@ const DB = (() => {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'motorista_turno_eventos' }, handleRealtimeEvent)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'passagens_turno' }, handleRealtimeEvent)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'relatorios_turno' }, handleRealtimeEvent)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'avarias' }, handleRealtimeEvent)
-        .subscribe((status) => {
-          realtimeConnected = status === 'SUBSCRIBED';
-          if (realtimeConnected) {
-            realtimeFailures = 0;
-            realtimeBlockedByNetwork = false;
-          } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) {
-            realtimeFailures += 1;
-            if (realtimeFailures >= MAX_REALTIME_FAILURES) {
-              realtimeBlockedByNetwork = true;
-              teardownRealtimeSocketOnly();
-            }
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'avarias' }, handleRealtimeEvent);
+      realtimeChannel = channel;
+      realtimeChannelDead = false;
+      channel.subscribe((status) => {
+        // Status de canal antigo (CLOSED tardio) não derruba o novo.
+        if (realtimeChannel !== channel) return;
+        realtimeConnected = status === 'SUBSCRIBED';
+        if (realtimeConnected) {
+          realtimeFailures = 0;
+          realtimeBlockedByNetwork = false;
+        } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) {
+          realtimeChannelDead = true;
+          realtimeFailures += 1;
+          if (realtimeFailures >= MAX_REALTIME_FAILURES) {
+            realtimeBlockedByNetwork = true;
+            teardownRealtimeSocketOnly();
           }
-          if (typeof lastRealtimeHandlers.onStatusChange === 'function') {
-            lastRealtimeHandlers.onStatusChange(status, realtimeConnected);
-          }
+        }
+        if (typeof lastRealtimeHandlers.onStatusChange === 'function') {
+          lastRealtimeHandlers.onStatusChange(status, realtimeConnected);
+        }
         });
     } catch (_) {
       // Sem polling de reserva aqui: quem cobre a queda do realtime
@@ -4417,6 +4575,11 @@ const DB = (() => {
 
   function stopRealtime() {
     teardownRealtimeSocketOnly();
+    // Logout/parada explícita: sem handlers velhos para o listener
+    // de rede chamar, e o próximo login tenta o realtime do zero.
+    lastRealtimeHandlers = { onSnapshotUpdate: null, onStatusChange: null };
+    realtimeFailures = 0;
+    realtimeBlockedByNetwork = false;
   }
 
   async function testConnection() {
