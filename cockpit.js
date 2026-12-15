@@ -261,12 +261,20 @@ const Cockpit = (() => {
       return window.Util.normalizarConfirmacoesSemCiclo(cfg?.confirmacoes_sem_ciclo || []);
     } catch (_) { return []; }
   }
+  function confirmacoesDuplaSemCiclo() {
+    try {
+      const cfg = (typeof DB !== 'undefined' && DB.getCachedConfigFrota)
+        ? DB.getCachedConfigFrota() : null;
+      return window.Util.normalizarConfirmacoesDuplaSemCiclo(cfg?.confirmacoes_dupla_sem_ciclo || []);
+    } catch (_) { return []; }
+  }
   function conferenciaViagens(dayRecords, targetDate, targetShift) {
     const filters = getFilters();
     return window.Util.conferirViagens(dayRecords, cachedCiclos(), {
       targetDate: targetDate || filters.targetDate,
       targetShift: targetShift || filters.targetShift,
-      confirmacoesSemCiclo: confirmacoesSemCiclo()
+      confirmacoesSemCiclo: confirmacoesSemCiclo(),
+      confirmacoesDuplaSemCiclo: confirmacoesDuplaSemCiclo()
     });
   }
   function pendenciasViagens(dayRecords, targetDate, targetShift) {
@@ -292,6 +300,27 @@ const Cockpit = (() => {
       showToast(isNetworkError(err)
         ? 'Sem internet: confirmação ficou na fila do aparelho e será enviada ao reconectar.'
         : `Não consegui confirmar: ${String((err && err.message) || err || 'erro desconhecido')}`);
+    } finally {
+      confirmarSemCicloBusy = false;
+      try { await DB.sincronizarLeitura(); } catch (_) {}
+      render();
+    }
+  }
+  async function handleConfirmarDuplaSemCiclo(pendencia) {
+    if (!pendencia || confirmarSemCicloBusy || !canCloseShift()) return;
+    if (!window.confirm(`Confirmar a dupla da frota ${pendencia.frota} sem ciclo E2 do motorista?\n\nAs 2 viagens já contam pelo lançamento do operador. Nenhum horário será inventado; fica a auditoria de quem confirmou.`)) return;
+    confirmarSemCicloBusy = true;
+    try {
+      const res = await DB.sendOrQueue({
+        action: 'confirmar_dupla_sem_ciclo', Grupo_Dupla: pendencia.grupoDupla,
+        Frota: pendencia.frota, Motorista: pendencia.motorista,
+        Turno: pendencia.turno, Data_Ref: pendencia.dataRef
+      });
+      showToast(res?.mensagem || 'Dupla confirmada sem ciclo E2.');
+    } catch (err) {
+      showToast(isNetworkError(err)
+        ? 'Sem internet: confirmação da dupla ficou na fila do aparelho.'
+        : `Não consegui confirmar a dupla: ${String((err && err.message) || err || 'erro desconhecido')}`);
     } finally {
       confirmarSemCicloBusy = false;
       try { await DB.sincronizarLeitura(); } catch (_) {}
@@ -326,9 +355,11 @@ const Cockpit = (() => {
       const acao = !podeAgir ? ''
         : pend.tipo === 'ciclo_sem_lancamento'
           ? ` <button type="button" class="button button-primary" data-pendencia-acao="lancar" data-pendencia-chave="${escapeHtml(pend.chave)}">Lançar agora</button>`
-          : pend.tipo === 'lancamento_sem_ciclo'
-            ? ` <button type="button" class="button button-ghost" data-pendencia-acao="confirmar-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar execução sem ciclo</button>`
-            : '';
+          : pend.tipo === 'dupla_sem_ciclo'
+            ? ` <button type="button" class="button button-primary" data-pendencia-acao="confirmar-dupla-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
+            : pend.tipo === 'lancamento_sem_ciclo'
+              ? ` <button type="button" class="button button-ghost" data-pendencia-acao="confirmar-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar execução sem ciclo</button>`
+              : '';
       return `<li>${escapeHtml(pend.motivo)}${acao}</li>`;
     }).join('')
       + ambiguidades.map((a) => `<li>${escapeHtml(a.motivo)}</li>`).join('');
@@ -1990,13 +2021,17 @@ const Cockpit = (() => {
       const hora = pend.horarioMs ? timeHM(new Date(pend.horarioMs).toISOString()) : 'auto';
       const texto = pend.tipo === 'ciclo_sem_lancamento'
         ? `Viagem pendente: frota ${pend.frota} com ciclo ${pend.statusCiclo === 'CONCLUIDA' ? 'finalizado' : 'em curso'} sem lançamento do operador${pend.destino ? ` (destino ${pend.destino})` : ''}.`
-        : pend.tipo === 'lancamento_sem_ciclo'
+        : pend.tipo === 'dupla_sem_ciclo'
+          ? `Viagem pendente: dupla da frota ${pend.frota} sem ciclo E2 do motorista (${pend.paletes} paletes).`
+          : pend.tipo === 'lancamento_sem_ciclo'
           ? `Viagem pendente: lançamento da frota ${pend.frota} aguardando início do ciclo pelo motorista (${pend.paletes} paletes).`
           : `Viagem pendente: frota ${pend.frota} com conferência ambígua — verificar o par ciclo/lançamento.`;
       const textoZh = pend.tipo === 'ciclo_sem_lancamento'
         ? `待处理车次：${pend.frota}号车已有周期但无操作员登记。`
-        : pend.tipo === 'lancamento_sem_ciclo'
-          ? `待处理车次：${pend.frota}号车已登记，等待司机开始周期。`
+        : pend.tipo === 'dupla_sem_ciclo'
+          ? `待处理车次：${pend.frota}号车双趟登记无第二趟周期。`
+          : pend.tipo === 'lancamento_sem_ciclo'
+            ? `待处理车次：${pend.frota}号车已登记，等待司机开始周期。`
           : `待处理车次：${pend.frota}号车核对不明确，需确认配对。`;
       items.push({ hora, tag: 'VIAGEM', tagZh: '车次', texto, textoZh });
     });
@@ -2759,6 +2794,8 @@ const Cockpit = (() => {
             window.dispatchEvent(new CustomEvent('byd:lancar-pendencia', { detail: pend }));
           } else if (btn.dataset.pendenciaAcao === 'confirmar-sem-ciclo') {
             handleConfirmarSemCiclo(pend);
+          } else if (btn.dataset.pendenciaAcao === 'confirmar-dupla-sem-ciclo') {
+            handleConfirmarDuplaSemCiclo(pend);
           }
           return;
         }

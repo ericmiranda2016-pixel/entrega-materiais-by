@@ -1990,9 +1990,10 @@
       const cfg = DB.getCachedConfigFrota ? (DB.getCachedConfigFrota() || {}) : {};
       const conf = window.Util.conferirViagens(records, ciclos, {
         targetDate: dateRef(), targetShift: currentShift(),
-        confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || []
+        confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || [],
+        confirmacoesDuplaSemCiclo: cfg.confirmacoes_dupla_sem_ciclo || []
       });
-      return (conf.pendencias || []).filter((pend) => pend.tipo === 'ciclo_sem_lancamento');
+      return (conf.pendencias || []).filter((pend) => ['ciclo_sem_lancamento', 'dupla_sem_ciclo'].includes(pend.tipo));
     } catch (_) { return []; }
   }
   function renderPendenciasOperacao() {
@@ -2008,23 +2009,29 @@
       const chaveAlerta = `${pend.chave}|${pend.dataRef}|${pend.turno}`;
       if (!pendenciasOperacaoAlertadas.has(chaveAlerta)) {
         pendenciasOperacaoAlertadas.add(chaveAlerta);
-        showToast(podeCorrigir
-          ? `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Toque em Lançar agora para não perder.`
-          : `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Avise a Liderança, Suporte ou Admin Geral para corrigir.`, 7000);
+        showToast(pend.tipo === 'dupla_sem_ciclo'
+          ? (podeCorrigir
+            ? `Dupla pendente: frota ${pend.frota} sem ciclo E2. Confirme a dupla para fechar a fila.`
+            : `Dupla pendente: frota ${pend.frota} sem ciclo E2. Avise a Liderança, Suporte ou Admin Geral para confirmar.`)
+          : podeCorrigir
+            ? `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Toque em Lançar agora para não perder.`
+            : `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Avise a Liderança, Suporte ou Admin Geral para corrigir.`, 7000);
       }
     });
     host.innerHTML = pendencias.length ? `<article class="card" style="border:1px solid #F59E0B;background:rgba(245,158,11,.10)" role="alert">
-      <strong>Viagens pendentes sem lançamento (${pendencias.length})</strong>
+      <strong>Viagens pendentes para conferir (${pendencias.length})</strong>
       <div style="margin-top:8px;display:grid;gap:8px">${pendencias.map((pend) => `
-        <div>${escapeHtml(pend.motivo)}${podeCorrigir
-          ? ` <button type="button" class="button button-primary" data-lancar-pendencia="${escapeHtml(pend.chave)}">Lançar agora</button>`
-          : ' <strong>Correção: Liderança, Suporte ou Admin Geral.</strong>'}
+        <div>${escapeHtml(pend.motivo)}${!podeCorrigir
+          ? ' <strong>Correção: Liderança, Suporte ou Admin Geral.</strong>'
+          : pend.tipo === 'dupla_sem_ciclo'
+            ? ` <button type="button" class="button button-primary" data-confirmar-dupla-pendencia="${escapeHtml(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
+            : ` <button type="button" class="button button-primary" data-lancar-pendencia="${escapeHtml(pend.chave)}">Lançar agora</button>`}
         </div>`).join('')}</div>
     </article>` : '';
     if (contextoHost) {
       contextoHost.innerHTML = (podeCorrigir && pendingLaunchContext) ? `<article class="card" style="border:1px solid #38BDF8;background:rgba(56,189,248,.10)" role="status">
         <strong>Lançamento a partir do ciclo do motorista</strong>
-        <div style="margin-top:6px">Frota ${escapeHtml(pendingLaunchContext.frota)} · ${escapeHtml(pendingLaunchContext.motorista)} · início ${escapeHtml(pendingLaunchContext.horaTxt || '')}${pendingLaunchContext.destino ? ` · destino ${escapeHtml(pendingLaunchContext.destino)}` : ''}. Confirme só material e paletes e grave a viagem.</div>
+        <div style="margin-top:6px">Frota ${escapeHtml(pendingLaunchContext.frota)} · ${escapeHtml(pendingLaunchContext.motorista)} · início ${escapeHtml(pendingLaunchContext.horaTxt || '')}${pendingLaunchContext.destino ? ` · destino ${escapeHtml(pendingLaunchContext.destino)}` : ''}. ${pendingLaunchContext.homonimo ? 'Há homônimos: selecione manualmente o motorista certo antes de gravar. ' : ''}Confirme só material e paletes e grave a viagem. <button type="button" class="button button-ghost" data-cancelar-pendencia-contexto="1">Cancelar correção</button></div>
       </article>` : '';
     }
   }
@@ -2035,17 +2042,25 @@
     const drivers = allowedResourcesForShift('MOTORISTA', currentShift());
     const fleets = allowedResourcesForShift('FROTA', currentShift());
     const nomeChave = window.Util.normNomeChave(pend.motorista || '');
-    const primeiro = nomeChave.split(' ')[0] || '';
+    const tokensPend = nomeChave.split(' ').filter(Boolean);
+    const prefixoCompativel = (nome) => {
+      const tokens = window.Util.normNomeChave(nome || '').split(' ').filter(Boolean);
+      const menor = Math.min(tokens.length, tokensPend.length);
+      return menor > 0 && tokens.slice(0, menor).join(' ') === tokensPend.slice(0, menor).join(' ');
+    };
     let driver = drivers.find((d) => window.Util.normNomeChave(d.Nome) === nomeChave);
-    if (!driver && primeiro) {
-      const candidatos = drivers.filter((d) =>
-        window.Util.normNomeChave(d.Nome).split(' ')[0] === primeiro);
+    let homonimo = false;
+    if (!driver) {
+      const candidatos = drivers.filter((d) => prefixoCompativel(d.Nome));
       if (candidatos.length === 1) driver = candidatos[0];
+      else homonimo = candidatos.length > 1;
     }
     const fleet = fleets.find((f) =>
       String(f.Nome || '').trim().toUpperCase() === String(pend.frota || '').trim().toUpperCase());
-    if (driver && el('driverInput')) el('driverInput').value = driver.Nome;
-    if (fleet && el('fleetInput')) el('fleetInput').value = fleet.Nome;
+    // Homonimo/sem cadastro: limpa a selecao anterior em vez de
+    // manter motorista/frota errados de outra viagem.
+    if (el('driverInput')) el('driverInput').value = driver ? driver.Nome : '';
+    if (el('fleetInput')) el('fleetInput').value = fleet ? fleet.Nome : '';
     el('driverChips')?.querySelectorAll('.chip').forEach((chip) =>
       chip.classList.toggle('selected', chip.dataset.choice === el('driverInput')?.value));
     el('fleetChips')?.querySelectorAll('.chip').forEach((chip) =>
@@ -2058,6 +2073,7 @@
       frota: fleet ? fleet.Nome : (pend.frota || ''),
       destino: pend.destino || '',
       origem: pend.origem || '',
+      homonimo,
       turno: pend.turno || currentShift(),
       dataRef: pend.dataRef || dateRef(),
       horarioIso: horario.toISOString(),
@@ -2065,7 +2081,9 @@
     };
     persistTripDraft();
     renderPendenciasOperacao();
-    showToast('Motorista, frota, horário e destino preenchidos do ciclo. Confirme material e paletes.', 6000);
+    showToast(homonimo
+      ? 'Há motoristas homônimos: selecione manualmente o motorista certo do ciclo antes de gravar.'
+      : 'Motorista, frota, horário e destino preenchidos do ciclo. Confirme material e paletes.', 7000);
     scrollToEmptyTarget('activeLotSelect');
   }
 
@@ -2437,10 +2455,28 @@
       }
     }
     const now = nowParts();
+    const motoristaContextoCompativel = (() => {
+      if (!pendingLaunchContext) return false;
+      const a = window.Util.normNomeChave(pendingLaunchContext.motorista || '').split(' ').filter(Boolean);
+      const b = window.Util.normNomeChave(driver || '').split(' ').filter(Boolean);
+      const menor = Math.min(a.length, b.length);
+      return menor > 0 && a.slice(0, menor).join(' ') === b.slice(0, menor).join(' ');
+    })();
+    if (pendingLaunchContext && canCorrectPendencias()) {
+      if (duasEntregas) {
+        throw new Error('Correção de ciclo aberta: desligue “2 entregas” ou cancele a correção antes de gravar, para não perder o marcador do ciclo.');
+      }
+      if (pendingLaunchContext.dataRef !== dateRef() ||
+          pendingLaunchContext.turno !== currentShift() ||
+          !motoristaContextoCompativel ||
+          String(pendingLaunchContext.frota).trim().toUpperCase() !== fleet.trim().toUpperCase()) {
+        throw new Error('Correção de ciclo aberta com motorista/frota diferentes do formulário. Confira a seleção ou cancele a correção antes de gravar.');
+      }
+    }
     const contextoCiclo = (!duasEntregas && canCorrectPendencias() && pendingLaunchContext
       && pendingLaunchContext.dataRef === dateRef()
       && pendingLaunchContext.turno === currentShift()
-      && pendingLaunchContext.motorista === driver
+      && motoristaContextoCompativel
       && String(pendingLaunchContext.frota).trim().toUpperCase() === fleet.trim().toUpperCase())
       ? pendingLaunchContext : null;
     const horarioCiclo = contextoCiclo ? new Date(contextoCiclo.horarioIso) : null;
@@ -2563,6 +2599,7 @@
       if (item.action !== payload.action) return false;
       if (payload.ID_Apontamento) return item.ID_Apontamento === payload.ID_Apontamento;
       if (payload.ID_Lote) return item.ID_Lote === payload.ID_Lote;
+      if (payload.Grupo_Dupla) return item.Grupo_Dupla === payload.Grupo_Dupla;
       if (payload.ID_Viagem) return item.ID_Viagem === payload.ID_Viagem;
       if (payload.ID_Recurso) return item.ID_Recurso === payload.ID_Recurso;
       if (payload.Modelo_Base) return item.Modelo_Base === payload.Modelo_Base;
@@ -4511,6 +4548,38 @@
       if (!btn) return;
       const pend = pendenciasOperacaoMap.get(btn.dataset.lancarPendencia);
       if (pend) prefillLancamentoPendente(pend);
+    });
+    document.addEventListener('click', async (event) => {
+      const cancelBtn = event.target.closest('[data-cancelar-pendencia-contexto]');
+      if (cancelBtn) {
+        pendingLaunchContext = null;
+        persistTripDraft();
+        renderPendenciasOperacao();
+        showToast('Correção de ciclo cancelada. Nenhum lançamento foi gravado.', 5000);
+        return;
+      }
+      const btn = event.target.closest('[data-confirmar-dupla-pendencia]');
+      if (!btn || btn.disabled) return;
+      const pend = pendenciasOperacaoMap.get(btn.dataset.confirmarDuplaPendencia);
+      if (!pend || !canCorrectPendencias()) return;
+      if (!window.confirm(`Confirmar a dupla da frota ${pend.frota} sem ciclo E2 do motorista?\n\nAs 2 viagens já contam pelo lançamento do operador. Nenhum horário será inventado.`)) return;
+      btn.disabled = true;
+      try {
+        const res = await DB.sendOrQueue({
+          action: 'confirmar_dupla_sem_ciclo', Grupo_Dupla: pend.grupoDupla,
+          Frota: pend.frota, Motorista: pend.motorista,
+          Turno: pend.turno, Data_Ref: pend.dataRef
+        });
+        showToast(res?.mensagem || 'Dupla confirmada sem ciclo E2.', 6000);
+      } catch (error) {
+        showToast(queued({ action: 'confirmar_dupla_sem_ciclo', Grupo_Dupla: pend.grupoDupla })
+          ? 'Sem conexão: confirmação da dupla ficou na fila do aparelho.'
+          : `Não consegui confirmar a dupla: ${error.message || error}`, 7000);
+      } finally {
+        btn.disabled = false;
+        try { await silentSync(); } catch (_) {}
+        refreshViews();
+      }
     });
     window.addEventListener('byd:lancar-pendencia', (event) => {
       if (event.detail) prefillLancamentoPendente(event.detail);

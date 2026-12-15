@@ -624,6 +624,7 @@ const DB = (() => {
       'Dia Turno C': 56,
       correcoes_conferencia: [],
       confirmacoes_sem_ciclo: [],
+      confirmacoes_dupla_sem_ciclo: [],
       lotes_finalizados: [],
       materiais_finalizados: []
     };
@@ -655,6 +656,11 @@ const DB = (() => {
       if (item.chave === 'confirmacoes_sem_ciclo') {
         try { base.confirmacoes_sem_ciclo = window.Util.normalizarConfirmacoesSemCiclo(JSON.parse(item.valor)); }
         catch (_) { base.confirmacoes_sem_ciclo = window.Util.normalizarConfirmacoesSemCiclo(doCache('confirmacoes_sem_ciclo')); }
+        return;
+      }
+      if (item.chave === 'confirmacoes_dupla_sem_ciclo') {
+        try { base.confirmacoes_dupla_sem_ciclo = window.Util.normalizarConfirmacoesDuplaSemCiclo(JSON.parse(item.valor)); }
+        catch (_) { base.confirmacoes_dupla_sem_ciclo = window.Util.normalizarConfirmacoesDuplaSemCiclo(doCache('confirmacoes_dupla_sem_ciclo')); }
         return;
       }
       if (item.chave === 'lotes_finalizados') {
@@ -3676,6 +3682,102 @@ const DB = (() => {
         };
       }
 
+      // Confirmar dupla sem ciclo E2 (pacote 2 auditoria): operador
+      // marcou 2 entregas, motorista nao marcou a segunda. So
+      // Lideranca/Suporte/Admin fecha a fila; nao cria ciclo E2 nem
+      // inventa tempos. Idempotente por grupo em config_frota/CAS.
+      if (payload.action === 'confirmar_dupla_sem_ciclo') {
+        assertPermission(
+          session, () => isLeader || isSupport || isAdmin,
+          'Confirmar dupla sem ciclo é só para Liderança, Suporte ou Admin Geral.'
+        );
+        const grupo = assertTextoObrigatorio(payload.Grupo_Dupla, 'O grupo da dupla');
+        if (/[\s\[\]:]/.test(grupo)) {
+          throw apiError('Grupo da dupla inválido.', 'INVALID_INPUT');
+        }
+        const turno = assertTurnoDaSessao(session, payload.Turno);
+        const dataRef = assertDataIsoValida(
+          assertTextoObrigatorio(payload.Data_Ref, 'A data da dupla'), 'Data da dupla');
+        const frota = assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase();
+        const motorista = assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase();
+        const leituraExistente = await lerConfigFrotaChave('confirmacoes_dupla_sem_ciclo');
+        const existentesDupla = window.Util.normalizarConfirmacoesDuplaSemCiclo(
+          parseConfigFrotaValor('confirmacoes_dupla_sem_ciclo', leituraExistente.valorRaw, []));
+        const jaConfirmada = existentesDupla.find((c) => c.grupo === grupo);
+        if (jaConfirmada) {
+          return { ok: true, jaGravada: true, confirmacao: jaConfirmada,
+            mensagem: 'Dupla já estava confirmada sem ciclo E2.' };
+        }
+        const idsViagens = [`${grupo}-E1`, `${grupo}-E2`];
+        const lancRows = await restRequest(
+          `apontamentos?select=id_apontamento,id_viagem,data_hora,frota,motorista,turno,data_ref,status,observacao_auditoria&id_viagem=in.(${idsViagens.map(encodeURIComponent).join(',')})&limit=100`
+        );
+        const lancamentos = (Array.isArray(lancRows) ? lancRows : [])
+          .filter((r) => String(r.status || '').toUpperCase() !== 'ESTORNADO');
+        const ordens = new Set(lancamentos.map((r) => {
+          const m = window.Util.parseMarcador2Entregas(r);
+          return m && m.grupo === grupo ? m.ordem : 0;
+        }));
+        if (!ordens.has(1) || !ordens.has(2)) {
+          throw apiError('Lançamento das 2 entregas não encontrado completo. Atualize os dados e confira.', 'NOT_FOUND');
+        }
+        if (lancamentos.some((r) => turnKey(r.turno) !== turnKey(turno) ||
+            String(r.data_ref || '') !== dataRef ||
+            String(r.frota || '').trim().toUpperCase() !== frota)) {
+          throw apiError('Dupla diverge do turno/data/frota informados. Atualize os dados e confira.', 'INVALID_INPUT');
+        }
+        const ciclosRows = await restRequest(
+          `ciclos_viagens?select=id_viagem,frota,motorista,turno,data_ref,status,inicio_carregamento,fim_entrega,destino&frota=eq.${encodeURIComponent(frota)}&data_ref=eq.${encodeURIComponent(dataRef)}&turno=eq.${encodeURIComponent(turno)}&limit=500`
+        );
+        const horarioLancamentoMs = Math.min(...lancamentos
+          .map((r) => new Date(r.data_hora).getTime()).filter(Number.isFinite));
+        const primeiroMotorista = window.Util.normNomeChave(motorista).split(' ')[0];
+        const temE2 = (Array.isArray(ciclosRows) ? ciclosRows : []).some((c) => {
+          if (!/-E2$/.test(String(c.id_viagem || '')) ||
+              !['EM_CURSO', 'CONCLUIDA', 'AGUARDANDO_ENTREGA2'].includes(String(c.status || '').toUpperCase())) return false;
+          if (window.Util.normNomeChave(c.motorista).split(' ')[0] !== primeiroMotorista) return false;
+          const inicioE2Ms = new Date(c.inicio_carregamento).getTime();
+          return Number.isFinite(horarioLancamentoMs) && Number.isFinite(inicioE2Ms) &&
+            inicioE2Ms >= horarioLancamentoMs - 30 * 60000 &&
+            inicioE2Ms <= horarioLancamentoMs + 4 * 60 * 60000;
+        });
+        if (temE2) {
+          throw apiError('Já existe ciclo da entrega 2 para esta frota/turno. Atualize os dados: a dupla deve conferir pelo ciclo E2.', 'INVALID_INPUT');
+        }
+        const confirmacao = {
+          id: `CONF-DUPLA-${grupo}`,
+          grupo,
+          viagemIds: idsViagens,
+          frota,
+          motorista: String(lancamentos[0].motorista || motorista).trim().toUpperCase(),
+          turno,
+          dataRef,
+          confirmadoPor: String(session.Nome || '').trim(),
+          matriculaConfirmadoPor: String(session.Matricula || ''),
+          confirmadoEm: new Date().toISOString(),
+          motivo: String(payload.Motivo || 'Dupla confirmada pela liderança sem ciclo E2 do motorista.').slice(0, 240)
+        };
+        const resultado = await atualizarConfigFrota('confirmacoes_dupla_sem_ciclo', [], (atualBruto) => {
+          const atual = window.Util.normalizarConfirmacoesDuplaSemCiclo(
+            Array.isArray(atualBruto) ? atualBruto : [])
+            .filter((c) => !c.dataRef || c.dataRef >= dateDaysAgoStr(14))
+            .slice(-500);
+          const { lista, existente, adicionada } =
+            window.Util.mesclarConfirmacaoDuplaSemCiclo(atual, confirmacao);
+          return {
+            valor: lista.slice(-500),
+            gravar: adicionada,
+            resultado: { jaGravada: !adicionada, confirmacao: existente || confirmacao }
+          };
+        });
+        return {
+          ok: true, ...resultado,
+          mensagem: resultado.jaGravada
+            ? 'Dupla já estava confirmada sem ciclo E2.'
+            : 'Dupla confirmada sem ciclo E2 (sem inventar horários).'
+        };
+      }
+
       if (['criar_viagem', 'criar_apontamento'].includes(payload.action)) {
         assertPermission(
           session, () => podeOperacao,
@@ -3757,6 +3859,64 @@ const DB = (() => {
             && ordens.has(1) && ordens.has(2);
           if (!consistente) {
             throw apiError('Lançamento de 2 entregas inconsistente: confira entrega 1 e entrega 2 e lance de novo.', 'INVALID_INPUT');
+          }
+        }
+
+        // Idempotencia do marcador [CICLO:id]: correcao da fila nao
+        // pode lancar duas vezes para o mesmo ciclo (lideranca pela
+        // fila + replay/outro aparelho), nem lancar se o operador ja
+        // lancou normal e a conferencia ja amarrou/segurou o ciclo.
+        const marcadoresCiclo = itens.map((item) =>
+          window.Util.parseMarcadorCiclo(item.observacao_auditoria)).filter(Boolean);
+        if (marcadoresCiclo.length) {
+          const cicloIdMarcado = marcadoresCiclo[0];
+          if (marcadoresCiclo.length !== itens.length ||
+              marcadoresCiclo.some((id) => id !== cicloIdMarcado) || marcadores.length) {
+            throw apiError('Lançamento a partir do ciclo inconsistente: todos os itens precisam do mesmo marcador [CICLO:...].', 'INVALID_INPUT');
+          }
+          const cicloRows = await restRequest(
+            `ciclos_viagens?select=id_viagem,frota,motorista,turno,data_ref,status,inicio_carregamento,saida_rota,chegada_descarga,fim_entrega,fim_retorno,origem,destino&id_viagem=eq.${encodeURIComponent(cicloIdMarcado)}&limit=1`
+          );
+          const cicloMarcado = Array.isArray(cicloRows) && cicloRows.length ? cicloRows[0] : null;
+          if (!cicloMarcado) {
+            throw apiError('Ciclo do motorista não encontrado. Atualize os dados e confira a pendência.', 'NOT_FOUND');
+          }
+          if (String(cicloMarcado.frota || '').trim().toUpperCase() !== itens[0].frota ||
+              turnKey(cicloMarcado.turno) !== turnKey(turno) ||
+              String(cicloMarcado.data_ref || '') !== itens[0].data_ref) {
+            throw apiError('Ciclo diverge da frota/turno/data do lançamento. Atualize os dados e confira.', 'INVALID_INPUT');
+          }
+          const apontRows = await restRequest(
+            `apontamentos?select=id_apontamento,id_viagem,data_hora,data_ref,hora_ref,turno,nome_lote,modelo_base,componente,qtd_enviada,motorista,frota,status,observacao_auditoria&data_ref=eq.${encodeURIComponent(itens[0].data_ref)}&turno=eq.${encodeURIComponent(turno)}&frota=eq.${encodeURIComponent(itens[0].frota)}&limit=1000`
+          );
+          const apontamentos = Array.isArray(apontRows) ? apontRows : [];
+          const idsPayload = new Set(itens.map((i) => i.id_apontamento));
+          const jaLancadosCiclo = apontamentos.filter((r) =>
+            String(r.status || '').toUpperCase() !== 'ESTORNADO' &&
+            window.Util.parseMarcadorCiclo(r) === cicloIdMarcado);
+          const replayIdentico = jaLancadosCiclo.length === itens.length &&
+            jaLancadosCiclo.every((r) => idsPayload.has(String(r.id_apontamento)));
+          if (jaLancadosCiclo.length && !replayIdentico) {
+            throw apiError('Este ciclo já tem lançamento de correção gravado. Atualize os dados para não duplicar a viagem.', 'DUPLICATE_CYCLE_LAUNCH');
+          }
+          if (!replayIdentico) {
+            const registrosConf = apontamentos.map((r) => ({
+              ID_Apontamento: r.id_apontamento, ID_Viagem: r.id_viagem,
+              DataHora: r.data_hora, Data_Ref: r.data_ref, Hora_Ref: r.hora_ref,
+              Turno: r.turno, Nome_Lote: r.nome_lote, Modelo_Base: r.modelo_base,
+              Componente: r.componente, Qtd_Enviada: r.qtd_enviada,
+              Motorista: r.motorista, Frota: r.frota, Status: r.status,
+              Observacao_Auditoria: r.observacao_auditoria
+            }));
+            const conf = window.Util.conferirViagens(registrosConf, [cicloMarcado], {
+              targetDate: itens[0].data_ref, targetShift: turno,
+              toleranciaCicloEmCursoMs: 0
+            });
+            const pendente = (conf.pendencias || []).some((pend) =>
+              pend.tipo === 'ciclo_sem_lancamento' && pend.cicloId === cicloIdMarcado);
+            if (!pendente) {
+              throw apiError('Este ciclo já está amarrado a um lançamento ou não está pendente. Atualize os dados para não duplicar a viagem.', 'DUPLICATE_CYCLE_LAUNCH');
+            }
           }
         }
 
@@ -3862,6 +4022,12 @@ const DB = (() => {
         if (String(existente.status || '').toUpperCase() === 'ESTORNADO') {
           throw apiError('Lançamento estornado não pode ser editado. Lance uma nova viagem.', 'INVALID_INPUT');
         }
+        if (window.Util.parseMarcadorCiclo(existente)) {
+          assertPermission(
+            session, () => isLeader || isSupport || isAdmin,
+            'Editar lançamento de correção da fila é só para Liderança, Suporte ou Admin Geral.'
+          );
+        }
         const nomeLote = assertTextoObrigatorio(payload.Nome_Lote, 'O lote');
         const modeloBase = window.Util.normalizarModeloBase(
           assertTextoObrigatorio(payload.Modelo_Base, 'O modelo'));
@@ -3915,7 +4081,7 @@ const DB = (() => {
               qtd_enviada: qtd,
               motorista,
               frota,
-              observacao_auditoria: `Editado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`
+              observacao_auditoria: window.Util.preservarMarcadoresAuditoria(existente.observacao_auditoria, `Editado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`)
             }
           }
         );
@@ -3973,7 +4139,7 @@ const DB = (() => {
             body: {
               status: 'ESTORNADO',
               motivo_estorno: motivo,
-              observacao_auditoria: `Estornado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`
+              observacao_auditoria: window.Util.preservarMarcadoresAuditoria(existente.observacao_auditoria, `Estornado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`)
             }
           }
         );
@@ -4619,7 +4785,7 @@ const DB = (() => {
   // DB.clearQueueErrors() depois de avisar o usuário.
   const QUEUE_DEFINITIVE_CODES = [
     'INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA',
-    'SHIFT_CLOSED', 'FORBIDDEN', 'LOT_HAS_RECORDS',
+    'SHIFT_CLOSED', 'FORBIDDEN', 'LOT_HAS_RECORDS', 'DUPLICATE_CYCLE_LAUNCH',
     'LAST_ADMIN'
   ];
 
@@ -4646,7 +4812,7 @@ const DB = (() => {
     return String(
       item.ID_Apontamento || primeiroItem.ID_Apontamento || item.ID_Lote || item.ID_Viagem
       || primeiroItem.ID_Viagem || item.ID_Recurso || item.id_viagem
-      || item.ID_Entrada || item.ID_Avaria || item.evento?.id_evento || item.id_passagem_automatica || item.Matricula || ''
+      || item.ID_Entrada || item.ID_Avaria || item.evento?.id_evento || item.id_passagem_automatica || item.Grupo_Dupla || item.Matricula || ''
     );
   }
 

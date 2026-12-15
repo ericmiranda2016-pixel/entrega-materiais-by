@@ -475,6 +475,24 @@
     if (!g || /[\s\[\]:]/.test(g) || (o !== 1 && o !== 2)) return '';
     return '[2ENTREGAS:' + g + ':' + o + '/2]';
   }
+  function parseMarcadorCiclo(recordOrObs) {
+    var obs = (recordOrObs && typeof recordOrObs === 'object')
+      ? String(recordOrObs.Observacao_Auditoria || recordOrObs.observacao_auditoria || '')
+      : String(recordOrObs || '');
+    var m = obs.match(/^\[CICLO:([A-Za-z0-9_-]+)\]/);
+    return m ? m[1] : '';
+  }
+  // Editar/estornar nao apaga a amarracao da conferencia: marcador
+  // conhecido continua no inicio e a auditoria nova entra depois.
+  function preservarMarcadoresAuditoria(obsAnterior, auditoriaNova) {
+    var anterior = String(obsAnterior || '').trim();
+    var marcadores = [];
+    var dupla = parseMarcador2Entregas(anterior);
+    if (dupla) marcadores.push(montarMarcador2Entregas(dupla.grupo, dupla.ordem));
+    var cicloId = parseMarcadorCiclo(anterior);
+    if (cicloId) marcadores.push('[CICLO:' + cicloId + ']');
+    return marcadores.concat(String(auditoriaNova || '').trim()).filter(Boolean).join(' ');
+  }
 
   function conferirViagens(apontamentos, ciclos, opts) {
     var options = opts || {};
@@ -483,6 +501,12 @@
     var JANELA_ANTES = 30 * 60000;
     var JANELA_DEPOIS = 60 * 60000;
     var EMPATE = 10 * 60000;
+    // Ciclo em curso recem-iniciado ainda pode receber o lancamento
+    // normal do operador: alerta/botao de correcao so depois da
+    // tolerancia (15 min), para nao induzir lancamento duplicado.
+    var agoraMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+    var toleranciaEmCursoMs = Number.isFinite(Number(options.toleranciaCicloEmCursoMs))
+      ? Math.max(0, Number(options.toleranciaCicloEmCursoMs)) : 15 * 60000;
     function noFiltro(dataRef, turno) {
       if (targetDate && dataRef !== targetDate) return false;
       if (targetShift !== 'ALL' && normTurn(turno) !== targetShift) return false;
@@ -510,7 +534,8 @@
           id: id, frota: normFrota(r.Frota), motorista: normNome(r.Motorista),
           turno: normTurn(r.Turno), dataRef: dataRef, horarioMs: ms,
           paletes: 0, itens: [], correcao: isCorrecaoConferencia(r),
-          duasEntregas: null, duasEntregasConflito: false
+          duasEntregas: null, duasEntregasConflito: false,
+          cicloMarcador: '', cicloMarcadorConflito: false
         };
         viagensMap.set(id, v);
       }
@@ -524,6 +549,14 @@
                  v.duasEntregas.ordem !== marcadorDupla.ordem) {
           v.duasEntregas = null;
           v.duasEntregasConflito = true;
+        }
+      }
+      var marcadorCiclo = parseMarcadorCiclo(r);
+      if (marcadorCiclo && !v.cicloMarcadorConflito) {
+        if (!v.cicloMarcador) v.cicloMarcador = marcadorCiclo;
+        else if (v.cicloMarcador !== marcadorCiclo) {
+          v.cicloMarcador = '';
+          v.cicloMarcadorConflito = true;
         }
       }
       if (!v.frota) v.frota = normFrota(r.Frota);
@@ -574,6 +607,7 @@
     var pendencias = [];
     var confirmadasSemCiclo = [];
     var confirmacoesSemCiclo = normalizarConfirmacoesSemCiclo(options.confirmacoesSemCiclo || []);
+    var confirmacoesDuplaSemCiclo = normalizarConfirmacoesDuplaSemCiclo(options.confirmacoesDuplaSemCiclo || []);
     var aguardando = [];
     var semDados = [];
     var apoioConferidos = 0;
@@ -687,6 +721,104 @@
       var entrega2 = ciclosPorId.get(c.id + '-E2');
       if (entrega2) paresCiclosDupla.push({ baseId: c.id, base: c, entrega2: entrega2 });
     });
+    function confirmacaoDuplaDoGrupo(g) {
+      var ref = g.porOrdem[1] || g.porOrdem[2];
+      return confirmacoesDuplaSemCiclo.find(function (c) {
+        return c.grupo === g.grupo &&
+          (!c.frota || normFrota(c.frota) === ref.frota) &&
+          (!c.dataRef || c.dataRef === ref.dataRef) &&
+          (!c.turno || normTurn(c.turno) === ref.turno);
+      }) || null;
+    }
+    // Dupla so do operador (motorista nao marcou 2 entregas): nao
+    // existe ciclo E2. Sem tratamento, os dois lancamentos no mesmo
+    // horario caiam em ambiguo sem acao. A fila gera pendencia
+    // propria para Lideranca/Suporte/Admin confirmar a dupla sem
+    // ciclo E2; confirmada, ordem 1 amarra no ciclo base e ordem 2
+    // fecha como confirmada sem ciclo (contagem segue 2 pelo
+    // lancamento do operador, sem inventar ciclo/tempos).
+    gruposDupla.forEach(function (g) {
+      if (g.conflito || !g.porOrdem[1] || !g.porOrdem[2]) return;
+      var temE2 = paresCiclosDupla.some(function (par) {
+        return [g.porOrdem[1], g.porOrdem[2]].some(function (v) {
+          return v.frota === par.entrega2.frota &&
+            v.horarioMs >= (par.base ? par.base.inicioMs : par.entrega2.inicioMs) - JANELA_ANTES &&
+            v.horarioMs <= Math.max(par.base ? par.base.fimMs : -Infinity, par.entrega2.fimMs) + JANELA_DEPOIS;
+        });
+      });
+      if (temE2) return;
+      var ref = g.porOrdem[1];
+      var candidatosBase = ciclosConcluidos.concat(ciclosEmCurso).filter(function (c) {
+        if (c.frota !== ref.frota || c.inicioMs === null) return false;
+        if (ref.horarioMs < c.inicioMs - JANELA_ANTES ||
+            ref.horarioMs > c.fimMs + JANELA_DEPOIS) return false;
+        return !ref.motorista || !c.motorista ||
+          primeiroNome(ref.motorista) === primeiroNome(c.motorista);
+      });
+      var confirmacaoDupla = confirmacaoDuplaDoGrupo(g);
+      if (confirmacaoDupla) {
+        viagensPreAmarradas.add(g.porOrdem[2].id);
+        confirmadasSemCiclo.push({
+          viagem: g.porOrdem[2], confirmacao: confirmacaoDupla,
+          dupla: { grupo: g.grupo, ordem: 2, total: 2 }
+        });
+        if (candidatosBase.length === 1) {
+          var cicloBase = candidatosBase[0];
+          viagensPreAmarradas.add(g.porOrdem[1].id);
+          ciclosPreAmarrados.add(cicloBase.id);
+          if (cicloBase.status === 'CONCLUIDA') {
+            pares.push({
+              ciclo: cicloBase, viagem: g.porOrdem[1],
+              distanciaMs: Math.abs(ref.horarioMs - cicloBase.fimMs),
+              confianca: 'media', dupla: { grupo: g.grupo, ordem: 1, total: 2 }
+            });
+          } else {
+            aguardando.push({
+              tipo: 'viagem_ciclo_em_curso', viagem: g.porOrdem[1], ciclo: cicloBase,
+              dupla: { grupo: g.grupo, ordem: 1, total: 2 }
+            });
+          }
+        } else if (!candidatosBase.length) {
+          viagensPreAmarradas.add(g.porOrdem[1].id);
+          confirmadasSemCiclo.push({
+            viagem: g.porOrdem[1], confirmacao: confirmacaoDupla,
+            dupla: { grupo: g.grupo, ordem: 1, total: 2 }
+          });
+        }
+        return;
+      }
+      if (candidatosBase.length > 1) return; // empate real: conferencia normal sinaliza
+      var base = candidatosBase[0] || null;
+      viagensPreAmarradas.add(g.porOrdem[1].id);
+      viagensPreAmarradas.add(g.porOrdem[2].id);
+      if (base) ciclosPreAmarrados.add(base.id);
+      if (base && base.status === 'EM_CURSO' &&
+          agoraMs < base.inicioMs + toleranciaEmCursoMs) {
+        aguardando.push({
+          tipo: 'dupla_aguardando_confirmacao', viagem: g.porOrdem[2], ciclo: base,
+          dupla: { grupo: g.grupo, ordem: 2, total: 2 }
+        });
+        return;
+      }
+      pendencias.push({
+        chave: 'dupla:' + g.grupo, tipo: 'dupla_sem_ciclo',
+        estado: 'AGUARDANDO_CONFIRMACAO_DUPLA',
+        cicloId: base ? base.id : '', viagemId: g.porOrdem[2].id,
+        viagemIds: [g.porOrdem[1].id, g.porOrdem[2].id], grupoDupla: g.grupo,
+        frota: ref.frota, motorista: ref.motorista, turno: ref.turno,
+        dataRef: ref.dataRef, horarioMs: ref.horarioMs,
+        inicioMs: base ? base.inicioMs : null, fimMs: base ? base.fimMs : null,
+        origem: base ? base.origem : '', destino: base ? base.destino : '',
+        statusCiclo: base ? base.status : '', paletes: g.porOrdem[1].paletes + g.porOrdem[2].paletes,
+        itens: g.porOrdem[1].itens.concat(g.porOrdem[2].itens),
+        viagem: g.porOrdem[2], ciclo: base,
+        motivo: 'Frota ' + ref.frota + ' · operador lançou 2 entregas às ' + horaHM(ref.horarioMs) +
+          ' para ' + (ref.motorista || '—') + ', mas o motorista não marcou a entrega 2' +
+          (base ? ' (só existe o ciclo da entrega 1)' : ' (sem ciclo correspondente)') +
+          ' — Liderança, Suporte ou Admin Geral confirma a dupla sem ciclo E2 para fechar a fila.'
+      });
+    });
+
     var ligacoesDupla = [];
     gruposDupla.forEach(function (g) {
       if (g.conflito) return;
@@ -780,6 +912,25 @@
           });
         }
       });
+    });
+
+    // Marcador [CICLO:id] amarra direto no ciclo corrigido, mesmo
+    // se edicao posterior mexeu em horario/frota: e a identidade da
+    // correcao, nao chute por janela.
+    viagensConferiveis.forEach(function (v) {
+      if (!v.cicloMarcador || viagensPreAmarradas.has(v.id)) return;
+      var cicloMarcado = ciclosPorId.get(v.cicloMarcador);
+      if (!cicloMarcado || ciclosPreAmarrados.has(cicloMarcado.id)) return;
+      viagensPreAmarradas.add(v.id);
+      ciclosPreAmarrados.add(cicloMarcado.id);
+      if (cicloMarcado.status === 'CONCLUIDA') {
+        pares.push({
+          ciclo: cicloMarcado, viagem: v,
+          distanciaMs: Math.abs(v.horarioMs - cicloMarcado.fimMs), confianca: 'alta'
+        });
+      } else {
+        aguardando.push({ tipo: 'viagem_ciclo_em_curso', viagem: v, ciclo: cicloMarcado });
+      }
     });
 
     // Candidatos por ciclo + detecção de empate ambíguo.
@@ -905,6 +1056,11 @@
     // novo para o proximo motorista, entao nao gera falso alerta.
     ciclosEmCurso.concat(ciclosAguardandoEntrega2).forEach(function (c) {
       if (ciclosPreAmarrados.has(c.id) || ciclosSegurando.has(c.id)) return;
+      if (c.status === 'EM_CURSO' && c.inicioMs !== null &&
+          agoraMs < c.inicioMs + toleranciaEmCursoMs) {
+        aguardando.push({ tipo: 'ciclo_em_curso_aguardando_lancamento', ciclo: c });
+        return;
+      }
       pendencias.push(pendenciaCiclo(c));
     });
     pendencias.sort(function (a, b) { return (a.horarioMs || 0) - (b.horarioMs || 0); });
@@ -1585,6 +1741,37 @@
     atual.push(novo);
     return { lista: atual, existente: null, adicionada: true };
   }
+  function normalizarConfirmacoesDuplaSemCiclo(lista) {
+    var porGrupo = {};
+    (Array.isArray(lista) ? lista : []).forEach(function (c) {
+      if (!c || !(c.grupo || c.Grupo_Dupla)) return;
+      var grupo = String(c.grupo || c.Grupo_Dupla).trim();
+      if (!grupo || /[\s\[\]:]/.test(grupo)) return;
+      porGrupo[grupo] = {
+        id: String(c.id || ('CONF-DUPLA-' + grupo)),
+        grupo: grupo,
+        viagemIds: Array.isArray(c.viagemIds) ? c.viagemIds.map(String) : [],
+        frota: normFrota(c.frota || c.Frota),
+        motorista: normNome(c.motorista || c.Motorista),
+        turno: String(c.turno || c.Turno || ''),
+        dataRef: String(c.dataRef || c.Data_Ref || ''),
+        confirmadoPor: String(c.confirmadoPor || ''),
+        matriculaConfirmadoPor: String(c.matriculaConfirmadoPor || ''),
+        confirmadoEm: String(c.confirmadoEm || ''),
+        motivo: String(c.motivo || '')
+      };
+    });
+    return Object.values(porGrupo);
+  }
+  function mesclarConfirmacaoDuplaSemCiclo(lista, confirmacao) {
+    var atual = normalizarConfirmacoesDuplaSemCiclo(lista);
+    var novo = normalizarConfirmacoesDuplaSemCiclo([confirmacao])[0];
+    if (!novo) return { lista: atual, existente: null, adicionada: false };
+    var existente = atual.find(function (c) { return c.grupo === novo.grupo; });
+    if (existente) return { lista: atual, existente: existente, adicionada: false };
+    atual.push(novo);
+    return { lista: atual, existente: null, adicionada: true };
+  }
   function registrosComCorrecoes(records, lista) {
     var base = (Array.isArray(records) ? records : [])
       .filter(function (r) { return !(r && r.Correcao_Config); });
@@ -1839,6 +2026,10 @@
     normalizarCorrecoes: normalizarCorrecoes,
     normalizarConfirmacoesSemCiclo: normalizarConfirmacoesSemCiclo,
     mesclarConfirmacaoSemCiclo: mesclarConfirmacaoSemCiclo,
+    normalizarConfirmacoesDuplaSemCiclo: normalizarConfirmacoesDuplaSemCiclo,
+    mesclarConfirmacaoDuplaSemCiclo: mesclarConfirmacaoDuplaSemCiclo,
+    parseMarcadorCiclo: parseMarcadorCiclo,
+    preservarMarcadoresAuditoria: preservarMarcadoresAuditoria,
     mesclarCorrecao: mesclarCorrecao,
     correcoesParaRegistros: correcoesParaRegistros,
     registrosComCorrecoes: registrosComCorrecoes,

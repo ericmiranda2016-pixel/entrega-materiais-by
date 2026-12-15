@@ -890,7 +890,8 @@ const Frota = (() => {
       const cfg = state.configFrota || {};
       const conf = window.Util.conferirViagens(apontamentos, state.ciclosViagens || [], {
         targetDate, targetShift,
-        confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || []
+        confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || [],
+        confirmacoesDuplaSemCiclo: cfg.confirmacoes_dupla_sem_ciclo || []
       });
       return conf.pendencias || [];
     } catch (_) { return []; }
@@ -903,9 +904,11 @@ const Frota = (() => {
       if (!pendenciasViagensAlertadas.has(chave)) {
         pendenciasViagensAlertadas.add(chave);
         playBottleneckBeep();
-        toast(pend.tipo === 'lancamento_sem_ciclo'
-          ? `Viagem lançada aguardando início: frota ${pend.frota}. Inicie o ciclo para conferir.`
-          : `Viagem pendente: frota ${pend.frota} sem lançamento do operador.`, 7000);
+        toast(pend.tipo === 'dupla_sem_ciclo'
+          ? `Dupla pendente: frota ${pend.frota} sem ciclo E2 do motorista.`
+          : pend.tipo === 'lancamento_sem_ciclo'
+            ? `Viagem lançada aguardando início: frota ${pend.frota}. Inicie o ciclo para conferir.`
+            : `Viagem pendente: frota ${pend.frota} sem lançamento do operador.`, 7000);
       }
     });
     if (!pendencias.length) return '';
@@ -920,8 +923,10 @@ const Frota = (() => {
           ? ' <strong>Inicie o carregamento/ciclo nesta frota para a conferência fechar.</strong>' : '')
         : pend.tipo === 'ciclo_sem_lancamento' && podeLancar
           ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="lancar" data-pendencia-chave="${esc(pend.chave)}">Lançar agora</button>`
-          : pend.tipo === 'lancamento_sem_ciclo' && podeConfirmar
-            ? ` <button type="button" class="button button-ghost" data-pendencia-frota-acao="confirmar-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar execução sem ciclo</button>`
+          : pend.tipo === 'dupla_sem_ciclo' && podeConfirmar
+            ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="confirmar-dupla-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
+            : pend.tipo === 'lancamento_sem_ciclo' && podeConfirmar
+              ? ` <button type="button" class="button button-ghost" data-pendencia-frota-acao="confirmar-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar execução sem ciclo</button>`
             : '';
       return `<div>${esc(pend.motivo)}${acao}</div>`;
     }).join('');
@@ -937,6 +942,15 @@ const Frota = (() => {
         if (!pend || !window.Util.podeCorrigirConferencia(state.session?.Perfil)) return;
         if (btn.dataset.pendenciaFrotaAcao === 'lancar') {
           window.dispatchEvent(new CustomEvent('byd:lancar-pendencia', { detail: pend }));
+          return;
+        }
+        if (btn.dataset.pendenciaFrotaAcao === 'confirmar-dupla-sem-ciclo') {
+          if (!window.confirm(`Confirmar a dupla da frota ${pend.frota} sem ciclo E2 do motorista?\n\nAs 2 viagens já contam pelo lançamento do operador. Nenhum horário será inventado.`)) return;
+          await runAction({
+            action: 'confirmar_dupla_sem_ciclo', Grupo_Dupla: pend.grupoDupla,
+            Frota: pend.frota, Motorista: pend.motorista,
+            Turno: pend.turno, Data_Ref: pend.dataRef
+          }, 'Dupla confirmada sem ciclo E2.');
           return;
         }
         if (!window.confirm(`Confirmar que a viagem da frota ${pend.frota} foi executada sem ciclo registrado?\n\nNenhum horário será inventado; fica a auditoria de quem confirmou.`)) return;
