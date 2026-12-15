@@ -2633,12 +2633,16 @@
     const targetShift = normalizeShiftLabel(shiftSelect ? shiftSelect.value : currentShift());
 
     if (!uiConfig.shifts) uiConfig.shifts = cloneDefaultGovernance();
+    // Foto de antes da edição: a camada de dados mescla só o turno
+    // que mudou sobre o valor fresco do banco (pacote 5), sem apagar
+    // liderança de outro turno salva por outro aparelho no meio.
+    const shiftsBase = JSON.parse(JSON.stringify(uiConfig.shifts));
     uiConfig.shifts[targetShift] = {
       coordinator: el('settingsCoordinator').value.trim(),
       leadership: el('settingsLeadership').value.trim()
     };
     persistUiConfig();
-    DB.sendOrQueue({ action: 'salvar_governanca', shifts: uiConfig.shifts }).catch(() => {});
+    DB.sendOrQueue({ action: 'salvar_governanca', shifts: uiConfig.shifts, shifts_base: shiftsBase }).catch(() => {});
 
     if (requestedUrl !== currentUrl) {
       try {

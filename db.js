@@ -247,6 +247,10 @@ const DB = (() => {
   }
 
   function translateSupabaseError(err) {
+    // Erro já classificado na camada de dados (apiError com code)
+    // não perde a classificação ao passar por aqui: NETWORK_ERROR
+    // precisa continuar transitório para a fila offline.
+    if (err && err.code && err.code !== 'SERVER_ERROR') return err;
     const msg = String((err && (err.message || err.details || err.hint)) || '');
     if (/FROTA_OCUPADA:/i.test(msg)) {
       const clean = msg.replace(/^.*FROTA_OCUPADA:\s*/i, '').trim();
@@ -625,21 +629,35 @@ const DB = (() => {
 
   function parseConfigFrotaRows(rows) {
     const base = defaultConfigFrota();
+    // JSON ilegível numa chave NÃO vira lista vazia (isso liberava
+    // lançamento em lote/material finalizado e apagava o cache bom
+    // no sync): mantém a última lista conhecida do aparelho.
+    let cacheConfig = null;
+    const doCache = (chave) => {
+      if (!cacheConfig) {
+        try { cacheConfig = getCachedConfigFrota(); } catch (_) { cacheConfig = defaultConfigFrota(); }
+      }
+      return cacheConfig[chave];
+    };
     (Array.isArray(rows) ? rows : []).forEach((item) => {
       if (item.chave === 'governanca_turnos') {
-        try { base.governanca = JSON.parse(item.valor); } catch (_) {}
+        try { base.governanca = JSON.parse(item.valor); }
+        catch (_) { if (doCache('governanca')) base.governanca = doCache('governanca'); }
         return;
       }
       if (item.chave === 'correcoes_conferencia') {
-        try { base.correcoes_conferencia = window.Util.normalizarCorrecoes(JSON.parse(item.valor)); } catch (_) {}
+        try { base.correcoes_conferencia = window.Util.normalizarCorrecoes(JSON.parse(item.valor)); }
+        catch (_) { base.correcoes_conferencia = window.Util.normalizarCorrecoes(doCache('correcoes_conferencia')); }
         return;
       }
       if (item.chave === 'lotes_finalizados') {
-        try { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(JSON.parse(item.valor)); } catch (_) {}
+        try { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(JSON.parse(item.valor)); }
+        catch (_) { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(doCache('lotes_finalizados')); }
         return;
       }
       if (item.chave === 'materiais_finalizados') {
-        try { base.materiais_finalizados = window.Util.normalizarMateriaisFinalizados(JSON.parse(item.valor)); } catch (_) {}
+        try { base.materiais_finalizados = window.Util.normalizarMateriaisFinalizados(JSON.parse(item.valor)); }
+        catch (_) { base.materiais_finalizados = window.Util.normalizarMateriaisFinalizados(doCache('materiais_finalizados')); }
         return;
       }
       const val = Number(item.valor);
@@ -675,6 +693,108 @@ const DB = (() => {
     } catch (_) {
       return defaultConfigFrota();
     }
+  }
+
+  // =========================================================================
+  // config_frota sem lost update (pacote 5, sem migração): as listas
+  // (correções, lotes/materiais finalizados) e a governança moram num
+  // JSON por chave. Ler-modificar-gravar a lista inteira fazia dois
+  // aparelhos simultâneos se apagarem. Agora a escrita é CAS
+  // (compare-and-swap) sobre atualizado_em: lê valor+versão, aplica a
+  // mutação sobre o valor FRESCO e PATCHa só se a versão ainda for a
+  // lida; se outro aparelho gravou no meio, 0 linhas -> relê, reaplica
+  // a mesma intenção (adicionar/remover/estornar/mesclar) sobre a lista
+  // nova e tenta de novo. Erro de leitura ABORTA (nunca grava lista
+  // vazia por cima). atualizado_em vira token único por escrita
+  // (ISO#aleatório, coluna é texto) para o CAS não casar por acidente
+  // com escrita da versão antiga do app no mesmo milissegundo.
+  // =========================================================================
+  function novoTokenConfig() {
+    return `${new Date().toISOString()}#${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+  }
+  async function lerConfigFrotaChave(chave) {
+    const rows = await restRequest(
+      `config_frota?select=valor,atualizado_em&chave=eq.${encodeURIComponent(chave)}&limit=1`
+    );
+    if (!Array.isArray(rows)) {
+      const err = apiError(`Leitura de ${chave} inválida no banco.`, 'SERVER_ERROR');
+      err.status = 503;
+      throw err;
+    }
+    if (!rows.length) return { existe: false, valorRaw: null, atualizadoEm: null };
+    return {
+      existe: true,
+      valorRaw: rows[0].valor,
+      atualizadoEm: rows[0].atualizado_em === undefined ? null : rows[0].atualizado_em
+    };
+  }
+  function parseConfigFrotaValor(chave, valorRaw, padrao) {
+    if (valorRaw === null || valorRaw === undefined || String(valorRaw).trim() === '') {
+      return padrao;
+    }
+    try {
+      return JSON.parse(valorRaw);
+    } catch (_) {
+      // Fail-closed: JSON ilegível bloqueia a escrita/lançamento em
+      // vez de tratar como lista vazia. 503 = transitório para a fila
+      // offline (não perde a ação; tenta de novo quando corrigirem).
+      const err = apiError(
+        `Lista ${chave} ilegível no banco. Ação bloqueada por segurança — avise a liderança.`,
+        'SERVER_ERROR'
+      );
+      err.status = 503;
+      throw err;
+    }
+  }
+  // mutator(atual) -> { valor, resultado, gravar } ; valor é o objeto
+  // JSON novo. gravar=false devolve resultado sem escrever (idempotente).
+  // Mutator pode lançar erro de validação: aborta sem gravar.
+  async function atualizarConfigFrota(chave, padrao, mutator) {
+    const MAX_TENTATIVAS = 6;
+    for (let tentativa = 0; tentativa < MAX_TENTATIVAS; tentativa += 1) {
+      const leitura = await lerConfigFrotaChave(chave);
+      const atual = parseConfigFrotaValor(chave, leitura.valorRaw, padrao);
+      const decisao = mutator(atual);
+      if (!decisao || decisao.gravar === false) {
+        return decisao ? decisao.resultado : undefined;
+      }
+      const token = novoTokenConfig();
+      const body = {
+        chave,
+        valor: JSON.stringify(decisao.valor),
+        atualizado_em: token
+      };
+      let gravadas;
+      if (!leitura.existe) {
+        gravadas = await restRequest('config_frota?on_conflict=chave', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+          body
+        });
+      } else {
+        const versao = leitura.atualizadoEm;
+        const filtroVersao = (versao === null || versao === undefined || String(versao) === '')
+          ? 'or=(atualizado_em.is.null,atualizado_em.eq.)'
+          : `atualizado_em=eq.${encodeURIComponent(String(versao))}`;
+        gravadas = await restRequest(
+          `config_frota?chave=eq.${encodeURIComponent(chave)}&${filtroVersao}`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: { valor: body.valor, atualizado_em: token }
+          }
+        );
+      }
+      if (Array.isArray(gravadas) && gravadas.length) return decisao.resultado;
+      // 0 linhas = outro aparelho gravou entre a leitura e a escrita:
+      // relê e reaplica a intenção sobre o valor novo (merge).
+    }
+    const err = apiError(
+      'Outra pessoa está atualizando esta lista ao mesmo tempo. Tente de novo em instantes.',
+      'SERVER_ERROR'
+    );
+    err.status = 503;
+    throw err;
   }
 
   // =========================================================================
@@ -1211,26 +1331,23 @@ const DB = (() => {
   // gravar: aparelho com cache velho nao lanca viagem fantasma em
   // material ja finalizado por outro aparelho.
   async function fetchMateriaisFinalizados() {
-    const rows = await restRequest(
-      'config_frota?select=valor&chave=eq.materiais_finalizados&limit=1'
-    ).catch(() => []);
-    try {
-      return window.Util.normalizarMateriaisFinalizados(
-        JSON.parse((Array.isArray(rows) && rows[0]?.valor) || '[]'));
-    } catch (_) { return []; }
+    // Fail-closed (pacote 5): erro de leitura ou JSON ilegível NÃO
+    // vira lista vazia — antes, uma falha de rede liberava lançamento
+    // em material finalizado (viagem fantasma). O erro sobe: rede/5xx
+    // enfileira na fila offline e tenta de novo, sem perder a ação.
+    const leitura = await lerConfigFrotaChave('materiais_finalizados');
+    return window.Util.normalizarMateriaisFinalizados(
+      parseConfigFrotaValor('materiais_finalizados', leitura.valorRaw, []));
   }
   // Lotes finalizados (Eric 14/12 18:47): config_frota chave
   // lotes_finalizados. Finalizado sai de pendentes/cobrança e o
   // saldo não vira viagem — entrada/alocação/lançamento novos
   // bloqueiam na camada de dados, não só na tela (pacote 4).
   async function fetchLotesFinalizados() {
-    const rows = await restRequest(
-      'config_frota?select=valor&chave=eq.lotes_finalizados&limit=1'
-    ).catch(() => []);
-    try {
-      return window.Util.normalizarLotesFinalizados(
-        JSON.parse((Array.isArray(rows) && rows[0]?.valor) || '[]'));
-    } catch (_) { return []; }
+    // Fail-closed igual a fetchMateriaisFinalizados (pacote 5).
+    const leitura = await lerConfigFrotaChave('lotes_finalizados');
+    return window.Util.normalizarLotesFinalizados(
+      parseConfigFrotaValor('lotes_finalizados', leitura.valorRaw, []));
   }
   async function assertLoteNaoFinalizado(modelo, nomeLote) {
     if (String(nomeLote || '').trim().toUpperCase() === 'AVULSO') return;
@@ -1983,7 +2100,36 @@ const DB = (() => {
           if (!mesmoCiclo) {
             throw apiError('ID de viagem já utilizado em outro ciclo. Inicie uma nova viagem.', 'INVALID_INPUT');
           }
-          return { ok: true, id_viagem: idViagem, jaIniciada: true };
+          // Reconciliação ciclo×frota (pacote 5): a 1ª tentativa pode
+          // ter gravado o ciclo e falhado no patch da frota (rede no
+          // meio). Retry NÃO devolve ok com a frota ainda DISPONIVEL
+          // (o avanço travaria): completa o patch. Se a frota já está
+          // CARREGANDO nesta viagem, é replay idempotente. Frota em
+          // outra viagem/status não é roubada — erro visível.
+          const viagemNaFrota = String(current.viagem_atual_id || '');
+          if (statusAtual === 'CARREGANDO' && viagemNaFrota === idViagem) {
+            return { ok: true, id_viagem: idViagem, jaIniciada: true };
+          }
+          if (statusAtual !== 'DISPONIVEL' || (viagemNaFrota && viagemNaFrota !== idViagem)) {
+            throw apiError(
+              `A frota ${frota} não está disponível para retomar esta viagem (status ${statusAtual}). Avise a liderança.`,
+              'FORBIDDEN'
+            );
+          }
+          const inicioCiclo = cicloExistente.inicio_carregamento || nowIso;
+          await patchFrota(frota, {
+            local_atual: cicloExistente.origem || origem,
+            ponto_referencia: '',
+            status: 'CARREGANDO',
+            motorista_atual: motorista,
+            matricula_atual: matricula,
+            turno_atual: turno,
+            destino: String(cicloExistente.destino || '').trim().toUpperCase() === 'APOIO' ? 'APOIO' : '',
+            viagem_atual_id: idViagem,
+            etapa_inicio: inicioCiclo,
+            atualizado_em: new Date().toISOString()
+          });
+          return { ok: true, id_viagem: idViagem, jaIniciada: true, reconciliada: true };
         }
         if (statusAtual !== 'DISPONIVEL') {
           throw apiError(
@@ -2096,6 +2242,127 @@ const DB = (() => {
           `Etapa fora de ordem: a frota está em ${statusAtual || 'status desconhecido'} e esta ação exige ${esperado}.`,
           'INVALID_INPUT'
         );
+
+        // Reconciliação ciclo×frota (pacote 5): ciclo e frota são
+        // duas escritas sem transação. Se o patch do ciclo gravou e
+        // o da frota falhou (ou a resposta se perdeu), o retry da
+        // fila encontra o ciclo JÁ avançado: em vez de "etapa fora
+        // de ordem" definitivo (etapa perdida, motorista travado),
+        // completa só o patch da frota com os marcos do ciclo. Se os
+        // dois já avançaram, é replay idempotente. Só reconcilia com
+        // a frota nesta viagem (ou já liberada nos estados finais) —
+        // frota em outra viagem nunca é roubada.
+        const reconciliarEtapa = async () => {
+          const agora = new Date().toISOString();
+          const baseFrota = {
+            motorista_atual: motorista,
+            matricula_atual: matricula,
+            turno_atual: turno,
+            atualizado_em: agora
+          };
+          const nestaViagem = viagemAtual === idViagem;
+          if (etapa === 'FINALIZAR_APOIO') {
+            if (!ciclo.fim_entrega
+              || String(ciclo.destino || '').trim().toUpperCase() !== 'APOIO') return false;
+            if (statusAtual === 'DISPONIVEL' && !viagemAtual) return true;
+            if (statusAtual === 'CARREGANDO' && nestaViagem) {
+              await patchFrota(frota, {
+                ...baseFrota,
+                local_atual: current.local_atual || ciclo.origem || '',
+                status: 'DISPONIVEL', destino: '', viagem_atual_id: '',
+                etapa_inicio: ciclo.fim_entrega
+              });
+              return true;
+            }
+            return false;
+          }
+          if (etapa === 'SAIDA_ROTA') {
+            if (!ciclo.saida_rota) return false;
+            // Replay atrasado (frota já em etapa posterior): aplicado.
+            if (nestaViagem && ['EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) return true;
+            if (statusAtual === 'DISPONIVEL' && !viagemAtual && ciclo.fim_entrega) return true;
+            if (statusAtual === 'CARREGANDO' && nestaViagem) {
+              await patchFrota(frota, {
+                ...baseFrota,
+                local_atual: ciclo.origem || current.local_atual || '',
+                status: 'EM_ROTA',
+                destino: ciclo.destino || payload.destino || '',
+                viagem_atual_id: idViagem,
+                etapa_inicio: ciclo.saida_rota
+              });
+              return true;
+            }
+            return false;
+          }
+          if (etapa === 'CHEGADA_DESCARGA') {
+            if (!ciclo.chegada_descarga) return false;
+            if (nestaViagem && ['DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) return true;
+            if (statusAtual === 'DISPONIVEL' && !viagemAtual && ciclo.fim_entrega) return true;
+            if (statusAtual === 'EM_ROTA' && nestaViagem) {
+              await patchFrota(frota, {
+                ...baseFrota,
+                local_atual: ciclo.destino || current.destino || '',
+                status: 'DESCARREGANDO',
+                destino: ciclo.destino || current.destino || '',
+                viagem_atual_id: idViagem,
+                etapa_inicio: ciclo.chegada_descarga
+              });
+              return true;
+            }
+            return false;
+          }
+          if (etapa === 'FINALIZAR_ENTREGA') {
+            if (!ciclo.fim_entrega) return false;
+            const retornoPara = String(ciclo.retorno_para || payload.retorno_para || '').trim();
+            if (statusAtual === 'RETORNANDO' && nestaViagem) return true;
+            if (statusAtual === 'DISPONIVEL' && !viagemAtual) {
+              // Entrega fechada sem retorno: replay ok. Com retorno
+              // já gravado no ciclo e frota liberada: completa o
+              // patch do retorno. Retorno só no payload (2º toque
+              // "retornar vazio") segue o fluxo normal abaixo.
+              if (!String(ciclo.retorno_para || '').trim()) {
+                return !String(payload.retorno_para || '').trim();
+              }
+              await patchFrota(frota, {
+                ...baseFrota,
+                local_atual: ciclo.destino || current.local_atual || '',
+                status: 'RETORNANDO',
+                destino: retornoPara,
+                viagem_atual_id: idViagem,
+                etapa_inicio: ciclo.fim_entrega
+              });
+              return true;
+            }
+            if (statusAtual === 'DESCARREGANDO' && nestaViagem) {
+              await patchFrota(frota, {
+                ...baseFrota,
+                local_atual: ciclo.destino || current.local_atual || '',
+                status: retornoPara ? 'RETORNANDO' : 'DISPONIVEL',
+                destino: retornoPara,
+                viagem_atual_id: retornoPara ? idViagem : '',
+                etapa_inicio: ciclo.fim_entrega
+              });
+              return true;
+            }
+            return false;
+          }
+          // CONCLUIR_RETORNO
+          if (!ciclo.fim_retorno) return false;
+          if (statusAtual === 'DISPONIVEL' && !viagemAtual) return true;
+          if (statusAtual === 'RETORNANDO' && nestaViagem) {
+            await patchFrota(frota, {
+              ...baseFrota,
+              local_atual: String(payload.local_atual || ciclo.retorno_para || 'Tenda 10').trim(),
+              status: 'DISPONIVEL', destino: '', viagem_atual_id: '',
+              etapa_inicio: ciclo.fim_retorno
+            });
+            return true;
+          }
+          return false;
+        };
+        if (await reconciliarEtapa()) {
+          return { ok: true, jaAplicada: true };
+        }
 
         if (etapa === 'FINALIZAR_APOIO') {
           // Viagem de apoio: um toque finaliza. Marcos intermediários
@@ -2432,10 +2699,45 @@ const DB = (() => {
 
       if (payload.action === 'salvar_governanca') {
         assertPermission(session, () => isAdmin, 'Apenas Admin Geral pode editar as lideranças.');
-        await restRequest('config_frota?on_conflict=chave', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: { chave: 'governanca_turnos', valor: JSON.stringify(payload.shifts || {}), atualizado_em: new Date().toISOString() }
+        // Merge de três vias + CAS (pacote 5): a tela manda o objeto
+        // inteiro, mas só o turno editado mudou. shifts_base é a foto
+        // de antes da edição: turno que difere da base é intenção
+        // deste aparelho e entra; turno igual à base mantém o valor
+        // FRESCO do banco (outro aparelho pode ter salvo outro turno
+        // no meio — antes era apagado). Payload antigo sem base
+        // (fila de versão anterior) aplica o objeto inteiro, ainda
+        // sob CAS. Erro de leitura aborta, não grava por cima.
+        const incoming = (payload.shifts && typeof payload.shifts === 'object') ? payload.shifts : {};
+        const base = (payload.shifts_base && typeof payload.shifts_base === 'object')
+          ? payload.shifts_base : null;
+        const normGov = (v) => ({
+          coordinator: String((v && v.coordinator) || ''),
+          leadership: String((v && v.leadership) || '')
+        });
+        const mesmoGov = (a, b) => {
+          const x = normGov(a); const y = normGov(b);
+          return x.coordinator === y.coordinator && x.leadership === y.leadership;
+        };
+        await atualizarConfigFrota('governanca_turnos', {}, (atualBruto) => {
+          const atual = (atualBruto && typeof atualBruto === 'object' && !Array.isArray(atualBruto))
+            ? atualBruto : {};
+          const merged = {};
+          const chaves = new Set([
+            ...Object.keys(atual), ...Object.keys(incoming),
+            ...(base ? Object.keys(base) : [])
+          ]);
+          chaves.forEach((turno) => {
+            if (!base || !mesmoGov(incoming[turno], base[turno])) {
+              if (incoming[turno] !== undefined) merged[turno] = normGov(incoming[turno]);
+              else if (atual[turno] !== undefined) merged[turno] = normGov(atual[turno]);
+            } else if (atual[turno] !== undefined) {
+              merged[turno] = normGov(atual[turno]);
+            } else if (incoming[turno] !== undefined) {
+              merged[turno] = normGov(incoming[turno]);
+            }
+          });
+          const igual = [...chaves].every((turno) => mesmoGov(merged[turno], atual[turno]));
+          return { valor: merged, gravar: !igual, resultado: merged };
         });
         return { ok: true, mensagem: 'Lideranças salvas no banco.' };
       }
@@ -2515,32 +2817,25 @@ const DB = (() => {
       // gráfico enxergam igual, 0 paletes, sem lote/estoque.
       // ID determinístico por ciclo: toque duplo/replay da fila
       // (inclusive correção antiga marcada com erro) não duplica.
-      const lerCorrecoesConfig = async () => {
-        const rows = await restRequest(
-          'config_frota?select=valor&chave=eq.correcoes_conferencia&limit=1'
-        ).catch(() => []);
-        const row = Array.isArray(rows) && rows.length ? rows[0] : null;
-        try { return window.Util.normalizarCorrecoes(JSON.parse(row?.valor || '[]')); }
-        catch (_) { return []; }
-      };
-      const gravarCorrecoesConfig = async (lista) => {
+      // Correções sob CAS (pacote 5): a mutação roda sobre a lista
+      // fresca a cada tentativa; erro de leitura aborta (antes lia
+      // [] numa falha e gravava por cima, apagando as correções).
+      const podarCorrecoes = (lista) => {
         // Retenção: 14 dias pela data operacional (mesma régua dos
         // apontamentos) + teto de 500 — config não vira arquivo.
         const corte = dateDaysAgoStr(14);
-        const podada = window.Util.normalizarCorrecoes(lista)
+        return window.Util.normalizarCorrecoes(lista)
           .filter((c) => !c.dataRef || c.dataRef >= corte)
           .slice(-500);
-        await restRequest('config_frota?on_conflict=chave', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: {
-            chave: 'correcoes_conferencia',
-            valor: JSON.stringify(podada),
-            atualizado_em: new Date().toISOString()
-          }
-        });
-        return podada;
       };
+      const atualizarCorrecoesConfig = (mutator) =>
+        atualizarConfigFrota('correcoes_conferencia', [], (atualBruto) => {
+          const atual = window.Util.normalizarCorrecoes(
+            Array.isArray(atualBruto) ? atualBruto : []);
+          const decisao = mutator(atual);
+          if (!decisao || decisao.gravar === false) return decisao;
+          return { ...decisao, valor: podarCorrecoes(decisao.valor) };
+        });
       if (payload.action === 'corrigir_viagem_conferencia') {
         assertPermission(
           session, () => isLeader || isSupport || isAdmin,
@@ -2573,14 +2868,18 @@ const DB = (() => {
           matriculaCorrigidoPor: String(session.Matricula || ''),
           corrigidoEm: new Date().toLocaleString('pt-BR')
         };
-        const { lista, existente, adicionada } = window.Util.mesclarCorrecao(
-          await lerCorrecoesConfig(), correcao
-        );
-        if (existente && String(existente.status || '').toUpperCase() === 'ESTORNADO') {
-          throw apiError('Esta correção já foi estornada e não pode ser recriada.', 'INVALID_INPUT');
-        }
-        if (adicionada) await gravarCorrecoesConfig(lista);
-        return { ok: true, jaGravada: !adicionada, correcao: existente || correcao };
+        const resultadoCorrecao = await atualizarCorrecoesConfig((atual) => {
+          const { lista, existente, adicionada } = window.Util.mesclarCorrecao(atual, correcao);
+          if (existente && String(existente.status || '').toUpperCase() === 'ESTORNADO') {
+            throw apiError('Esta correção já foi estornada e não pode ser recriada.', 'INVALID_INPUT');
+          }
+          return {
+            valor: lista,
+            gravar: adicionada,
+            resultado: { jaGravada: !adicionada, correcao: existente || correcao }
+          };
+        });
+        return { ok: true, ...resultadoCorrecao };
       }
 
       if (['criar_viagem', 'criar_apontamento'].includes(payload.action)) {
@@ -2813,18 +3112,25 @@ const DB = (() => {
             session, () => isLeader || isSupport || isAdmin,
             'Estornar correção de viagem é só para Suporte, Liderança ou Admin Geral.'
           );
-          const lista = await lerCorrecoesConfig();
-          const alvo = lista.find((c) => String(c.id) === idApontamento);
-          if (!alvo) throw apiError('Correção não encontrada.', 'NOT_FOUND');
-          if (String(alvo.status || '').toUpperCase() === 'ESTORNADO') {
-            return { ok: true, jaEstornado: true, mensagem: 'Correção já estava estornada.' };
-          }
-          alvo.status = 'ESTORNADO';
-          alvo.motivoEstorno = motivo;
-          alvo.estornadoPor = String(session.Nome || '').trim();
-          alvo.estornadoEm = new Date().toLocaleString('pt-BR');
-          await gravarCorrecoesConfig(lista);
-          return { ok: true, mensagem: 'Correção estornada.' };
+          const resultadoEstorno = await atualizarCorrecoesConfig((atual) => {
+            const alvo = atual.find((c) => String(c.id) === idApontamento);
+            if (!alvo) throw apiError('Correção não encontrada.', 'NOT_FOUND');
+            if (String(alvo.status || '').toUpperCase() === 'ESTORNADO') {
+              return {
+                gravar: false,
+                resultado: { jaEstornado: true, mensagem: 'Correção já estava estornada.' }
+              };
+            }
+            const lista = atual.map((c) => (String(c.id) === idApontamento ? {
+              ...c,
+              status: 'ESTORNADO',
+              motivoEstorno: motivo,
+              estornadoPor: String(session.Nome || '').trim(),
+              estornadoEm: new Date().toLocaleString('pt-BR')
+            } : c));
+            return { valor: lista, resultado: { mensagem: 'Correção estornada.' } };
+          });
+          return { ok: true, ...resultadoEstorno };
         }
         const existente = await fetchApontamento(idApontamento);
         if (!existente) throw apiError('Lançamento não encontrado.', 'NOT_FOUND');
@@ -2864,36 +3170,28 @@ const DB = (() => {
           payload.Modelo_Base, assertTextoObrigatorio(payload.Nome_Lote, 'O lote')
         );
         if (!canonico) throw apiError('Informe o modelo e o codigo do lote.', 'INVALID_INPUT');
-        const rowsFin = await restRequest(
-          'config_frota?select=valor&chave=eq.lotes_finalizados&limit=1'
-        ).catch(() => []);
-        let listaFin = [];
-        try {
-          listaFin = window.Util.normalizarLotesFinalizados(
-            JSON.parse((Array.isArray(rowsFin) && rowsFin[0]?.valor) || '[]'));
-        } catch (_) { listaFin = []; }
-        let resultado;
-        if (payload.action === 'finalizar_lote') {
-          resultado = window.Util.mesclarLoteFinalizado(listaFin, {
-            modelo: canonico.modeloBase,
-            nome: canonico.nome,
-            turno: String(payload.Turno || session.Turno_Vinculado || ''),
-            finalizadoPor: String(session.Nome || ''),
-            matriculaFinalizadoPor: String(session.Matricula || ''),
-            finalizadoEm: new Date().toISOString(),
-            saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0)
-          });
-        } else {
-          resultado = window.Util.removerLoteFinalizado(listaFin, canonico.modeloBase, canonico.nome);
-        }
-        await restRequest('config_frota?on_conflict=chave', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: {
-            chave: 'lotes_finalizados',
-            valor: JSON.stringify(resultado.lista.slice(-500)),
-            atualizado_em: new Date().toISOString()
-          }
+        // CAS (pacote 5): finalizar/reabrir reaplica sobre a lista
+        // fresca; leitura com erro aborta em vez de gravar [].
+        const resultado = await atualizarConfigFrota('lotes_finalizados', [], (atualBruto) => {
+          const listaFin = window.Util.normalizarLotesFinalizados(
+            Array.isArray(atualBruto) ? atualBruto : []);
+          const r = payload.action === 'finalizar_lote'
+            ? window.Util.mesclarLoteFinalizado(listaFin, {
+              modelo: canonico.modeloBase,
+              nome: canonico.nome,
+              turno: String(payload.Turno || session.Turno_Vinculado || ''),
+              finalizadoPor: String(session.Nome || ''),
+              matriculaFinalizadoPor: String(session.Matricula || ''),
+              finalizadoEm: new Date().toISOString(),
+              saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0)
+            })
+            : window.Util.removerLoteFinalizado(listaFin, canonico.modeloBase, canonico.nome);
+          const mudou = payload.action === 'finalizar_lote' ? r.adicionado : r.removido;
+          return {
+            valor: r.lista.slice(-500),
+            gravar: Boolean(mudou),
+            resultado: r
+          };
         });
         return {
           ok: true,
@@ -2918,32 +3216,30 @@ const DB = (() => {
         );
         if (!canonicoMat) throw apiError('Informe o modelo e o codigo do lote.', 'INVALID_INPUT');
         const componenteMat = assertTextoObrigatorio(payload.Componente, 'O material');
-        const listaMat = await fetchMateriaisFinalizados();
-        let resultadoMat;
-        if (payload.action === 'finalizar_material') {
-          resultadoMat = window.Util.mesclarMaterialFinalizado(listaMat, {
-            modelo: canonicoMat.modeloBase,
-            nome: canonicoMat.nome,
-            componente: componenteMat,
-            turno: String(payload.Turno || session.Turno_Vinculado || ''),
-            finalizadoPor: String(session.Nome || ''),
-            matriculaFinalizadoPor: String(session.Matricula || ''),
-            finalizadoEm: new Date().toISOString(),
-            saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0),
-            emEstoque: Number(payload.Em_Estoque) || 0
-          });
-        } else {
-          resultadoMat = window.Util.removerMaterialFinalizado(
-            listaMat, canonicoMat.modeloBase, canonicoMat.nome, componenteMat);
-        }
-        await restRequest('config_frota?on_conflict=chave', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: {
-            chave: 'materiais_finalizados',
-            valor: JSON.stringify(resultadoMat.lista.slice(-1000)),
-            atualizado_em: new Date().toISOString()
-          }
+        // CAS (pacote 5), igual finalizar lote.
+        const resultadoMat = await atualizarConfigFrota('materiais_finalizados', [], (atualBruto) => {
+          const listaMat = window.Util.normalizarMateriaisFinalizados(
+            Array.isArray(atualBruto) ? atualBruto : []);
+          const r = payload.action === 'finalizar_material'
+            ? window.Util.mesclarMaterialFinalizado(listaMat, {
+              modelo: canonicoMat.modeloBase,
+              nome: canonicoMat.nome,
+              componente: componenteMat,
+              turno: String(payload.Turno || session.Turno_Vinculado || ''),
+              finalizadoPor: String(session.Nome || ''),
+              matriculaFinalizadoPor: String(session.Matricula || ''),
+              finalizadoEm: new Date().toISOString(),
+              saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0),
+              emEstoque: Number(payload.Em_Estoque) || 0
+            })
+            : window.Util.removerMaterialFinalizado(
+              listaMat, canonicoMat.modeloBase, canonicoMat.nome, componenteMat);
+          const mudou = payload.action === 'finalizar_material' ? r.adicionado : r.removido;
+          return {
+            valor: r.lista.slice(-1000),
+            gravar: Boolean(mudou),
+            resultado: r
+          };
         });
         return {
           ok: true,
