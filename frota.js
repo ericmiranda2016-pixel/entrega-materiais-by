@@ -939,13 +939,13 @@ const Frota = (() => {
         ? (pend.tipo === 'lancamento_sem_ciclo'
           ? ' <strong>Inicie o carregamento/ciclo nesta frota para a conferência fechar.</strong>' : '')
         : pend.tipo === 'ciclo_sem_lancamento' && podeLancar
-          ? `${vinculos}${pend.correcaoSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="corrigir-sem-material" data-pendencia-chave="${esc(pend.chave)}">Corrigir viagem sem material</button>` : ' <strong>Aguardando o ciclo concluir para corrigir sem material.</strong>'}`
+          ? `${vinculos}${pend.duplaSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="corrigir-sem-material" data-pendencia-chave="${esc(pend.chave)}">Corrigir dupla sem material</button>` : pend.correcaoSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="corrigir-sem-material" data-pendencia-chave="${esc(pend.chave)}">Corrigir viagem sem material</button>` : pend.aguardandoDuplaConcluir ? ' <strong>Aguardando a entrega 2 concluir para corrigir a dupla sem material.</strong>' : ' <strong>Aguardando o ciclo concluir para corrigir sem material.</strong>'}`
           : pend.tipo === 'ambiguo' && podeConfirmar
             ? vinculos
             : pend.tipo === 'dupla_sem_ciclo' && podeConfirmar
               ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="confirmar-dupla-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
               : pend.tipo === 'lancamento_sem_ciclo' && podeConfirmar
-                ? `${vinculos} <button type="button" class="button button-ghost" data-pendencia-frota-acao="confirmar-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar execução sem ciclo</button>`
+                ? `${vinculos}${pend.correcaoDuplaParaCasar ? '' : ` <button type="button" class="button button-ghost" data-pendencia-frota-acao="confirmar-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar execução sem ciclo</button>`}`
               : '';
       return `<div>${esc(pend.motivo)}${acao}</div>`;
     }).join('');
@@ -961,12 +961,13 @@ const Frota = (() => {
         const pend = pendenciasViagensFrotaMap.get(btn.dataset.pendenciaChave);
         if (!pend || !window.Util.podeCorrigirConferencia(state.session?.Perfil)) return;
         if (btn.dataset.pendenciaFrotaAcao === 'corrigir-sem-material') {
-          if (!window.confirm(`Corrigir a viagem da frota ${pend.frota} (${pend.motorista || 'motorista'}) sem material?\n\nConta 1 viagem na meta/ranking do motorista, 0 paletes, sem mexer no estoque.`)) return;
+          if (!window.confirm(pend.duplaSemMaterialDisponivel ? `Corrigir a dupla da frota ${pend.frota} (${pend.motorista || 'motorista'}) sem material?\n\nConta 2 viagens na meta/ranking do motorista, 0 paletes, sem mexer no estoque.` : `Corrigir a viagem da frota ${pend.frota} (${pend.motorista || 'motorista'}) sem material?\n\nConta 1 viagem na meta/ranking do motorista, 0 paletes, sem mexer no estoque.`)) return;
           await runAction({
             action: 'corrigir_viagem_conferencia', Ciclo_Id: pend.cicloId,
+            Dupla_Sem_Material: Boolean(pend.duplaSemMaterialDisponivel),
             Frota: pend.frota, Motorista: pend.motorista,
             Turno: pend.turno, Data_Ref: pend.dataRef
-          }, 'Viagem corrigida sem material — estoque intacto.');
+          }, pend.duplaSemMaterialDisponivel ? 'Dupla corrigida sem material — conta 2 viagens, estoque intacto.' : 'Viagem corrigida sem material — estoque intacto.');
           return;
         }
         if (btn.dataset.pendenciaFrotaAcao === 'vincular-antecipado') {

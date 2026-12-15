@@ -791,6 +791,19 @@
     var m = obs.match(/^\[CICLO:([A-Za-z0-9_-]+)\]/);
     return m ? m[1] : '';
   }
+  // Correcao da dupla sem material (Eric 15/12, caso Sidnei):
+  // base+E2 concluidos sem lancamento do operador. UMA correcao
+  // deterministica no ciclo base (CORR-<base>, config_frota)
+  // marcada duplaSemMaterial conta as 2 viagens, 0 paletes, sem
+  // estoque. Se o operador lancar/casar depois, a correcao e
+  // suprimida e vale o lancamento (2 viagens + paletes uma vez).
+  var CORRECAO_DUPLA_MARCADOR = '[CORRECAO_DUPLA_SEM_MATERIAL]';
+  function isCorrecaoDuplaSemMaterial(record) {
+    if (!record || typeof record !== 'object') return false;
+    if (record.Correcao_Dupla_Sem_Material || record.duplaSemMaterial) return true;
+    var obs = String(record.Observacao_Auditoria || record.observacao_auditoria || '');
+    return obs.indexOf(CORRECAO_DUPLA_MARCADOR) !== -1;
+  }
   // Identidade explicita da correcao ja gravada (Eric 15/12,
   // Frota 17): config sintetico, apontamento com marcador
   // [CICLO:id] e formatos legados (CORR-<ciclo> / "· ciclo <id>")
@@ -873,6 +886,7 @@
           id: id, frota: normFrota(r.Frota), motorista: normNome(r.Motorista),
           turno: normTurn(r.Turno), dataRef: dataRef, horarioMs: ms,
           paletes: 0, itens: [], correcao: isCorrecaoConferencia(r),
+          correcaoDupla: isCorrecaoDuplaSemMaterial(r),
           duasEntregas: null, duasEntregasConflito: false,
           cicloMarcador: '', cicloMarcadorConflito: false,
           cicloIdentidade: '', cicloIdentidadeConflito: false,
@@ -881,6 +895,7 @@
         viagensMap.set(id, v);
       }
       if (isCorrecaoConferencia(r)) v.correcao = true;
+      if (isCorrecaoDuplaSemMaterial(r)) v.correcaoDupla = true;
       if (!foraFiltroConf) v.foraFiltro = false;
       if (identidadeConf && !v.cicloIdentidadeConflito) {
         if (!v.cicloIdentidade) v.cicloIdentidade = identidadeConf;
@@ -1145,7 +1160,37 @@
       ordenadas.slice(1).forEach(function (v) {
         if (v.correcao) viagensPreAmarradas.add(v.id);
       });
-      if (escolhida.correcao && temLancamentoNormalParaCiclo(cicloIdent, escolhida.id)) {
+      // Vinculo manual (casar antecipado) vence a correcao: a
+      // lideranca escolheu o lancamento real, entao a sintetica
+      // some e o vinculo amarra base (+E2 na dupla) sem dobrar.
+      var vinculoDoCiclo = vinculosCicloLancamento.find(function (vin) {
+        return vin.cicloId === cicloIdent.id;
+      });
+      var lancamentoVinculado = vinculoDoCiclo && viagensConferiveis.find(function (v) {
+        return v.id === vinculoDoCiclo.viagemId && !v.correcao;
+      });
+      if (escolhida.correcao && lancamentoVinculado) {
+        viagensPreAmarradas.add(escolhida.id);
+        return;
+      }
+      if (escolhida.correcao && escolhida.correcaoDupla) {
+        // Dupla corrigida x lancamento posterior: so suprime se o
+        // lancamento amarra de verdade no par base+E2 (mesma
+        // regua da dupla do motorista, com guarda de ciclo
+        // interveniente). Lancamento bloqueado/ambiguo nao apaga
+        // a correcao nem reabre a pendencia.
+        var parDuplaCorr = paresCiclosDupla.find(function (par) {
+          return par.baseId === cicloIdent.id;
+        });
+        var lancamentoAmarraDupla = parDuplaCorr && viagensConferiveis.some(function (v) {
+          return v.id !== escolhida.id && !v.correcao && !v.cicloIdentidade &&
+            amarrarDuplasMotorista([v], [parDuplaCorr], ciclosFiltro).has(v.id);
+        });
+        if (lancamentoAmarraDupla) {
+          viagensPreAmarradas.add(escolhida.id);
+          return;
+        }
+      } else if (escolhida.correcao && temLancamentoNormalParaCiclo(cicloIdent, escolhida.id)) {
         viagensPreAmarradas.add(escolhida.id);
         return;
       }
@@ -1155,21 +1200,36 @@
         escolhida.horarioMs = cicloIdent.fimMs !== null ? cicloIdent.fimMs : cicloIdent.inicioMs;
       }
       viagensPreAmarradas.add(escolhida.id);
-      ciclosPreAmarrados.add(cicloIdent.id);
-      if (cicloIdent.status === 'CONCLUIDA') {
-        pares.push({
-          ciclo: cicloIdent, viagem: escolhida,
-          distanciaMs: (escolhida.horarioMs !== null && cicloIdent.fimMs !== null)
-            ? Math.abs(escolhida.horarioMs - cicloIdent.fimMs) : 0,
-          confianca: 'alta', correcaoExistente: true
-        });
-      } else {
-        aguardando.push({
-          tipo: cicloIdent.status === 'AGUARDANDO_ENTREGA2'
-            ? 'viagem_ciclo_aguardando_entrega2' : 'viagem_ciclo_em_curso',
-          viagem: escolhida, ciclo: cicloIdent, correcaoExistente: true
-        });
+      // Correcao da dupla amarra base E entrega 2 na mesma
+      // sintetica: as duas pendencias fecham e contam 2.
+      var ciclosIdentidade = [cicloIdent];
+      if (escolhida.correcaoDupla && !/-E2$/.test(cicloIdent.id)) {
+        var entrega2Ident = ciclosPorId.get(cicloIdent.id + '-E2');
+        if (entrega2Ident && !ciclosPreAmarrados.has(entrega2Ident.id)) {
+          ciclosIdentidade.push(entrega2Ident);
+        }
       }
+      ciclosIdentidade.forEach(function (cicloAmarrado, idx) {
+        ciclosPreAmarrados.add(cicloAmarrado.id);
+        var duplaIdent = escolhida.correcaoDupla
+          ? { grupo: cicloIdent.id, ordem: idx + 1, total: 2, semMaterial: true }
+          : undefined;
+        if (cicloAmarrado.status === 'CONCLUIDA') {
+          pares.push({
+            ciclo: cicloAmarrado, viagem: escolhida,
+            distanciaMs: (escolhida.horarioMs !== null && cicloAmarrado.fimMs !== null)
+              ? Math.abs(escolhida.horarioMs - cicloAmarrado.fimMs) : 0,
+            confianca: 'alta', correcaoExistente: true, dupla: duplaIdent
+          });
+        } else {
+          aguardando.push({
+            tipo: cicloAmarrado.status === 'AGUARDANDO_ENTREGA2'
+              ? 'viagem_ciclo_aguardando_entrega2' : 'viagem_ciclo_em_curso',
+            viagem: escolhida, ciclo: cicloAmarrado,
+            correcaoExistente: true, dupla: duplaIdent
+          });
+        }
+      });
     });
     // Vinculo manual ciclo x lancamento antecipado (Eric 15/12):
     // a lideranca casa a correcao com o lancamento que o operador
@@ -1181,7 +1241,7 @@
       var cicloVinculo = ciclosPorId.get(vinculo.cicloId);
       var viagemVinculo = viagensConferiveis.find(function (v) { return v.id === vinculo.viagemId; });
       if (!cicloVinculo || !viagemVinculo || cicloVinculo.apoio ||
-          /-E2$/.test(cicloVinculo.id) || ciclosPorId.has(cicloVinculo.id + '-E2') ||
+          /-E2$/.test(cicloVinculo.id) ||
           viagemVinculo.correcao || viagemVinculo.duasEntregas ||
           viagemVinculo.cicloMarcador || viagemVinculo.cicloIdentidade ||
           ciclosPreAmarrados.has(cicloVinculo.id) ||
@@ -1194,19 +1254,33 @@
           (vinculo.turno && normTurn(vinculo.turno) !== cicloVinculo.turno) ||
           (vinculo.dataRef && vinculo.dataRef !== cicloVinculo.dataRef)) return;
       viagensPreAmarradas.add(viagemVinculo.id);
-      ciclosPreAmarrados.add(cicloVinculo.id);
-      if (cicloVinculo.status === 'CONCLUIDA') {
-        pares.push({
-          ciclo: cicloVinculo, viagem: viagemVinculo,
-          distanciaMs: Math.abs(viagemVinculo.horarioMs - cicloVinculo.fimMs),
-          confianca: 'alta', vinculoAntecipado: vinculo
-        });
-      } else {
-        aguardando.push({
-          tipo: 'viagem_ciclo_em_curso', viagem: viagemVinculo,
-          ciclo: cicloVinculo, vinculoAntecipado: vinculo
-        });
+      // Casar antecipado na dupla amarra base+E2 no mesmo
+      // lancamento: conta 2 com paletes uma vez, sem correcao.
+      var ciclosVinculo = [cicloVinculo];
+      var entrega2Vinculo = ciclosPorId.get(cicloVinculo.id + '-E2');
+      if (entrega2Vinculo && !ciclosPreAmarrados.has(entrega2Vinculo.id)) {
+        ciclosVinculo.push(entrega2Vinculo);
       }
+      ciclosVinculo.forEach(function (cicloAmarrado, idx) {
+        ciclosPreAmarrados.add(cicloAmarrado.id);
+        var duplaVinculo = ciclosVinculo.length > 1
+          ? { grupo: cicloVinculo.id, ordem: idx + 1, total: 2, motorista: true }
+          : undefined;
+        if (cicloAmarrado.status === 'CONCLUIDA') {
+          pares.push({
+            ciclo: cicloAmarrado, viagem: viagemVinculo,
+            distanciaMs: Math.abs(viagemVinculo.horarioMs - cicloAmarrado.fimMs),
+            confianca: 'alta', vinculoAntecipado: vinculo, dupla: duplaVinculo
+          });
+        } else {
+          aguardando.push({
+            tipo: cicloAmarrado.status === 'AGUARDANDO_ENTREGA2'
+              ? 'viagem_ciclo_aguardando_entrega2' : 'viagem_ciclo_em_curso',
+            viagem: viagemVinculo, ciclo: cicloAmarrado,
+            vinculoAntecipado: vinculo, dupla: duplaVinculo
+          });
+        }
+      });
     });
     // Dupla confirmada pelo motorista: um lancamento normal unico
     // amarra no par base+E2. As duas entregas conferem/aguardam
@@ -1592,6 +1666,73 @@
       }
       pendencias.push(pendenciaCiclo(c));
     });
+    // Dupla sem lancamento (Eric 15/12, Sidnei): base+E2
+    // concluidos sem lancamento viram UMA pendencia com botao
+    // "Corrigir dupla sem material" (conta 2, 0 paletes). Antes
+    // eram 2 pendencias e corrigir a base contava so +1, com a
+    // E2 sem correcao disponivel. Base concluida com E2 ainda em
+    // curso nao corrige parcial: aguarda a entrega 2 concluir.
+    // Correcao simples ja gravada na base + E2 pendente vira a
+    // mesma pendencia de dupla (upgrade da correcao existente).
+    var pendPorCiclo = new Map();
+    pendencias.forEach(function (pend) {
+      if (pend.tipo === 'ciclo_sem_lancamento' && pend.cicloId) {
+        pendPorCiclo.set(pend.cicloId, pend);
+      }
+    });
+    var pendenciasRemoverDupla = new Set();
+    pendencias.forEach(function (pend) {
+      if (pend.tipo !== 'ciclo_sem_lancamento' || !pend.cicloId) return;
+      if (/-E2$/.test(pend.cicloId)) {
+        var baseIdE2 = pend.cicloId.slice(0, -3);
+        var parBaseCorr = pares.find(function (par) {
+          return par.ciclo && par.ciclo.id === baseIdE2 &&
+            par.viagem && par.viagem.correcao && !par.viagem.correcaoDupla;
+        });
+        if (parBaseCorr && pend.statusCiclo === 'CONCLUIDA' &&
+            !pendPorCiclo.has(baseIdE2) &&
+            parBaseCorr.ciclo.frota === pend.frota &&
+            motoristaCompativelVinculo(parBaseCorr.ciclo.motorista, pend.motorista)) {
+          pend.ciclo2Id = pend.cicloId;
+          pend.cicloId = baseIdE2;
+          pend.duplaSemMaterialDisponivel = true;
+          pend.correcaoSemMaterialDisponivel = false;
+          pend.motivo = 'Frota ' + pend.frota + ' · motorista ' + (pend.motorista || '—') +
+            ' fez 2 entregas na mesma saída sem lançamento do operador — a entrega 1 já foi corrigida sem material; corrigir a dupla sem material conta as 2 viagens, 0 paletes, sem mexer no estoque.';
+        }
+        return;
+      }
+      var pendE2 = pendPorCiclo.get(pend.cicloId + '-E2');
+      var cicloE2 = ciclosPorId.get(pend.cicloId + '-E2');
+      if (pendE2 && pend.statusCiclo === 'CONCLUIDA' &&
+          pendE2.statusCiclo === 'CONCLUIDA' &&
+          pendE2.frota === pend.frota &&
+          motoristaCompativelVinculo(pend.motorista, pendE2.motorista)) {
+        pend.ciclo2Id = pendE2.cicloId;
+        pend.duplaSemMaterialDisponivel = true;
+        pend.correcaoSemMaterialDisponivel = false;
+        pend.fimMs = pendE2.fimMs;
+        pend.motivo = 'Frota ' + pend.frota + ' · motorista ' + (pend.motorista || '—') +
+          ' fez 2 entregas na mesma saída (entrega 1 às ' + horaHM(pend.ciclo.fimMs) +
+          ', entrega 2 às ' + horaHM(pendE2.fimMs) + ') sem lançamento do operador' +
+          ' — casar com lançamento antecipado ou corrigir a dupla sem material' +
+          ' (conta 2 viagens, 0 paletes, sem mexer no estoque) para não perder as viagens.';
+        pendenciasRemoverDupla.add(pendE2);
+      } else if (cicloE2 && cicloE2.status !== 'CONCLUIDA' &&
+                 !ciclosPreAmarrados.has(cicloE2.id)) {
+        pend.correcaoSemMaterialDisponivel = false;
+        pend.aguardandoDuplaConcluir = true;
+      }
+    });
+    if (pendenciasRemoverDupla.size) {
+      pendencias = pendencias.filter(function (pend) {
+        return !pendenciasRemoverDupla.has(pend);
+      });
+      divergencias = divergencias.filter(function (div) {
+        return !(div.tipo === 'ciclo_sem_lancamento' && div.ciclo &&
+          pendenciasRemoverDupla.has(pendPorCiclo.get(div.ciclo.id)));
+      });
+    }
     // Candidatos a casar com lancamento antecipado: os dois lados
     // ja estao pendentes (nao conferiram na janela normal, ex.:
     // operador lancou bem antes e o motorista demorou a iniciar).
@@ -1601,11 +1742,17 @@
     // mais de um candidato, nenhum e escolhido automaticamente.
     function candidatoVinculo(cicloPend, viagemPend) {
       if (!cicloPend || !viagemPend || cicloPend.apoio ||
-          /-E2$/.test(cicloPend.id || '') || ciclosPorId.has((cicloPend.id || '') + '-E2')) return false;
+          /-E2$/.test(cicloPend.id || '')) return false;
       var v = viagemPend.viagem || viagemPend;
       if (!v || v.correcao || v.duasEntregas || v.cicloMarcador || v.cicloIdentidade) return false;
-      var limiteMs = (cicloPend.fimMs !== null && cicloPend.fimMs !== undefined
-        ? cicloPend.fimMs : cicloPend.inicioMs);
+      // Dupla: o limite e o fim da entrega 2; casar amarra o par.
+      var cicloE2Cand = ciclosPorId.get((cicloPend.id || '') + '-E2');
+      var limiteMs = Math.max(
+        cicloPend.fimMs !== null && cicloPend.fimMs !== undefined
+          ? cicloPend.fimMs : (cicloPend.inicioMs || -Infinity),
+        cicloE2Cand && cicloE2Cand.fimMs !== null && cicloE2Cand.fimMs !== undefined
+          ? cicloE2Cand.fimMs : -Infinity);
+      if (limiteMs === -Infinity) limiteMs = cicloPend.inicioMs;
       return cicloPend.frota === v.frota && cicloPend.turno === v.turno &&
         cicloPend.dataRef === v.dataRef &&
         motoristaCompativelVinculo(cicloPend.motorista, v.motorista) &&
@@ -1640,6 +1787,30 @@
               cp.ciclo && candidatoVinculo(cp.ciclo, pend);
           })
           .map(function (cp) { return cp.ciclo; });
+        // Lancamento tardio apos correcao da dupla: a lideranca
+        // pode casar manualmente (vinculo vence a correcao, sem
+        // dobrar). Sem isto, confirmar execucao sem ciclo do
+        // lancamento somaria +1 sobre as 2 ja corrigidas.
+        pares.forEach(function (par) {
+          if (!par.ciclo || !par.viagem || !par.viagem.correcaoDupla ||
+              /-E2$/.test(par.ciclo.id)) return;
+          var vPend = pend.viagem;
+          if (!vPend || vPend.correcao || vPend.duasEntregas ||
+              vPend.cicloMarcador || vPend.cicloIdentidade) return;
+          if (par.ciclo.frota !== vPend.frota ||
+              par.ciclo.turno !== vPend.turno ||
+              par.ciclo.dataRef !== vPend.dataRef ||
+              !motoristaCompativelVinculo(par.ciclo.motorista, vPend.motorista) ||
+              par.ciclo.inicioMs === null ||
+              vPend.horarioMs < par.ciclo.inicioMs - JANELA_ANTES) return;
+          if (!pend.candidatosCiclos.some(function (c) { return c.id === par.ciclo.id; })) {
+            pend.candidatosCiclos.push(par.ciclo);
+          }
+          // Confirmar execucao sem ciclo deste lancamento somaria
+          // +1 sobre as 2 da correcao: UI esconde esse botao e
+          // deixa so o casar (vinculo vence a correcao).
+          pend.correcaoDuplaParaCasar = true;
+        });
       }
     });
     var pendenciasVistas = new Set();
@@ -1870,7 +2041,7 @@
       var itemId = String(r.ID_Apontamento || '');
       if (itemId && itensVistosGlobal.has(itemId)) return;
       if (itemId) itensVistosGlobal.add(itemId);
-      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, turno: normTurn(r.Turno), dataRef: dataRef, paletes: 0, correcao: false, horarioMs: ms, itens: [], duasEntregas: null, duasEntregasConflito: false, cicloIdentidade: '', cicloIdentidadeConflito: false, foraFiltro: foraFiltroResumo });
+      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, turno: normTurn(r.Turno), dataRef: dataRef, paletes: 0, correcao: false, correcaoDupla: false, horarioMs: ms, itens: [], duasEntregas: null, duasEntregasConflito: false, cicloIdentidade: '', cicloIdentidadeConflito: false, foraFiltro: foraFiltroResumo });
       var v = viagensMap.get(id);
       if (!foraFiltroResumo) v.foraFiltro = false;
       if (identidadeResumo && !v.cicloIdentidadeConflito) {
@@ -1890,6 +2061,7 @@
       });
       v.paletes += Number(r.Qtd_Enviada) || 0;
       if (r.Correcao_Config || isCorrecaoConferencia(r)) v.correcao = true;
+      if (isCorrecaoDuplaSemMaterial(r)) v.correcaoDupla = true;
       var marcadorDuplaResumo = parseMarcador2Entregas(r);
       if (marcadorDuplaResumo && !v.duasEntregasConflito) {
         if (!v.duasEntregas) v.duasEntregas = marcadorDuplaResumo;
@@ -2029,6 +2201,35 @@
     var duplasMotoristaResumo = amarrarDuplasMotorista(
       viagensResumoAmarraveis, paresResumoDupla,
       Array.from(ciclosResumoPorId.values()));
+    // Correcao da dupla sem material nao dobra com lancamento
+    // posterior: se o lancamento amarra no par base+E2 ou a
+    // lideranca casou manualmente (vinculo), vale o lancamento
+    // (2 viagens + paletes uma vez) e a sintetica sai da conta.
+    var vinculosResumo = normalizarVinculosCicloLancamento(
+      options.vinculosCicloLancamento || []);
+    vinculosResumo.forEach(function (vin) {
+      var parVin = paresResumoDupla.find(function (par) {
+        return par.baseId === vin.cicloId;
+      });
+      var viagemVin = viagensMap.get(vin.viagemId);
+      if (parVin && viagemVin && !viagemVin.correcao &&
+          !duplasMotoristaResumo.has(vin.viagemId)) {
+        duplasMotoristaResumo.set(vin.viagemId, {
+          viagem: viagemVin, par: parVin, distanciaMs: 0, viaVinculo: true
+        });
+      }
+    });
+    Array.from(viagensMap.values()).forEach(function (v) {
+      if (!v.correcao || !v.correcaoDupla || !v.cicloIdentidade) return;
+      var lancamentoVale = Array.from(duplasMotoristaResumo.values())
+        .some(function (lig) { return lig.par.baseId === v.cicloIdentidade; }) ||
+        vinculosResumo.some(function (vin) {
+          return vin.cicloId === v.cicloIdentidade &&
+            viagensMap.has(vin.viagemId) &&
+            !viagensMap.get(vin.viagemId).correcao;
+        });
+      if (lancamentoVale) viagensMap.delete(v.id);
+    });
     // Credito do motorista espera o ciclo (Eric 15/12): o
     // lancamento do operador conta viagem/material/paletes no
     // total na hora, mas so credita meta/ranking do motorista
@@ -2076,14 +2277,17 @@
     var viagensDetalhe = [];
     viagensMap.forEach(function (v) {
       totalPaletes += v.paletes;
-      if (v.correcao) totalCorrecoes += 1; else totalLancadas += 1;
+      if (v.correcao) totalCorrecoes += v.correcaoDupla ? 2 : 1;
+      else totalLancadas += 1;
       (v.itens || []).forEach(function (item) {
         var modelo = String(item.modelo || '').trim().toUpperCase();
         if (modelo) paletesPorModelo[modelo] = (paletesPorModelo[modelo] || 0) + (Number(item.paletes) || 0);
       });
       var duplaMotorista = duplasMotoristaResumo.get(v.id) || null;
-      var viagensDaCarga = duplaMotorista ? 2 : 1;
-      if (duplaMotorista) totalDuplasMotorista += 1;
+      // Correcao da dupla sem material: 1 registro sintetico,
+      // 2 viagens na meta/ranking/total, 0 paletes.
+      var viagensDaCarga = (duplaMotorista || v.correcaoDupla) ? 2 : 1;
+      if (duplaMotorista || v.correcaoDupla) totalDuplasMotorista += 1;
       var motoristaCredito = creditoPorViagem.get(v.id) ||
         ((v.correcao || v.cicloIdentidade) ? v.motorista : '');
       var creditada = Boolean(v.correcao || v.cicloIdentidade || motoristaCredito);
@@ -2091,7 +2295,7 @@
       var d = ensure(nomeResolvido, v.frota);
       if (d && creditada) {
         d.viagens += viagensDaCarga; d.paletes += v.paletes;
-        if (v.correcao) d.correcoes += 1;
+        if (v.correcao) d.correcoes += viagensDaCarga;
       } else if (d) {
         d.viagensAguardando += viagensDaCarga;
         d.paletesAguardando += v.paletes;
@@ -2101,20 +2305,29 @@
       viagensDetalhe.push({
         id: v.id, motorista: nomeResolvido, frota: normFrota(v.frota),
         paletes: v.paletes, correcao: Boolean(v.correcao), apoio: false,
-        duplaMotorista: Boolean(duplaMotorista), ordemEntrega: duplaMotorista ? 1 : 0,
+        correcaoDupla: Boolean(v.correcaoDupla),
+        duplaMotorista: Boolean(duplaMotorista),
+        ordemEntrega: (duplaMotorista || v.correcaoDupla) ? 1 : 0,
         creditoMotorista: creditada, aguardandoMotorista: !creditada,
         horarioMs: v.horarioMs, itens: v.itens || []
       });
-      if (duplaMotorista) {
+      if (duplaMotorista || v.correcaoDupla) {
+        var parDetalhe = duplaMotorista ? duplaMotorista.par
+          : paresResumoDupla.find(function (par) {
+              return par.baseId === v.cicloIdentidade;
+            });
         viagensDetalhe.push({
           id: v.id + ':entrega2-motorista', viagemOperadorId: v.id,
-          cicloId: duplaMotorista.par.entrega2.id,
+          cicloId: parDetalhe ? parDetalhe.entrega2.id
+            : (v.cicloIdentidade ? v.cicloIdentidade + '-E2' : ''),
           motorista: nomeResolvido, frota: normFrota(v.frota),
-          paletes: 0, correcao: false, apoio: false,
-          duplaMotorista: true, ordemEntrega: 2, creditoMotorista: creditada, aguardandoMotorista: !creditada,
-          horarioMs: duplaMotorista.par.entrega2.inicioMs !== null &&
-            duplaMotorista.par.entrega2.inicioMs !== undefined
-            ? duplaMotorista.par.entrega2.inicioMs : v.horarioMs,
+          paletes: 0, correcao: Boolean(v.correcaoDupla), apoio: false,
+          correcaoDupla: Boolean(v.correcaoDupla),
+          duplaMotorista: Boolean(duplaMotorista), ordemEntrega: 2,
+          creditoMotorista: creditada, aguardandoMotorista: !creditada,
+          horarioMs: parDetalhe && parDetalhe.entrega2.inicioMs !== null &&
+            parDetalhe.entrega2.inicioMs !== undefined
+            ? parDetalhe.entrega2.inicioMs : v.horarioMs,
           itens: []
         });
       }
@@ -2440,14 +2653,32 @@
       var chave = cicloId ? 'ciclo:' + cicloId : 'id:' + String(item.id);
       var atual = porChave.get(chave);
       if (!atual) {
-        var entrada = { item: item };
+        var entrada = { item: item, dupla: Boolean(c.duplaSemMaterial),
+          ciclo2Id: String(c.ciclo2Id || '') };
         porChave.set(chave, entrada);
         ordem.push(entrada);
-      } else if (registroMaisRecente(item, atual.item, 'apontamento')) {
-        atual.item = item;
+      } else {
+        if (c.duplaSemMaterial) {
+          atual.dupla = true;
+          if (c.ciclo2Id) atual.ciclo2Id = String(c.ciclo2Id);
+        }
+        if (registroMaisRecente(item, atual.item, 'apontamento')) {
+          atual.item = item;
+        }
       }
     });
-    return ordem.map(function (e) { return e.item; });
+    return ordem.map(function (e) {
+      // Upgrade simples -> dupla nao se perde em replay/cache:
+      // se alguma copia marcou dupla, a correcao do ciclo e dupla
+      // (estornado continua estornado, so nao ressuscita).
+      if (e.dupla && !e.item.duplaSemMaterial) {
+        return Object.assign({}, e.item, {
+          duplaSemMaterial: true,
+          ciclo2Id: e.ciclo2Id || e.item.ciclo2Id || ''
+        });
+      }
+      return e.item;
+    });
   }
   function mesclarCorrecao(lista, correcao) {
     var atual = normalizarCorrecoes(lista);
@@ -2456,9 +2687,28 @@
       return String(c.id) === String(nova.id) ||
         (nova.cicloId && String(c.cicloId || '') === String(nova.cicloId));
     });
-    if (existente) return { lista: atual, existente: existente, adicionada: false };
+    if (existente) {
+      // Correcao simples existente + pedido de dupla: upgrade da
+      // MESMA correcao (id deterministico), sem segunda viagem.
+      if (nova.duplaSemMaterial && !existente.duplaSemMaterial &&
+          String(existente.status || '').toUpperCase() !== 'ESTORNADO') {
+        var atualizada = Object.assign({}, existente, {
+          duplaSemMaterial: true,
+          ciclo2Id: String(nova.ciclo2Id || existente.ciclo2Id || ''),
+          dataHora: nova.dataHora || existente.dataHora,
+          horaRef: nova.horaRef || existente.horaRef
+        });
+        return {
+          lista: atual.map(function (c) {
+            return String(c.id) === String(existente.id) ? atualizada : c;
+          }),
+          existente: atualizada, adicionada: false, atualizada: true
+        };
+      }
+      return { lista: atual, existente: existente, adicionada: false, atualizada: false };
+    }
     atual.push(nova);
-    return { lista: atual, existente: null, adicionada: true };
+    return { lista: atual, existente: null, adicionada: true, atualizada: false };
   }
   function correcoesParaRegistros(lista) {
     return normalizarCorrecoes(lista).map(function (c) {
@@ -2476,8 +2726,14 @@
         Status: String(c.status || 'ENTREGUE').toUpperCase(),
         Motivo_Estorno: String(c.motivoEstorno || ''),
         Ciclo_Id: String(c.cicloId || ''),
+        Ciclo2_Id: String(c.ciclo2Id || ''),
+        Correcao_Dupla_Sem_Material: Boolean(c.duplaSemMaterial),
         Observacao_Auditoria: (c.cicloId ? '[CICLO:' + c.cicloId + '] ' : '') +
-          CORRECAO_MARCADOR + ' Viagem adicionada ao motorista sem material por ' +
+          CORRECAO_MARCADOR + ' ' +
+          (c.duplaSemMaterial ? CORRECAO_DUPLA_MARCADOR + ' ' : '') +
+          (c.duplaSemMaterial
+            ? 'Dupla (2 entregas) adicionada ao motorista sem material por '
+            : 'Viagem adicionada ao motorista sem material por ') +
           String(c.corrigidoPor || '') + (c.matriculaCorrigidoPor ? ' (' + c.matriculaCorrigidoPor + ')' : '') +
           (c.corrigidoEm ? ' em ' + c.corrigidoEm : '') + (c.cicloId ? ' · ciclo ' + c.cicloId : ''),
         Correcao_Config: true
@@ -2925,6 +3181,8 @@
     aceitarSnapshot: aceitarSnapshot,
     idCorrecaoDeterministico: idCorrecaoDeterministico,
     isCorrecaoConferencia: isCorrecaoConferencia,
+    isCorrecaoDuplaSemMaterial: isCorrecaoDuplaSemMaterial,
+    CORRECAO_DUPLA_MARCADOR: CORRECAO_DUPLA_MARCADOR,
     podeCorrigirConferencia: podeCorrigirConferencia,
     correcaoFrotaPayloads: correcaoFrotaPayloads,
     normalizarModeloBase: normalizarModeloBase,

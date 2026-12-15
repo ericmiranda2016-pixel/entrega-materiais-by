@@ -4409,6 +4409,14 @@ const DB = (() => {
         const idPayload = String(payload.ID_Apontamento || '').trim();
         let cicloId = String(payload.Ciclo_Id || payload.cicloId || '').trim();
         if (!cicloId && idPayload.startsWith('CORR-')) cicloId = idPayload.slice(5).trim();
+        // Corrigir dupla sem material (Eric 15/12, Sidnei):
+        // base+E2 concluidos sem lancamento contam 2 viagens,
+        // 0 paletes, sem estoque, numa correcao so no ciclo base.
+        const duplaSemMaterial = Boolean(
+          payload.Dupla_Sem_Material || payload.duplaSemMaterial);
+        if (duplaSemMaterial && cicloId.endsWith('-E2')) {
+          cicloId = cicloId.slice(0, -3);
+        }
         if (!cicloId || /[\s\[\]:]/.test(cicloId)) {
           throw apiError('Correção sem ciclo do motorista identificado. Atualize os dados e confira a pendência.', 'INVALID_INPUT');
         }
@@ -4425,11 +4433,39 @@ const DB = (() => {
         if (String(ciclo.status || '').toUpperCase() !== 'CONCLUIDA') {
           throw apiError('Correção direta é só para ciclo concluído sem lançamento. Ciclo em curso: aguarde concluir ou lance pela fila de pendências.', 'INVALID_INPUT');
         }
+        let ciclo2 = null;
+        if (duplaSemMaterial) {
+          const ciclo2Rows = await restRequest(
+            `ciclos_viagens?select=id_viagem,frota,motorista,turno,data_ref,status,inicio_carregamento,saida_rota,chegada_descarga,fim_entrega,fim_retorno,origem,destino&id_viagem=eq.${encodeURIComponent(`${cicloId}-E2`)}&limit=1`
+          );
+          ciclo2 = Array.isArray(ciclo2Rows) && ciclo2Rows.length ? ciclo2Rows[0] : null;
+          if (!ciclo2) {
+            throw apiError('Entrega 2 da dupla não encontrada. Atualize os dados e confira a pendência — nenhuma viagem foi criada.', 'NOT_FOUND');
+          }
+          if (String(ciclo2.status || '').toUpperCase() !== 'CONCLUIDA') {
+            throw apiError('Correção da dupla é só com as 2 entregas concluídas. Aguarde a entrega 2 concluir.', 'INVALID_INPUT');
+          }
+          if (String(ciclo2.destino || '').trim().toUpperCase() === 'APOIO' ||
+              String(ciclo2.frota || '').trim().toUpperCase() !==
+                String(ciclo.frota || '').trim().toUpperCase() ||
+              String(ciclo2.data_ref || '') !== String(ciclo.data_ref || '') ||
+              turnKey(ciclo2.turno) !== turnKey(ciclo.turno) ||
+              !window.Util.motoristaCompativelVinculo(ciclo.motorista, ciclo2.motorista)) {
+            throw apiError('Entrega 2 diverge da entrega 1 (frota/motorista/turno/data). Não foi corrigida para não creditar errado.', 'INVALID_INPUT');
+          }
+        }
         const turno = assertTurnoDaSessao(session, ciclo.turno);
         const dataRef = assertDataOperacionalJanela(
           assertTextoObrigatorio(ciclo.data_ref, 'A data do ciclo'), 'Data da correção');
-        const fimCiclo = ciclo.fim_entrega || ciclo.fim_retorno ||
+        const fimBase = ciclo.fim_entrega || ciclo.fim_retorno ||
           ciclo.chegada_descarga || ciclo.saida_rota || ciclo.inicio_carregamento;
+        const fimE2 = ciclo2
+          ? (ciclo2.fim_entrega || ciclo2.fim_retorno ||
+             ciclo2.chegada_descarga || ciclo2.saida_rota || ciclo2.inicio_carregamento)
+          : null;
+        const fimCiclo = fimE2 &&
+          new Date(fimE2).getTime() > new Date(fimBase).getTime()
+          ? fimE2 : fimBase;
         const dataHora = assertTimestampValido(
           assertTextoObrigatorio(fimCiclo, 'O horário do ciclo'), 'Horário do ciclo');
         const partesFim = window.Util.partesDataHora(new Date(dataHora));
@@ -4437,6 +4473,9 @@ const DB = (() => {
         const correcao = {
           id: window.Util.idCorrecaoDeterministico(cicloId),
           cicloId,
+          ...(duplaSemMaterial
+            ? { duplaSemMaterial: true, ciclo2Id: `${cicloId}-E2` }
+            : {}),
           frota: assertTextoObrigatorio(ciclo.frota, 'A frota do ciclo').toUpperCase(),
           motorista: assertTextoObrigatorio(ciclo.motorista, 'O motorista do ciclo').toUpperCase(),
           turno,
@@ -4486,7 +4525,8 @@ const DB = (() => {
           registrosConf,
           window.Util.normalizarCorrecoes(
             parseConfigFrotaValor('correcoes_conferencia', leituraCorrecoesCorr.valorRaw, [])));
-        const conf = window.Util.conferirViagens(registrosConfComCorrecoes, [ciclo], {
+        const conf = window.Util.conferirViagens(
+          registrosConfComCorrecoes, ciclo2 ? [ciclo, ciclo2] : [ciclo], {
           targetDate: dataRef, targetShift: turno, toleranciaCicloEmCursoMs: 0,
           vinculosCicloLancamento: window.Util.normalizarVinculosCicloLancamento(
             parseConfigFrotaValor('vinculos_ciclo_lancamento', leituraVinculosCorr.valorRaw, [])),
@@ -4494,14 +4534,17 @@ const DB = (() => {
             parseConfigFrotaValor('confirmacoes_sem_ciclo', leituraConfCorr.valorRaw, []))
         });
         const pendente = (conf.pendencias || []).some((pend) =>
-          pend.tipo === 'ciclo_sem_lancamento' && pend.cicloId === cicloId);
+          pend.tipo === 'ciclo_sem_lancamento' &&
+          (pend.cicloId === cicloId ||
+            (duplaSemMaterial && pend.ciclo2Id === `${cicloId}-E2`)));
         const ambiguo = (conf.pendencias || []).some((pend) =>
           pend.tipo === 'ambiguo' && pend.cicloId === cicloId);
         const jaAmarrado = (conf.pares || []).some((par) =>
             par.ciclo && par.ciclo.id === cicloId) ||
           (conf.aguardando || []).some((a) => a.ciclo && a.ciclo.id === cicloId);
         const resultadoCorrecao = await atualizarCorrecoesConfig((atual) => {
-          const { lista, existente, adicionada } = window.Util.mesclarCorrecao(atual, correcao);
+          const { lista, existente, adicionada, atualizada } =
+            window.Util.mesclarCorrecao(atual, correcao);
           if (existente && String(existente.status || '').toUpperCase() === 'ESTORNADO') {
             throw apiError('Esta correção já foi estornada e não pode ser recriada.', 'INVALID_INPUT');
           }
@@ -4525,12 +4568,14 @@ const DB = (() => {
           }
           return {
             valor: lista,
-            gravar: adicionada,
+            gravar: adicionada || atualizada,
             resultado: {
-              jaGravada: !adicionada,
+              jaGravada: !adicionada && !atualizada,
               correcao: existente || correcao,
-              mensagem: adicionada
-                ? 'Viagem corrigida sem material — estoque intacto.'
+              mensagem: adicionada || atualizada
+                ? (duplaSemMaterial
+                    ? 'Dupla corrigida sem material — conta 2 viagens, 0 paletes, estoque intacto.'
+                    : 'Viagem corrigida sem material — estoque intacto.')
                 : 'Viagem já estava corrigida — nenhuma viagem nova foi criada.'
             }
           };
@@ -4600,20 +4645,35 @@ const DB = (() => {
         }
         const horarioLancMs = Math.min(...lancamentos
           .map((r) => new Date(r.data_hora).getTime()).filter(Number.isFinite));
-        const fimCicloMs = new Date(ciclo.fim_entrega || ciclo.fim_retorno ||
-          ciclo.chegada_descarga || ciclo.saida_rota || ciclo.inicio_carregamento).getTime();
-        if (!Number.isFinite(horarioLancMs) || !Number.isFinite(fimCicloMs) ||
-            horarioLancMs > fimCicloMs + 60 * 60000) {
-          throw apiError('Lançamento é posterior ao ciclo: não é o antecipado desta viagem.', 'INVALID_INPUT');
-        }
-        const [apontRows, ciclosRows, leituraVinculos, leituraConf, leituraDupla] =
+        const [apontRows, ciclosRows, leituraVinculos, leituraConf, leituraDupla,
+          leituraCorrecoesVinc] =
           await Promise.all([
             restRequest(`apontamentos?select=id_apontamento,id_viagem,data_hora,data_ref,hora_ref,turno,nome_lote,modelo_base,componente,qtd_enviada,motorista,frota,status,observacao_auditoria&data_ref=eq.${encodeURIComponent(dataRef)}&turno=eq.${encodeURIComponent(turno)}&frota=eq.${encodeURIComponent(frota)}&limit=1000`),
             restRequest(`ciclos_viagens?select=id_viagem,frota,motorista,turno,data_ref,status,inicio_carregamento,saida_rota,chegada_descarga,fim_entrega,fim_retorno,origem,destino&data_ref=eq.${encodeURIComponent(dataRef)}&turno=eq.${encodeURIComponent(turno)}&frota=eq.${encodeURIComponent(frota)}&limit=1000`),
             lerConfigFrotaChave('vinculos_ciclo_lancamento'),
             lerConfigFrotaChave('confirmacoes_sem_ciclo'),
-            lerConfigFrotaChave('confirmacoes_dupla_sem_ciclo')
+            lerConfigFrotaChave('confirmacoes_dupla_sem_ciclo'),
+            lerConfigFrotaChave('correcoes_conferencia')
           ]);
+        // Dupla: limite e o fim da entrega 2. Lancamento tardio
+        // apos correcao da dupla tambem casa manualmente: o
+        // vinculo vence a correcao e nada dobra.
+        const ciclo2Vinc = (Array.isArray(ciclosRows) ? ciclosRows : [])
+          .find((c) => String(c.id_viagem || '') === `${cicloId}-E2`) || null;
+        const correcoesVinc = window.Util.normalizarCorrecoes(
+          parseConfigFrotaValor('correcoes_conferencia', leituraCorrecoesVinc.valorRaw, []));
+        const correcaoDuplaExistente = correcoesVinc.some((c) =>
+          String(c.cicloId || '') === cicloId && c.duplaSemMaterial &&
+          String(c.status || '').toUpperCase() !== 'ESTORNADO');
+        const fimMsDe = (c) => new Date(c.fim_entrega || c.fim_retorno ||
+          c.chegada_descarga || c.saida_rota || c.inicio_carregamento).getTime();
+        const fimCicloMs = Math.max(fimMsDe(ciclo),
+          ciclo2Vinc ? fimMsDe(ciclo2Vinc) : -Infinity);
+        if (!Number.isFinite(horarioLancMs) || !Number.isFinite(fimCicloMs) ||
+            (!correcaoDuplaExistente &&
+              horarioLancMs > fimCicloMs + 60 * 60000)) {
+          throw apiError('Lançamento é posterior ao ciclo: não é o antecipado desta viagem.', 'INVALID_INPUT');
+        }
         const vinculosAtuais = window.Util.normalizarVinculosCicloLancamento(
           parseConfigFrotaValor('vinculos_ciclo_lancamento', leituraVinculos.valorRaw, []));
         const jaVinculado = vinculosAtuais.find((v) => v.cicloId === cicloId);
@@ -4624,10 +4684,6 @@ const DB = (() => {
         if (jaVinculado || vinculosAtuais.some((v) => v.viagemId === viagemId)) {
           throw apiError('Este ciclo ou lançamento já está casado com outro par. Atualize os dados.', 'DUPLICATE_CYCLE_LAUNCH');
         }
-        if ((Array.isArray(ciclosRows) ? ciclosRows : [])
-            .some((c) => String(c.id_viagem || '') === `${cicloId}-E2`)) {
-          throw apiError('Ciclo com entrega 2 (dupla) não casa como antecipado simples.', 'INVALID_INPUT');
-        }
         const registrosConf = (Array.isArray(apontRows) ? apontRows : []).map((r) => ({
           ID_Apontamento: r.id_apontamento, ID_Viagem: r.id_viagem,
           DataHora: r.data_hora, Data_Ref: r.data_ref, Hora_Ref: r.hora_ref,
@@ -4637,7 +4693,8 @@ const DB = (() => {
           Observacao_Auditoria: r.observacao_auditoria
         }));
         const conf = window.Util.conferirViagens(
-          registrosConf, Array.isArray(ciclosRows) ? ciclosRows : [], {
+          window.Util.registrosComCorrecoes(registrosConf, correcoesVinc),
+          Array.isArray(ciclosRows) ? ciclosRows : [], {
             targetDate: dataRef, targetShift: turno, toleranciaCicloEmCursoMs: 0,
             vinculosCicloLancamento: vinculosAtuais,
             confirmacoesSemCiclo: window.Util.normalizarConfirmacoesSemCiclo(
@@ -4658,7 +4715,7 @@ const DB = (() => {
           (pend.tipo === 'lancamento_sem_ciclo' && pend.viagemId === viagemId) ||
           (pend.tipo === 'ambiguo' && pend.cicloId === cicloId &&
             (pend.candidatos || []).some((v) => v.id === viagemId)));
-        if (!cicloPendente || !lancPendente) {
+        if ((!cicloPendente && !correcaoDuplaExistente) || !lancPendente) {
           throw apiError('Ciclo ou lançamento já conferiu com outro par. Atualize os dados para não duplicar.', 'DUPLICATE_CYCLE_LAUNCH');
         }
         const vinculo = {

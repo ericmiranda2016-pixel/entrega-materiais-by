@@ -347,15 +347,16 @@ const Cockpit = (() => {
   }
   async function handleCorrigirSemMaterial(pendencia) {
     if (!pendencia || confirmarSemCicloBusy || !canCloseShift()) return;
-    if (!window.confirm(`Corrigir a viagem da frota ${pendencia.frota} (${pendencia.motorista || 'motorista'}) sem material?\n\nConta 1 viagem na meta/ranking do motorista, 0 paletes, sem mexer no estoque.`)) return;
+    if (!window.confirm(pendencia.duplaSemMaterialDisponivel ? `Corrigir a dupla da frota ${pendencia.frota} (${pendencia.motorista || 'motorista'}) sem material?\n\nConta 2 viagens na meta/ranking do motorista, 0 paletes, sem mexer no estoque.` : `Corrigir a viagem da frota ${pendencia.frota} (${pendencia.motorista || 'motorista'}) sem material?\n\nConta 1 viagem na meta/ranking do motorista, 0 paletes, sem mexer no estoque.`)) return;
     confirmarSemCicloBusy = true;
     try {
       const res = await DB.sendOrQueue({
         action: 'corrigir_viagem_conferencia', Ciclo_Id: pendencia.cicloId,
+        Dupla_Sem_Material: Boolean(pendencia.duplaSemMaterialDisponivel),
         Frota: pendencia.frota, Motorista: pendencia.motorista,
         Turno: pendencia.turno, Data_Ref: pendencia.dataRef
       });
-      showToast(res?.mensagem || 'Viagem corrigida sem material.');
+      showToast(res?.mensagem || (pendencia.duplaSemMaterialDisponivel ? 'Dupla corrigida sem material — conta 2 viagens.' : 'Viagem corrigida sem material.'));
     } catch (err) {
       showToast(isNetworkError(err)
         ? 'Sem internet: a correção ficou na fila do aparelho.'
@@ -419,13 +420,13 @@ const Cockpit = (() => {
             ` <button type="button" class="button button-primary" data-pendencia-acao="vincular-antecipado" data-pendencia-chave="${escapeHtml(pend.chave)}" data-pendencia-ciclo="${escapeHtml(ciclo.id)}">Casar com ciclo de ${escapeHtml(ciclo.motorista || 'motorista')}</button>`).join('');
       const acao = !podeAgir ? ''
         : pend.tipo === 'ciclo_sem_lancamento'
-          ? `${vinculos}${pend.correcaoSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-pendencia-acao="corrigir-sem-material" data-pendencia-chave="${escapeHtml(pend.chave)}">Corrigir viagem sem material</button>` : ' <strong>Aguardando o ciclo concluir para corrigir sem material.</strong>'}`
+          ? `${vinculos}${pend.duplaSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-pendencia-acao="corrigir-sem-material" data-pendencia-chave="${escapeHtml(pend.chave)}">Corrigir dupla sem material</button>` : pend.correcaoSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-pendencia-acao="corrigir-sem-material" data-pendencia-chave="${escapeHtml(pend.chave)}">Corrigir viagem sem material</button>` : pend.aguardandoDuplaConcluir ? ' <strong>Aguardando a entrega 2 concluir para corrigir a dupla sem material.</strong>' : ' <strong>Aguardando o ciclo concluir para corrigir sem material.</strong>'}`
           : pend.tipo === 'ambiguo'
             ? vinculos
             : pend.tipo === 'dupla_sem_ciclo'
               ? ` <button type="button" class="button button-primary" data-pendencia-acao="confirmar-dupla-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
               : pend.tipo === 'lancamento_sem_ciclo'
-                ? `${vinculos} <button type="button" class="button button-ghost" data-pendencia-acao="confirmar-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar execução sem ciclo</button>`
+                ? `${vinculos}${pend.correcaoDuplaParaCasar ? '' : ` <button type="button" class="button button-ghost" data-pendencia-acao="confirmar-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar execução sem ciclo</button>`}`
                 : '';
       return `<li>${escapeHtml(pend.motivo)}${acao}</li>`;
     }).join('')

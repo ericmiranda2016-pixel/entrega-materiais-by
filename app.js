@@ -298,9 +298,10 @@
     return ['OPERADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(profile());
   }
   // Correcao da fila de viagens (Eric 15/12): somente Lideranca,
-  // Suporte e Admin Geral. Operador faz lancamento normal e ve o
-  // alerta informativo, mas nao lanca a partir do ciclo nem grava
-  // o marcador [CICLO:...] (a camada de dados tambem barra).
+  // Suporte e Admin Geral. Operador faz lancamento normal, sem
+  // banner/toast/fila de pendencia na tela dele, e nao lanca a
+  // partir do ciclo nem grava o marcador [CICLO:...] (a camada de
+  // dados tambem barra).
   function canCorrectPendencias() {
     return window.Util.podeCorrigirConferencia(profile());
   }
@@ -1941,12 +1942,12 @@
   }
 
   // Fila de viagens pendentes (Eric 15/12): ciclo do motorista sem
-  // lancamento alerta em tempo real na Operacao. A correcao
-  // (Lancar agora prefilled a partir do ciclo) e somente de
-  // Lideranca/Suporte/Admin Geral; o operador ve apenas o alerta
-  // informativo e segue com o lancamento normal.
+  // lancamento alerta em tempo real na Operacao somente para quem
+  // corrige (Lideranca/Suporte/Admin Geral). A tela do operador nao
+  // mostra banner, toast nem fila; ele segue com o lancamento
+  // normal. Cockpit/Frotas e o aviso do motorista ficam intactos.
   function pendenciasOperacao() {
-    if (!session || isDriver() || isCoordinator() || currentShift() === 'Geral') return [];
+    if (!session || !canCorrectPendencias() || currentShift() === 'Geral') return [];
     try {
       const ciclos = DB.getCachedCiclosViagens ? (DB.getCachedCiclosViagens() || []) : [];
       const cfg = DB.getCachedConfigFrota ? (DB.getCachedConfigFrota() || {}) : {};
@@ -1963,7 +1964,7 @@
     const host = el('viagensPendentesOperacao');
     const contextoHost = el('viagemPendenteContexto');
     if (!host) return;
-    const pendencias = canOperate() ? pendenciasOperacao() : [];
+    const pendencias = canCorrectPendencias() ? pendenciasOperacao() : [];
     const podeCorrigir = canCorrectPendencias();
     if (!podeCorrigir) pendingLaunchContext = null;
     pendenciasOperacaoMap.clear();
@@ -1973,22 +1974,16 @@
       if (!pendenciasOperacaoAlertadas.has(chaveAlerta)) {
         pendenciasOperacaoAlertadas.add(chaveAlerta);
         showToast(pend.tipo === 'dupla_sem_ciclo'
-          ? (podeCorrigir
-            ? `Dupla pendente: frota ${pend.frota} sem ciclo E2. Confirme a dupla para fechar a fila.`
-            : `Dupla pendente: frota ${pend.frota} sem ciclo E2. Avise a Liderança, Suporte ou Admin Geral para confirmar.`)
-          : podeCorrigir
-            ? `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Corrija sem material ou case com lançamento antecipado.`
-            : `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Avise a Liderança, Suporte ou Admin Geral para corrigir.`, 7000);
+          ? `Dupla pendente: frota ${pend.frota} sem ciclo E2. Confirme a dupla para fechar a fila.`
+          : `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Corrija sem material ou case com lançamento antecipado.`, 7000);
       }
     });
     host.innerHTML = pendencias.length ? `<article class="card" style="border:1px solid #F59E0B;background:rgba(245,158,11,.10)" role="alert">
       <strong>Viagens pendentes para conferir (${pendencias.length})</strong>
       <div style="margin-top:8px;display:grid;gap:8px">${pendencias.map((pend) => `
-        <div>${escapeHtml(pend.motivo)}${!podeCorrigir
-          ? ' <strong>Correção: Liderança, Suporte ou Admin Geral.</strong>'
-          : pend.tipo === 'dupla_sem_ciclo'
+        <div>${escapeHtml(pend.motivo)}${pend.tipo === 'dupla_sem_ciclo'
             ? ` <button type="button" class="button button-primary" data-confirmar-dupla-pendencia="${escapeHtml(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
-            : `${(pend.candidatosAntecipados || []).map((cand) => ` <button type="button" class="button button-primary" data-vincular-pendencia="${escapeHtml(pend.chave)}" data-vincular-viagem="${escapeHtml(cand.id)}">Casar com lançamento antecipado ${escapeHtml(window.Util.formatarDataHora(new Date(cand.horarioMs), { hour: '2-digit', minute: '2-digit' }))} · ${cand.paletes} paletes</button>`).join('')}${pend.correcaoSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-corrigir-pendencia="${escapeHtml(pend.chave)}">Corrigir viagem sem material</button>` : ' <strong>Aguardando o ciclo concluir para corrigir sem material.</strong>'}` }
+            : `${(pend.candidatosAntecipados || []).map((cand) => ` <button type="button" class="button button-primary" data-vincular-pendencia="${escapeHtml(pend.chave)}" data-vincular-viagem="${escapeHtml(cand.id)}">Casar com lançamento antecipado ${escapeHtml(window.Util.formatarDataHora(new Date(cand.horarioMs), { hour: '2-digit', minute: '2-digit' }))} · ${cand.paletes} paletes</button>`).join('')}${pend.duplaSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-corrigir-pendencia="${escapeHtml(pend.chave)}">Corrigir dupla sem material</button>` : pend.correcaoSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-corrigir-pendencia="${escapeHtml(pend.chave)}">Corrigir viagem sem material</button>` : pend.aguardandoDuplaConcluir ? ' <strong>Aguardando a entrega 2 concluir para corrigir a dupla sem material.</strong>' : ' <strong>Aguardando o ciclo concluir para corrigir sem material.</strong>'}` }
         </div>`).join('')}</div>
     </article>` : '';
     if (contextoHost) {
@@ -4501,15 +4496,16 @@
       if (!btn || btn.disabled) return;
       const pend = pendenciasOperacaoMap.get(btn.dataset.corrigirPendencia);
       if (!pend || !canCorrectPendencias()) return;
-      if (!window.confirm(`Corrigir a viagem da frota ${pend.frota} (${pend.motorista || 'motorista'}) sem material?\n\nConta 1 viagem na meta/ranking do motorista, 0 paletes, sem mexer no estoque.`)) return;
+      if (!window.confirm(pend.duplaSemMaterialDisponivel ? `Corrigir a dupla da frota ${pend.frota} (${pend.motorista || 'motorista'}) sem material?\n\nConta 2 viagens na meta/ranking do motorista, 0 paletes, sem mexer no estoque.` : `Corrigir a viagem da frota ${pend.frota} (${pend.motorista || 'motorista'}) sem material?\n\nConta 1 viagem na meta/ranking do motorista, 0 paletes, sem mexer no estoque.`)) return;
       btn.disabled = true;
       try {
         const res = await DB.sendOrQueue({
           action: 'corrigir_viagem_conferencia', Ciclo_Id: pend.cicloId,
+          Dupla_Sem_Material: Boolean(pend.duplaSemMaterialDisponivel),
           Frota: pend.frota, Motorista: pend.motorista,
           Turno: pend.turno, Data_Ref: pend.dataRef
         });
-        showToast(res?.mensagem || 'Viagem corrigida sem material — estoque intacto.', 6000);
+        showToast(res?.mensagem || (pend.duplaSemMaterialDisponivel ? 'Dupla corrigida sem material — conta 2 viagens, estoque intacto.' : 'Viagem corrigida sem material — estoque intacto.'), 6000);
       } catch (error) {
         showToast(queued({ action: 'corrigir_viagem_conferencia', Ciclo_Id: pend.cicloId })
           ? 'Sem conexão: a correção ficou na fila do aparelho.'
