@@ -638,7 +638,12 @@ const Cockpit = (() => {
     // B3 (P2): a faixa "Atenção agora" também envelhece com o tempo.
     if (!cockpitAttentionTimerStarted) {
       cockpitAttentionTimerStarted = true;
-      window.setInterval(refreshCockpitAttentionStrip, 60000);
+      window.setInterval(() => {
+        if (!document.hidden) refreshCockpitAttentionStrip();
+      }, 60000);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshCockpitAttentionStrip();
+      });
     }
 
     const dateInput = el('cockpitDateFilter');

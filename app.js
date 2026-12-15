@@ -4500,9 +4500,22 @@
     }));
     document.querySelectorAll('.sheet-root').forEach(attachSheetDrag);
     document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
       const open = document.querySelector('.sheet-root.sheet-open');
-      if (open) closeSheet(open.id);
+      if (!open) return;
+      if (event.key === 'Escape') { closeSheet(open.id); return; }
+      // Tab preso dentro da sheet aberta (fundo ja esta inert).
+      if (event.key !== 'Tab') return;
+      const focusables = [...open.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )].filter((node) => node.offsetParent !== null || node === document.activeElement);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !open.contains(document.activeElement))) {
+        event.preventDefault(); last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !open.contains(document.activeElement))) {
+        event.preventDefault(); first.focus();
+      }
     });
     document.querySelectorAll('.nav-button').forEach((button) =>
       button.addEventListener('click', () => mudarAba(button.dataset.view))
@@ -4598,6 +4611,7 @@
   // Detents: resumo (45vh, conteúdo curto) e completo (88vh, formulário longo).
   const SHEET_CLOSE_MS = 200;
   const sheetCloseTimers = {};
+  const sheetReturnFocus = {};
 
   function setSheetBackgroundInert(inert) {
     for (const id of ['appShell', 'loginView']) {
@@ -4618,6 +4632,15 @@
     setSheetBackgroundInert(true);
     void root.offsetWidth; // reflow para a entrada animar a partir de translateY(102%)
     root.classList.add('sheet-open');
+    // Acessibilidade: foco entra na sheet (sem abrir teclado: foco no
+    // container, nao em campo) e volta para quem abriu ao fechar.
+    // Quem precisa de campo focado continua focando depois (batch).
+    if (!sheetReturnFocus[id]) sheetReturnFocus[id] = document.activeElement;
+    const sheet = root.querySelector('.sheet');
+    if (sheet) {
+      if (!sheet.hasAttribute('tabindex')) sheet.setAttribute('tabindex', '-1');
+      sheet.focus({ preventScroll: true });
+    }
   }
 
   function closeSheet(id) {
@@ -4630,6 +4653,11 @@
       root.classList.remove('sheet-closing');
       setSheetBackgroundInert(false);
       delete sheetCloseTimers[id];
+      const back = sheetReturnFocus[id];
+      delete sheetReturnFocus[id];
+      if (back && document.contains(back) && typeof back.focus === 'function') {
+        back.focus({ preventScroll: true });
+      }
     }, SHEET_CLOSE_MS);
   }
 

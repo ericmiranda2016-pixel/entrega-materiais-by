@@ -3,7 +3,7 @@
  * © 2026 Eric Miranda — Implementação, desenvolvido para a operação de Transferência de Materiais - BYD Auto Brasil
  * Responsável: Eric Miranda · Liderança: Daniela Menezes · Time: Entrega de Materiais — Turno B
  */
-const CACHE_NAME = 'byd-entrega-v97';
+const CACHE_NAME = 'byd-entrega-v98';
 const ASSETS = [
   './',
   './index.html',
@@ -20,7 +20,8 @@ const ASSETS = [
   './icon-192.png',
   './icon-512.png',
   './apple-touch-icon.png',
-  './fonts.css'
+  './fonts.css',
+  './splash-flat.webp'
 ];
 
 self.addEventListener('install', (event) => {
@@ -46,24 +47,35 @@ self.addEventListener('fetch', (event) => {
   // Nunca intercepta Supabase, CDNs ou Google Sheets
   if (requestUrl.origin !== self.location.origin) return;
 
-  // Ignora o cache HTTP de 10 min do navegador para sempre baixar os arquivos atualizados
-  event.respondWith(
-    fetch(event.request, { cache: 'no-store' })
-      .then((response) => {
-        if (response && response.status === 200 && response.type === 'basic') {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        }
-        return response;
-      })
-      .catch(async () => {
-        const cached = await caches.match(event.request);
-        if (cached) return cached;
-        if (event.request.mode === 'navigate') {
-          const fallback = await caches.match('./index.html');
-          if (fallback) return fallback;
-        }
-        return Response.error();
-      })
-  );
+  // Network-first (ignora o cache HTTP de 10 min do navegador para
+  // sempre baixar os arquivos atualizados), mas com teto: rede lenta
+  // demais nao pode segurar a abertura se ja existe copia em cache.
+  // Sem copia, espera a rede ate o fim (nunca inventa resposta).
+  const NETWORK_TIMEOUT_MS = 5000;
+  const network = fetch(event.request, { cache: 'no-store' })
+    .then((response) => {
+      if (response && response.status === 200 && response.type === 'basic') {
+        const copy = response.clone();
+        // waitUntil: o SW nao morre antes de gravar a copia nova.
+        event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {}));
+      }
+      return response;
+    });
+  event.respondWith((async () => {
+    const cached = await caches.match(event.request);
+    try {
+      if (!cached) return await network;
+      return await Promise.race([
+        network,
+        new Promise((resolve) => setTimeout(() => resolve(cached), NETWORK_TIMEOUT_MS))
+      ]);
+    } catch (_) {
+      if (cached) return cached;
+      if (event.request.mode === 'navigate') {
+        const fallback = await caches.match('./index.html');
+        if (fallback) return fallback;
+      }
+      return Response.error();
+    }
+  })());
 });

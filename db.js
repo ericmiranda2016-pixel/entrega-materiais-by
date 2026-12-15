@@ -1338,35 +1338,6 @@ const DB = (() => {
     return false;
   }
 
-  async function markSheetsSyncedInSupabase(payload) {
-    try {
-      if (['criar_viagem', 'criar_apontamento'].includes(payload.action) && Array.isArray(payload.itens)) {
-        const ids = payload.itens.map((i) => i.ID_Apontamento).filter(Boolean);
-        if (ids.length) {
-          await restRequest(`apontamentos?id_apontamento=in.(${ids.map(encodeURIComponent).join(',')})`, {
-            method: 'PATCH',
-            body: { sheets_synced: true }
-          });
-        }
-      } else if (['editar_apontamento', 'reverse', 'estornar_apontamento'].includes(payload.action) && payload.ID_Apontamento) {
-        await restRequest(`apontamentos?id_apontamento=eq.${encodeURIComponent(payload.ID_Apontamento)}`, {
-          method: 'PATCH',
-          body: { sheets_synced: true }
-        });
-      } else if (['salvar_lote', 'criar_lote'].includes(payload.action) && payload.ID_Lote) {
-        await restRequest(`lotes?id_lote=eq.${encodeURIComponent(payload.ID_Lote)}`, {
-          method: 'PATCH',
-          body: { sheets_synced: true }
-        });
-      } else if (['registrar_entrada', 'estornar_entrada'].includes(payload.action) && payload.ID_Entrada) {
-        await restRequest(`entradas_estoque?id_entrada=eq.${encodeURIComponent(payload.ID_Entrada)}`, {
-          method: 'PATCH',
-          body: { sheets_synced: true }
-        });
-      }
-    } catch (_) {}
-  }
-
   // =========================================================================
   // 5. OPERAÇÕES DE ESCRITA NO SUPABASE (REST DIRETO) + FILA OFFLINE
   // =========================================================================

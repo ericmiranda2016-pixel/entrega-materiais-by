@@ -17,6 +17,13 @@
   <meta property="og:url" content="https://ericmiranda2016-pixel.github.io/entrega-materiais-by/">
   <meta property="og:image" content="https://ericmiranda2016-pixel.github.io/entrega-materiais-by/icon-512.png">
   <link rel="manifest" href="./manifest.json">
+  <!-- Performance inicial: abre conexao com CDN/Supabase enquanto o
+       HTML baixa; preload do splash (primeira pintura). Ordem dos
+       scripts intacta: nada de defer/async aqui (scripts inline do
+       fim dependem dos externos ja executados). -->
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://nsyrvgmdkdhznexbsqwz.supabase.co" crossorigin>
+  <link rel="preload" as="image" href="./splash-flat.webp" fetchpriority="high">
   <!-- P1: IBM Plex auto-hospedada em fonts.css (woff2 embutido, offline) -->
   <link rel="stylesheet" href="./fonts.css">
 

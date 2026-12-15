@@ -628,7 +628,16 @@ const Frota = (() => {
 
   function startTicker() {
     if (tickerId) return;
+    // Aba oculta: nao gasta bateria/CPU redesenhando timer que ninguem
+    // ve. Na volta, avalia na hora (atencao + passagem automatica),
+    // sem esperar o proximo ciclo de 60 ticks.
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      refreshAttentionStrip();
+      avaliarPassagemAutomatica();
+    });
     tickerId = setInterval(() => {
+      if (document.hidden) return;
       document.querySelectorAll('[data-frota-timer]').forEach((node) => {
         const start = node.getAttribute('data-frota-timer');
         const offset = Number(node.getAttribute('data-frota-offset') || 0);
