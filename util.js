@@ -449,16 +449,13 @@
     return operationalDate(turno, new Date(horarioMs), 9);
   }
 
-  /* 2 entregas na mesma saida (Eric 15/12/2026): o operador lanca
-     as duas viagens no mesmo carregamento (mesma frota/horario) e
-     marca cada item em Observacao_Auditoria com
-     [2ENTREGAS:<grupo>:1/2] ou [2ENTREGAS:<grupo>:2/2] — grupo
-     igual nas duas viagens, ordem = entrega 1 ou 2. O motorista
-     gera o ciclo base e o ciclo <base>-E2 (nasce
-     AGUARDANDO_ENTREGA2, ativa EM_CURSO ao finalizar a entrega 1).
-     Sem o marcador, as duas viagens no mesmo horario cairiam em
-     "ambiguo" na conferencia; com ele, conferirViagens pre-amarra
-     ordem 1 -> ciclo base e ordem 2 -> ciclo base-E2. */
+  /* 2 entregas na mesma saida (Eric 15/12/2026, revisado no mesmo
+     dia): o operador lanca UMA viagem normal com material/paletes
+     totais, sem toggle nem marcador. Quem confirma a dupla e o
+     motorista, gerando ciclo base + <base>-E2. Contagem e
+     conferencia derivam a segunda viagem desse par atrelado ao
+     lancamento unico. O marcador [2ENTREGAS:...] abaixo e legado:
+     lancamentos antigos divididos em E1/E2 continuam compativeis. */
   function parseMarcador2Entregas(recordOrObs) {
     var obs = (recordOrObs && typeof recordOrObs === 'object')
       ? String(recordOrObs.Observacao_Auditoria || recordOrObs.observacao_auditoria || '')
@@ -475,6 +472,71 @@
     if (!g || /[\s\[\]:]/.test(g) || (o !== 1 && o !== 2)) return '';
     return '[2ENTREGAS:' + g + ':' + o + '/2]';
   }
+  // Amarra um lancamento normal unico ao par base+E2 do motorista.
+  // Exige frota igual, primeiro nome compativel e horario na janela
+  // do par; empate real nao amarra (fila sinaliza em vez de chutar).
+  // Retorna Map viagemId -> { viagem, par, distanciaMs }.
+  function amarrarDuplasMotorista(viagens, paresCiclos) {
+    var JANELA_ANTES = 30 * 60000;
+    var JANELA_DEPOIS = 60 * 60000;
+    var EMPATE = 10 * 60000;
+    var candidatos = [];
+    (viagens || []).forEach(function (v) {
+      if (!v || v.correcao || v.duasEntregas || v.duasEntregasConflito ||
+          !v.frota || v.horarioMs === null || v.horarioMs === undefined) return;
+      (paresCiclos || []).forEach(function (par) {
+        if (!par || !par.base || !par.entrega2) return;
+        var base = par.base;
+        var e2 = par.entrega2;
+        if (normFrota(v.frota) !== normFrota(base.frota) ||
+            normFrota(v.frota) !== normFrota(e2.frota)) return;
+        var motoristaViagem = primeiroNome(v.motorista);
+        var motoristaCiclo = primeiroNome(base.motorista || e2.motorista);
+        if (motoristaViagem && motoristaCiclo && motoristaViagem !== motoristaCiclo) return;
+        var inicioMs = base.inicioMs !== null && base.inicioMs !== undefined
+          ? base.inicioMs : e2.inicioMs;
+        var fimMs = Math.max(
+          base.fimMs !== null && base.fimMs !== undefined ? base.fimMs : -Infinity,
+          e2.fimMs !== null && e2.fimMs !== undefined ? e2.fimMs : -Infinity);
+        if (inicioMs === null || inicioMs === undefined) inicioMs = fimMs;
+        if (fimMs === -Infinity) fimMs = inicioMs;
+        if (inicioMs === null || inicioMs === undefined || fimMs === null || fimMs === undefined) return;
+        if (v.horarioMs < inicioMs - JANELA_ANTES ||
+            v.horarioMs > fimMs + JANELA_DEPOIS) return;
+        candidatos.push({
+          viagem: v, par: par,
+          distanciaMs: Math.abs(v.horarioMs - inicioMs)
+        });
+      });
+    });
+    var viagensBloqueadas = new Set();
+    var paresBloqueados = new Set();
+    [['viagem', viagensBloqueadas], ['par', paresBloqueados]].forEach(function (cfg) {
+      var porChave = new Map();
+      candidatos.forEach(function (c) {
+        var chave = cfg[0] === 'viagem' ? c.viagem.id : c.par.baseId;
+        if (!porChave.has(chave)) porChave.set(chave, []);
+        porChave.get(chave).push(c);
+      });
+      porChave.forEach(function (lista, chave) {
+        lista.sort(function (a, b) { return a.distanciaMs - b.distanciaMs; });
+        if (lista.length >= 2 && lista[1].distanciaMs - lista[0].distanciaMs < EMPATE) {
+          cfg[1].add(chave);
+        }
+      });
+    });
+    candidatos.sort(function (a, b) { return a.distanciaMs - b.distanciaMs; });
+    var resultado = new Map();
+    var paresUsados = new Set();
+    candidatos.forEach(function (c) {
+      if (resultado.has(c.viagem.id) || paresUsados.has(c.par.baseId) ||
+          viagensBloqueadas.has(c.viagem.id) || paresBloqueados.has(c.par.baseId)) return;
+      resultado.set(c.viagem.id, c);
+      paresUsados.add(c.par.baseId);
+    });
+    return resultado;
+  }
+
   function parseMarcadorCiclo(recordOrObs) {
     var obs = (recordOrObs && typeof recordOrObs === 'object')
       ? String(recordOrObs.Observacao_Auditoria || recordOrObs.observacao_auditoria || '')
@@ -720,6 +782,34 @@
       }
       var entrega2 = ciclosPorId.get(c.id + '-E2');
       if (entrega2) paresCiclosDupla.push({ baseId: c.id, base: c, entrega2: entrega2 });
+    });
+    // Dupla confirmada pelo motorista: um lancamento normal unico
+    // amarra no par base+E2. As duas entregas conferem/aguardam
+    // sobre a mesma viagem do operador, sem marcador nem etapa do
+    // operador e sem falso pendente do ciclo E2.
+    var duplasMotorista = amarrarDuplasMotorista(viagensConferiveis, paresCiclosDupla);
+    duplasMotorista.forEach(function (lig) {
+      viagensPreAmarradas.add(lig.viagem.id);
+      [lig.par.base, lig.par.entrega2].forEach(function (ciclo, idx) {
+        ciclosPreAmarrados.add(ciclo.id);
+        var dupla = { grupo: lig.par.baseId, ordem: idx + 1, total: 2, motorista: true };
+        if (ciclo.status === 'CONCLUIDA') {
+          pares.push({
+            ciclo: ciclo, viagem: lig.viagem,
+            distanciaMs: Math.abs(lig.viagem.horarioMs - ciclo.fimMs),
+            confianca: (ciclo.motorista && lig.viagem.motorista &&
+              normNomeChave(ciclo.motorista) === normNomeChave(lig.viagem.motorista))
+              ? 'alta' : 'media',
+            dupla: dupla
+          });
+        } else {
+          aguardando.push({
+            tipo: ciclo.status === 'AGUARDANDO_ENTREGA2'
+              ? 'viagem_ciclo_aguardando_entrega2' : 'viagem_ciclo_em_curso',
+            viagem: lig.viagem, ciclo: ciclo, dupla: dupla
+          });
+        }
+      });
     });
     function confirmacaoDuplaDoGrupo(g) {
       var ref = g.porOrdem[1] || g.porOrdem[2];
@@ -1275,7 +1365,7 @@
       var itemId = String(r.ID_Apontamento || '');
       if (itemId && itensVistosGlobal.has(itemId)) return;
       if (itemId) itensVistosGlobal.add(itemId);
-      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, paletes: 0, correcao: false, horarioMs: ms, itens: [] });
+      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, paletes: 0, correcao: false, horarioMs: ms, itens: [], duasEntregas: null, duasEntregasConflito: false });
       var v = viagensMap.get(id);
       v.itens.push({
         idApontamento: itemId,
@@ -1287,6 +1377,15 @@
       });
       v.paletes += Number(r.Qtd_Enviada) || 0;
       if (r.Correcao_Config || isCorrecaoConferencia(r)) v.correcao = true;
+      var marcadorDuplaResumo = parseMarcador2Entregas(r);
+      if (marcadorDuplaResumo && !v.duasEntregasConflito) {
+        if (!v.duasEntregas) v.duasEntregas = marcadorDuplaResumo;
+        else if (v.duasEntregas.grupo !== marcadorDuplaResumo.grupo ||
+                 v.duasEntregas.ordem !== marcadorDuplaResumo.ordem) {
+          v.duasEntregas = null;
+          v.duasEntregasConflito = true;
+        }
+      }
       if (!v.motorista && r.Motorista) v.motorista = r.Motorista;
       if (!v.frota && r.Frota) v.frota = r.Frota;
       if (ms !== null && (v.horarioMs === null || ms < v.horarioMs)) v.horarioMs = ms;
@@ -1356,9 +1455,49 @@
         c.inicioMs !== null ? c.inicioMs - 30 * 60000 : null,
         c.fimMs !== null ? c.fimMs + 60 * 60000 : null);
     });
+    // Dupla do motorista sobre lancamento unico: o par base+E2
+    // atrelado conta +1 viagem (total 2), paletes uma vez so pelo
+    // lancamento. Legado com marcador ja tem 2 ID_Viagem e nao
+    // ganha extra. Sem lancamento, E2 nao conta sozinho.
+    var ciclosResumoPorId = new Map();
+    (ciclos || []).forEach(function (c) {
+      var statusCiclo = String(c.status || '').toUpperCase();
+      if (isCicloApoio(c) || (statusCiclo !== 'CONCLUIDA' &&
+          statusCiclo !== 'EM_CURSO' && statusCiclo !== 'AGUARDANDO_ENTREGA2')) return;
+      var inicioCicloMs = parseTimeMs(c.inicio_carregamento) || parseTimeMs(c.saida_rota);
+      var dataCicloResumo = dataOperacionalRegistro(c.data_ref, c.turno, inicioCicloMs);
+      if (!noFiltro(dataCicloResumo, c.turno)) return;
+      var idCicloResumo = String(c.id_viagem || c.id_ciclo || c.id || '').trim();
+      if (!idCicloResumo || ciclosResumoPorId.has(idCicloResumo)) return;
+      ciclosResumoPorId.set(idCicloResumo, {
+        id: idCicloResumo, frota: normFrota(c.frota),
+        motorista: normNome(c.motorista), status: statusCiclo,
+        inicioMs: inicioCicloMs,
+        fimMs: parseTimeMs(c.fim_entrega) || parseTimeMs(c.fim_retorno) ||
+          parseTimeMs(c.chegada_descarga) || parseTimeMs(c.saida_rota) || inicioCicloMs
+      });
+    });
+    var paresResumoDupla = [];
+    ciclosResumoPorId.forEach(function (c) {
+      if (/-E2$/.test(c.id)) return;
+      var entrega2Resumo = ciclosResumoPorId.get(c.id + '-E2');
+      if (entrega2Resumo) {
+        paresResumoDupla.push({ baseId: c.id, base: c, entrega2: entrega2Resumo });
+      }
+    });
+    var viagensResumoAmarraveis = Array.from(viagensMap.values()).map(function (v) {
+      return {
+        id: v.id, frota: normFrota(v.frota), motorista: normNome(v.motorista),
+        horarioMs: v.horarioMs, correcao: v.correcao,
+        duasEntregas: v.duasEntregas, duasEntregasConflito: v.duasEntregasConflito
+      };
+    });
+    var duplasMotoristaResumo = amarrarDuplasMotorista(
+      viagensResumoAmarraveis, paresResumoDupla);
     var totalPaletes = 0;
     var totalLancadas = 0;
     var totalCorrecoes = 0;
+    var totalDuplasMotorista = 0;
     var paletesPorModelo = {};
     var viagensDetalhe = [];
     viagensMap.forEach(function (v) {
@@ -1369,13 +1508,30 @@
         if (modelo) paletesPorModelo[modelo] = (paletesPorModelo[modelo] || 0) + (Number(item.paletes) || 0);
       });
       var nomeResolvido = resolver(v.motorista, v.frota);
+      var duplaMotorista = duplasMotoristaResumo.get(v.id) || null;
+      var viagensDaCarga = duplaMotorista ? 2 : 1;
+      if (duplaMotorista) totalDuplasMotorista += 1;
       var d = ensure(nomeResolvido, v.frota);
-      if (d) { d.viagens += 1; d.paletes += v.paletes; if (v.correcao) d.correcoes += 1; }
+      if (d) { d.viagens += viagensDaCarga; d.paletes += v.paletes; if (v.correcao) d.correcoes += 1; }
       viagensDetalhe.push({
         id: v.id, motorista: nomeResolvido, frota: normFrota(v.frota),
         paletes: v.paletes, correcao: Boolean(v.correcao), apoio: false,
+        duplaMotorista: Boolean(duplaMotorista), ordemEntrega: duplaMotorista ? 1 : 0,
         horarioMs: v.horarioMs, itens: v.itens || []
       });
+      if (duplaMotorista) {
+        viagensDetalhe.push({
+          id: v.id + ':entrega2-motorista', viagemOperadorId: v.id,
+          cicloId: duplaMotorista.par.entrega2.id,
+          motorista: nomeResolvido, frota: normFrota(v.frota),
+          paletes: 0, correcao: false, apoio: false,
+          duplaMotorista: true, ordemEntrega: 2,
+          horarioMs: duplaMotorista.par.entrega2.inicioMs !== null &&
+            duplaMotorista.par.entrega2.inicioMs !== undefined
+            ? duplaMotorista.par.entrega2.inicioMs : v.horarioMs,
+          itens: []
+        });
+      }
     });
     apoioCiclos.forEach(function (c) {
       var nomeResolvido = resolver(c.motorista, c.frota);
@@ -1390,10 +1546,11 @@
       });
     });
     return {
-      totalViagens: viagensMap.size + apoioCiclos.length,
+      totalViagens: viagensMap.size + totalDuplasMotorista + apoioCiclos.length,
       totalLancadas: totalLancadas,
       totalCorrecoes: totalCorrecoes,
       totalApoio: apoioCiclos.length,
+      totalDuplasMotorista: totalDuplasMotorista,
       totalPaletes: totalPaletes,
       paletesPorModelo: paletesPorModelo,
       viagens: viagensDetalhe,
