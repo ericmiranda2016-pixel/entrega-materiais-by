@@ -218,7 +218,7 @@ create table if not exists public.ciclos_viagens (
 create table if not exists public.config_frota (
   chave text primary key,                  -- [código]
   valor text,                              -- [código]
-  atualizado_em text                       -- [código] ISO; tipo [inferido]
+  atualizado_em timestamptz                -- [confirmado produção] token CAS: timestamp ISO c/ microssegundos, sem sufixo
 );
 
 -- ---------------------------------------------------------------------

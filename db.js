@@ -840,12 +840,49 @@ const DB = (() => {
   // lida; se outro aparelho gravou no meio, 0 linhas -> relê, reaplica
   // a mesma intenção (adicionar/remover/estornar/mesclar) sobre a lista
   // nova e tenta de novo. Erro de leitura ABORTA (nunca grava lista
-  // vazia por cima). atualizado_em vira token único por escrita
-  // (ISO#aleatório, coluna é texto) para o CAS não casar por acidente
-  // com escrita da versão antiga do app no mesmo milissegundo.
+  // vazia por cima). atualizado_em vira token único por escrita para
+  // o CAS não casar por acidente com outra escrita no mesmo
+  // milissegundo. ATENÇÃO: em produção a coluna é timestamptz (não
+  // texto) — token com sufixo (ISO#aleatório) é REJEITADO pelo banco
+  // e derrubava toda escrita CAS (finalizar lote, correções,
+  // governança, confirmações, reserva AVULSO). O token é um
+  // timestamp ISO válido com 6 dígitos fracionários: milissegundos
+  // reais + microssegundos aleatórios (crypto), com monotonicidade
+  // local — neste aparelho o token nunca repete nem volta, mesmo em
+  // escritas rápidas no mesmo milissegundo ou relógio atrasado.
   // =========================================================================
+  let ultimoTokenConfigMicros = 0;
   function novoTokenConfig() {
-    return `${new Date().toISOString()}#${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+    let microsAleatorios;
+    try {
+      const sorteio = new Uint32Array(1);
+      crypto.getRandomValues(sorteio);
+      microsAleatorios = sorteio[0] % 1000;
+    } catch (_) {
+      microsAleatorios = Math.floor(Math.random() * 1000);
+    }
+    // Microssegundos desde a epoch (~1,7e15) cabem exatos em Number.
+    let micros = Date.now() * 1000 + microsAleatorios;
+    if (micros <= ultimoTokenConfigMicros) micros = ultimoTokenConfigMicros + 1;
+    ultimoTokenConfigMicros = micros;
+    const milissegundos = Math.floor(micros / 1000);
+    const restoMicros = String(micros % 1000).padStart(3, '0');
+    return `${new Date(milissegundos).toISOString().slice(0, -1)}${restoMicros}Z`;
+  }
+  // Versão lida do banco para o filtro CAS: aceita os formatos
+  // antigos já gravados (ISO com milissegundos, com microssegundos,
+  // com Z ou offset +00:00 devolvido pelo PostgREST) usando o valor
+  // como veio — o Postgres compara o instante, não o texto. Token
+  // legado com sufixo #aleatório (versão que errava) é reduzido ao
+  // timestamp base, senão o filtro nem converte para timestamptz.
+  // Retorna null para versão ausente/vazia (filtro is.null; vazio
+  // não existe em timestamptz e eq. vazio também não converte).
+  function versaoConfigParaFiltro(versao) {
+    if (versao === null || versao === undefined) return null;
+    const texto = String(versao).trim();
+    if (!texto) return null;
+    const base = texto.split('#')[0].trim();
+    return base || null;
   }
   async function lerConfigFrotaChave(chave) {
     const rows = await restRequest(
@@ -916,10 +953,10 @@ const DB = (() => {
           body
         });
       } else {
-        const versao = leitura.atualizadoEm;
-        const filtroVersao = (versao === null || versao === undefined || String(versao) === '')
-          ? 'or=(atualizado_em.is.null,atualizado_em.eq.)'
-          : `atualizado_em=eq.${encodeURIComponent(String(versao))}`;
+        const versao = versaoConfigParaFiltro(leitura.atualizadoEm);
+        const filtroVersao = versao === null
+          ? 'atualizado_em=is.null'
+          : `atualizado_em=eq.${encodeURIComponent(versao)}`;
         gravadas = await restRequest(
           `config_frota?chave=eq.${encodeURIComponent(chave)}&${filtroVersao}`,
           {
