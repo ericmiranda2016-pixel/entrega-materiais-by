@@ -60,6 +60,27 @@ const DB = (() => {
   const RELATORIOS_TURNO_CACHE_KEY = 'Relatorios_Turno';
   const MOTORISTA_EVENTOS_CACHE_KEY = 'Motorista_Turno_Eventos';
   const AVARIAS_CACHE_KEY = 'Avarias_Turno';
+  const CACHE_OWNER_KEY = 'byd_cache_owner_v1';
+  // Cache operacional pertence a uma identidade (matricula+perfil+
+  // turno vinculado). Trocar de usuario no mesmo aparelho NAO pode
+  // reaproveitar snapshot/cache do anterior (ex.: admin -> motorista
+  // enxergando usuarios/apontamentos completos offline). A fila
+  // offline fica: cada item roda como quem enfileirou (_queuedSession)
+  // e apagar perderia acao ja feita. Verificador offline e tema/som
+  // tambem ficam (sao do aparelho, nao da operacao).
+  const OPERATIONAL_CACHE_KEYS = [
+    CACHE_KEY, RECORD_CACHE_KEY, ADMIN_CACHE_KEY, USER_CACHE_KEY,
+    RESOURCE_CACHE_KEY, MODEL_CACHE_KEY, LOT_CACHE_KEY, LOCAL_LOTS_KEY,
+    LEGACY_LOTS_KEY, LOT_PROGRESS_KEY, SHIFT_CONTROL_CACHE_KEY,
+    FROTAS_PATIO_CACHE_KEY, CICLOS_VIAGENS_CACHE_KEY, CONFIG_FROTA_CACHE_KEY,
+    ENTRADAS_ESTOQUE_CACHE_KEY, ESTOQUE_SALDO_CACHE_KEY,
+    PASSAGENS_TURNO_CACHE_KEY, RELATORIOS_TURNO_CACHE_KEY,
+    MOTORISTA_EVENTOS_CACHE_KEY, AVARIAS_CACHE_KEY,
+    'byd_operator', 'byd_shift', 'byd_selected_lot_v1',
+    'byd_trip_draft_v1', 'byd_ui_governance_v1',
+    'byd_relatorio_complemento_v1', 'byd_estoque_handover_v1',
+    'byd_dupla_entrega', 'byd_modo_apoio'
+  ];
 
   const ALLOWED_ROLES = ['ADMIN_GERAL', 'COORDENADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'OPERADOR', 'MOTORISTA', 'ESTOQUISTA'];
 
@@ -233,6 +254,34 @@ const DB = (() => {
 
   function setQueue(queue) {
     localStorage.setItem(QUEUE_KEY, JSON.stringify(Array.isArray(queue) ? queue : []));
+  }
+
+  function cacheOwnerIdentity(session) {
+    if (!session || !String(session.Matricula || '').trim()) return '';
+    return [
+      String(session.Matricula).trim(),
+      String(session.Perfil || '').trim().toUpperCase(),
+      String(session.Turno_Vinculado || session.Turno || '').trim()
+    ].join('|');
+  }
+  function clearOperationalCaches() {
+    OPERATIONAL_CACHE_KEYS.forEach((key) => {
+      try { localStorage.removeItem(key); } catch (_) {}
+    });
+    try { localStorage.removeItem(CACHE_OWNER_KEY); } catch (_) {}
+    lastFullSnapshot = null;
+    snapshotGeneration += 1;
+    pendingRealtimeTables.clear();
+    pendingRealtimePayloads.clear();
+    pendingFullSync = false;
+  }
+  function reconcileCacheOwner(session) {
+    const identity = cacheOwnerIdentity(session);
+    if (!identity) return;
+    let owner = '';
+    try { owner = String(localStorage.getItem(CACHE_OWNER_KEY) || ''); } catch (_) {}
+    if (owner !== identity) clearOperationalCaches();
+    try { localStorage.setItem(CACHE_OWNER_KEY, identity); } catch (_) {}
   }
 
   function getCachedEntradas() {
@@ -645,34 +694,47 @@ const DB = (() => {
       }
       return cacheConfig[chave];
     };
+    const parseListaConfig = (item) => {
+      const parsed = JSON.parse(item.valor);
+      // JSON valido de tipo errado ({}, "x", 123) nao e lista vazia:
+      // tratar como ilegivel e manter a ultima lista conhecida, em
+      // vez de zerar finalizados/correcoes no snapshot e no cache.
+      if (!Array.isArray(parsed)) throw new Error(`config_frota ${item.chave} nao e lista`);
+      return parsed;
+    };
     (Array.isArray(rows) ? rows : []).forEach((item) => {
       if (item.chave === 'governanca_turnos') {
-        try { base.governanca = JSON.parse(item.valor); }
-        catch (_) { if (doCache('governanca')) base.governanca = doCache('governanca'); }
+        try {
+          const parsed = JSON.parse(item.valor);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('governanca_turnos nao e objeto');
+          }
+          base.governanca = parsed;
+        } catch (_) { if (doCache('governanca')) base.governanca = doCache('governanca'); }
         return;
       }
       if (item.chave === 'correcoes_conferencia') {
-        try { base.correcoes_conferencia = window.Util.normalizarCorrecoes(JSON.parse(item.valor)); }
+        try { base.correcoes_conferencia = window.Util.normalizarCorrecoes(parseListaConfig(item)); }
         catch (_) { base.correcoes_conferencia = window.Util.normalizarCorrecoes(doCache('correcoes_conferencia')); }
         return;
       }
       if (item.chave === 'confirmacoes_sem_ciclo') {
-        try { base.confirmacoes_sem_ciclo = window.Util.normalizarConfirmacoesSemCiclo(JSON.parse(item.valor)); }
+        try { base.confirmacoes_sem_ciclo = window.Util.normalizarConfirmacoesSemCiclo(parseListaConfig(item)); }
         catch (_) { base.confirmacoes_sem_ciclo = window.Util.normalizarConfirmacoesSemCiclo(doCache('confirmacoes_sem_ciclo')); }
         return;
       }
       if (item.chave === 'confirmacoes_dupla_sem_ciclo') {
-        try { base.confirmacoes_dupla_sem_ciclo = window.Util.normalizarConfirmacoesDuplaSemCiclo(JSON.parse(item.valor)); }
+        try { base.confirmacoes_dupla_sem_ciclo = window.Util.normalizarConfirmacoesDuplaSemCiclo(parseListaConfig(item)); }
         catch (_) { base.confirmacoes_dupla_sem_ciclo = window.Util.normalizarConfirmacoesDuplaSemCiclo(doCache('confirmacoes_dupla_sem_ciclo')); }
         return;
       }
       if (item.chave === 'lotes_finalizados') {
-        try { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(JSON.parse(item.valor)); }
+        try { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(parseListaConfig(item)); }
         catch (_) { base.lotes_finalizados = window.Util.normalizarLotesFinalizados(doCache('lotes_finalizados')); }
         return;
       }
       if (item.chave === 'materiais_finalizados') {
-        try { base.materiais_finalizados = window.Util.normalizarMateriaisFinalizados(JSON.parse(item.valor)); }
+        try { base.materiais_finalizados = window.Util.normalizarMateriaisFinalizados(parseListaConfig(item)); }
         catch (_) { base.materiais_finalizados = window.Util.normalizarMateriaisFinalizados(doCache('materiais_finalizados')); }
         return;
       }
@@ -702,14 +764,34 @@ const DB = (() => {
   function getCachedConfigFrota() {
     try {
       const saved = JSON.parse(localStorage.getItem(CONFIG_FROTA_CACHE_KEY) || 'null');
-      return {
+      const base = {
         ...defaultConfigFrota(),
-        ...(saved && typeof saved === 'object' ? saved : {})
+        ...(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {})
       };
+      // Cache gravado por versao antiga/corrompido: lista com tipo
+      // errado volta ao padrao vazio em vez de quebrar/mentir na tela.
+      ['correcoes_conferencia', 'confirmacoes_sem_ciclo',
+        'confirmacoes_dupla_sem_ciclo', 'lotes_finalizados',
+        'materiais_finalizados'].forEach((chave) => {
+        if (!Array.isArray(base[chave])) base[chave] = [];
+      });
+      if (base.governanca && (typeof base.governanca !== 'object' || Array.isArray(base.governanca))) {
+        delete base.governanca;
+      }
+      return base;
     } catch (_) {
       return defaultConfigFrota();
     }
   }
+
+  // Estoquista precisa enxergar lotes/materiais finalizados (tela do
+  // Estoque), mas nao correcoes/governanca: busca so as chaves de
+  // finalizados+metas. Sem isso a tela dele usava cache velho/vazio
+  // e mostrava finalizado como pendente (pacote 5 auditoria).
+  const CONFIG_FROTA_ESTOQUISTA_QUERY =
+    'config_frota?select=chave,valor&chave=in.(lotes_finalizados,materiais_finalizados,' +
+    'meta_viagens_turno,meta_viagens_turno_a,meta_viagens_turno_b,meta_viagens_turno_c,' +
+    'meta_viagens_dia,meta_viagens_dia_a,meta_viagens_dia_b,meta_viagens_dia_c)';
 
   // =========================================================================
   // config_frota sem lost update (pacote 5, sem migração): as listas
@@ -749,7 +831,16 @@ const DB = (() => {
       return padrao;
     }
     try {
-      return JSON.parse(valorRaw);
+      const parsed = JSON.parse(valorRaw);
+      const tipoEsperadoOk = Array.isArray(padrao)
+        ? Array.isArray(parsed)
+        : (padrao && typeof padrao === 'object'
+          ? Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+          : true);
+      if (!tipoEsperadoOk) {
+        throw new Error(`config_frota ${chave} com tipo invalido`);
+      }
+      return parsed;
     } catch (_) {
       // Fail-closed: JSON ilegível bloqueia a escrita/lançamento em
       // vez de tratar como lista vazia. 503 = transitório para a fila
@@ -885,6 +976,7 @@ const DB = (() => {
       return normalized;
     }
     guestSession = null;
+    reconcileCacheOwner(normalized);
     localStorage.setItem(SESSION_KEY, JSON.stringify(normalized));
     sessionStorage.removeItem(LEGACY_SESSION_KEY);
     return normalized;
@@ -896,6 +988,11 @@ const DB = (() => {
   // gestão), sem matrícula/PIN. As negações de escrita são as do perfil:
   // sendOrQueue/executeSupabaseWrite barram COORDENADOR antes da fila.
   function startGuestCoordinatorSession() {
+    lastFullSnapshot = null;
+    snapshotGeneration += 1;
+    // Cache baixado pela visao convidada nao pertence a sessao real
+    // salva: marca dono invalido para o proximo login limpar.
+    try { localStorage.setItem(CACHE_OWNER_KEY, 'guest-coordenador'); } catch (_) {}
     guestSession = normalizeSession({
       Matricula: '',
       Nome: 'Coordenador',
@@ -913,13 +1010,17 @@ const DB = (() => {
 
   function clearSession() {
     stopRealtime();
-    // Sair da visão convidada não apaga a sessão real do aparelho.
+    // Sair da visão convidada não apaga a sessão real do aparelho,
+    // mas o snapshot/cache que a visao convidada baixou nao fica
+    // para o proximo usuario do aparelho.
     if (guestSession) {
       guestSession = null;
+      clearOperationalCaches();
       return;
     }
     localStorage.removeItem(SESSION_KEY);
     sessionStorage.removeItem(LEGACY_SESSION_KEY);
+    clearOperationalCaches();
   }
 
   function getAdminCache() {
@@ -1285,6 +1386,22 @@ const DB = (() => {
     const texto = String(valor === null || valor === undefined ? '' : valor).trim();
     if (!window.Util.isDataIsoValida(texto)) {
       throw apiError(`${rotulo} inválida.`, 'INVALID_INPUT');
+    }
+    return texto;
+  }
+
+  // Data operacional de correcao/relatorio/passagem: janela da
+  // retencao (14 dias) ate amanha (Turno C/relogio). Data arbitraria
+  // antiga/futura gravava fechamento/correcao fora da operacao e
+  // sumia das leituras (janela curta) sem ninguem ver.
+  function assertDataOperacionalJanela(valor, rotulo) {
+    const texto = assertDataIsoValida(valor, rotulo);
+    const min = dateDaysAgoStr(14);
+    const maxDate = new Date(); maxDate.setDate(maxDate.getDate() + 1);
+    const pad = (n) => String(n).padStart(2, '0');
+    const max = `${maxDate.getFullYear()}-${pad(maxDate.getMonth() + 1)}-${pad(maxDate.getDate())}`;
+    if (texto < min || texto > max) {
+      throw apiError(`${rotulo} fora da janela operacional (ultimos 14 dias). Confira a data.`, 'INVALID_INPUT');
     }
     return texto;
   }
@@ -3751,7 +3868,7 @@ const DB = (() => {
           throw apiError('ID de correção inválido.', 'INVALID_INPUT');
         }
         const turno = assertTurnoDaSessao(session, payload.Turno);
-        const dataRef = assertDataIsoValida(
+        const dataRef = assertDataOperacionalJanela(
           assertTextoObrigatorio(payload.Data_Ref, 'A data da correção'), 'Data da correção');
         const dataHora = assertTimestampValido(
           assertTextoObrigatorio(payload.DataHora, 'O horário do ciclo'), 'Horário do ciclo');
@@ -3794,7 +3911,7 @@ const DB = (() => {
         );
         const viagemId = assertTextoObrigatorio(payload.ID_Viagem, 'O ID da viagem');
         const turno = assertTurnoDaSessao(session, payload.Turno);
-        const dataRef = assertDataIsoValida(
+        const dataRef = assertDataOperacionalJanela(
           assertTextoObrigatorio(payload.Data_Ref, 'A data da viagem'), 'Data da viagem');
         const frota = assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase();
         const motorista = assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase();
@@ -3860,7 +3977,7 @@ const DB = (() => {
           throw apiError('Grupo da dupla inválido.', 'INVALID_INPUT');
         }
         const turno = assertTurnoDaSessao(session, payload.Turno);
-        const dataRef = assertDataIsoValida(
+        const dataRef = assertDataOperacionalJanela(
           assertTextoObrigatorio(payload.Data_Ref, 'A data da dupla'), 'Data da dupla');
         const frota = assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase();
         const motorista = assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase();
@@ -4272,6 +4389,9 @@ const DB = (() => {
           const resultadoEstorno = await atualizarCorrecoesConfig((atual) => {
             const alvo = atual.find((c) => String(c.id) === idApontamento);
             if (!alvo) throw apiError('Correção não encontrada.', 'NOT_FOUND');
+            if (!isAdmin && turnKey(alvo.turno) !== turnKey(session.Turno_Vinculado)) {
+              throw apiError('Você só pode estornar correção do seu próprio turno.', 'FORBIDDEN');
+            }
             if (String(alvo.status || '').toUpperCase() === 'ESTORNADO') {
               return {
                 gravar: false,
@@ -4327,6 +4447,7 @@ const DB = (() => {
           payload.Modelo_Base, assertTextoObrigatorio(payload.Nome_Lote, 'O lote')
         );
         if (!canonico) throw apiError('Informe o modelo e o codigo do lote.', 'INVALID_INPUT');
+        const turnoFinalizarLote = assertTurnoDaSessao(session, payload.Turno);
         // CAS (pacote 5): finalizar/reabrir reaplica sobre a lista
         // fresca; leitura com erro aborta em vez de gravar [].
         const resultado = await atualizarConfigFrota('lotes_finalizados', [], (atualBruto) => {
@@ -4336,13 +4457,22 @@ const DB = (() => {
             ? window.Util.mesclarLoteFinalizado(listaFin, {
               modelo: canonico.modeloBase,
               nome: canonico.nome,
-              turno: String(payload.Turno || session.Turno_Vinculado || ''),
+              turno: turnoFinalizarLote,
               finalizadoPor: String(session.Nome || ''),
               matriculaFinalizadoPor: String(session.Matricula || ''),
               finalizadoEm: new Date().toISOString(),
               saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0)
             })
-            : window.Util.removerLoteFinalizado(listaFin, canonico.modeloBase, canonico.nome);
+            : (() => {
+              const existenteFin = listaFin.find((f) =>
+                window.Util.chaveLote(f.modelo, f.nome) ===
+                window.Util.chaveLote(canonico.modeloBase, canonico.nome));
+              if (existenteFin && !isAdmin && turnKey(existenteFin.turno) &&
+                  turnKey(existenteFin.turno) !== turnKey(session.Turno_Vinculado)) {
+                throw apiError('Você só pode reabrir lote finalizado do seu próprio turno.', 'FORBIDDEN');
+              }
+              return window.Util.removerLoteFinalizado(listaFin, canonico.modeloBase, canonico.nome);
+            })();
           const mudou = payload.action === 'finalizar_lote' ? r.adicionado : r.removido;
           return {
             valor: r.lista.slice(-500),
@@ -4373,6 +4503,7 @@ const DB = (() => {
         );
         if (!canonicoMat) throw apiError('Informe o modelo e o codigo do lote.', 'INVALID_INPUT');
         const componenteMat = assertTextoObrigatorio(payload.Componente, 'O material');
+        const turnoFinalizarMaterial = assertTurnoDaSessao(session, payload.Turno);
         // CAS (pacote 5), igual finalizar lote.
         const resultadoMat = await atualizarConfigFrota('materiais_finalizados', [], (atualBruto) => {
           const listaMat = window.Util.normalizarMateriaisFinalizados(
@@ -4382,15 +4513,24 @@ const DB = (() => {
               modelo: canonicoMat.modeloBase,
               nome: canonicoMat.nome,
               componente: componenteMat,
-              turno: String(payload.Turno || session.Turno_Vinculado || ''),
+              turno: turnoFinalizarMaterial,
               finalizadoPor: String(session.Nome || ''),
               matriculaFinalizadoPor: String(session.Matricula || ''),
               finalizadoEm: new Date().toISOString(),
               saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0),
               emEstoque: Number(payload.Em_Estoque) || 0
             })
-            : window.Util.removerMaterialFinalizado(
-              listaMat, canonicoMat.modeloBase, canonicoMat.nome, componenteMat);
+            : (() => {
+              const existenteMat = listaMat.find((f) =>
+                window.Util.chaveComponenteLote(f.modelo, f.nome, f.componente) ===
+                window.Util.chaveComponenteLote(canonicoMat.modeloBase, canonicoMat.nome, componenteMat));
+              if (existenteMat && !isAdmin && turnKey(existenteMat.turno) &&
+                  turnKey(existenteMat.turno) !== turnKey(session.Turno_Vinculado)) {
+                throw apiError('Você só pode reabrir material finalizado do seu próprio turno.', 'FORBIDDEN');
+              }
+              return window.Util.removerMaterialFinalizado(
+                listaMat, canonicoMat.modeloBase, canonicoMat.nome, componenteMat);
+            })();
           const mudou = payload.action === 'finalizar_material' ? r.adicionado : r.removido;
           return {
             valor: r.lista.slice(-1000),
@@ -4812,7 +4952,7 @@ const DB = (() => {
         const turnoDestino = normalizeShiftForSql(payload.Turno_Destino || '');
         const lotes = Array.isArray(payload.Lotes) ? payload.Lotes : [];
         const pendencias = Array.isArray(payload.Pendencias) ? payload.Pendencias : [];
-        assertDataIsoValida(dataOperacional, 'Data operacional da passagem');
+        assertDataOperacionalJanela(dataOperacional, 'Data operacional da passagem');
         if (!turnoOrigem || !turnoDestino) {
           throw apiError('Turno de origem e de destino devem ser específicos (A, B ou C).', 'INVALID_INPUT');
         }
@@ -4823,40 +4963,67 @@ const DB = (() => {
           throw apiError('Você só pode passar o seu próprio turno.', 'FORBIDDEN');
         }
         const actor = `${session.Nome} (${session.Matricula})`;
-        // Uma passagem ativa por (data_operacional, turno_origem): gerar de
-        // novo enquanto há uma pendente ATUALIZA a foto (mesmo número) em
-        // vez de duplicar ou bloquear — apertar cedo não trava o fechamento.
-        const existing = await restRequest(
-          `passagens_turno?select=id,gerado_em&data_operacional=eq.${encodeURIComponent(dataOperacional)}&turno_origem=eq.${encodeURIComponent(turnoOrigem)}&confirmado_em=is.null&order=gerado_em.desc&limit=1`
-        );
-        if (Array.isArray(existing) && existing.length) {
-          const updated = await restRequest(`passagens_turno?id=eq.${existing[0].id}`, {
-            method: 'PATCH',
-            headers: { Prefer: 'return=representation' },
-            body: {
-              turno_destino: turnoDestino,
-              lotes,
-              pendencias,
-              gerado_por: actor
-            }
-          });
-          const row = Array.isArray(updated) && updated.length ? updated[0] : null;
-          return { ok: true, updated: true, mensagem: 'Passagem atualizada no banco.', passagem: row ? mapPassagemTurnoRow(row) : null };
+        if ((payload.Lotes !== undefined && !Array.isArray(payload.Lotes)) ||
+            (payload.Pendencias !== undefined && !Array.isArray(payload.Pendencias)) ||
+            lotes.length > 500 || pendencias.length > 500) {
+          throw apiError('Foto da passagem invalida ou grande demais.', 'INVALID_INPUT');
         }
-        const created = await restRequest('passagens_turno', {
-          method: 'POST',
-          headers: { Prefer: 'return=representation' },
-          body: {
-            data_operacional: dataOperacional,
-            turno_origem: turnoOrigem,
-            turno_destino: turnoDestino,
-            lotes,
-            pendencias,
-            gerado_por: actor
+        // Uma passagem ativa por (data_operacional, turno_origem): gerar de
+        // novo enquanto ha uma pendente ATUALIZA a foto (mesmo numero).
+        // CAS (pacote 5 auditoria): PATCH so na linha ainda pendente e
+        // com o gerado_em lido; confirmar/atualizar em outro aparelho
+        // no meio nao e sobrescrito — rele e reaplica ou cria nova.
+        for (let tentativa = 0; tentativa < 4; tentativa += 1) {
+          const existing = await restRequest(
+            `passagens_turno?select=*&data_operacional=eq.${encodeURIComponent(dataOperacional)}&turno_origem=eq.${encodeURIComponent(turnoOrigem)}&confirmado_em=is.null&order=gerado_em.desc&limit=1`
+          );
+          const pendente = Array.isArray(existing) && existing.length ? existing[0] : null;
+          if (pendente) {
+            const filtroGerado = pendente.gerado_em
+              ? `&gerado_em=eq.${encodeURIComponent(String(pendente.gerado_em))}` : '';
+            const updated = await restRequest(
+              `passagens_turno?id=eq.${encodeURIComponent(String(pendente.id))}&confirmado_em=is.null${filtroGerado}`, {
+                method: 'PATCH',
+                headers: { Prefer: 'return=representation' },
+                body: {
+                  turno_destino: turnoDestino,
+                  lotes,
+                  pendencias,
+                  gerado_por: actor,
+                  gerado_em: new Date().toISOString()
+                }
+              });
+            const row = Array.isArray(updated) && updated.length ? updated[0] : null;
+            if (row) {
+              return { ok: true, updated: true, mensagem: 'Passagem atualizada no banco.', passagem: mapPassagemTurnoRow(row) };
+            }
+            continue; // perdeu a corrida: rele (confirmada -> cria nova)
           }
-        });
-        const row = Array.isArray(created) && created.length ? created[0] : null;
-        return { ok: true, mensagem: 'Passagem registrada no banco.', passagem: row ? mapPassagemTurnoRow(row) : null };
+          try {
+            const created = await restRequest('passagens_turno', {
+              method: 'POST',
+              headers: { Prefer: 'return=representation' },
+              body: {
+                data_operacional: dataOperacional,
+                turno_origem: turnoOrigem,
+                turno_destino: turnoDestino,
+                lotes,
+                pendencias,
+                gerado_por: actor,
+                gerado_em: new Date().toISOString()
+              }
+            });
+            const row = Array.isArray(created) && created.length ? created[0] : null;
+            return { ok: true, mensagem: 'Passagem registrada no banco.', passagem: row ? mapPassagemTurnoRow(row) : null };
+          } catch (err) {
+            // Unique de pendente (se existir) / corrida: rele e atualiza.
+            if (tentativa < 3 && /duplicate|unique/i.test(String(err.message || ''))) continue;
+            throw err;
+          }
+        }
+        const conflito = apiError('Outra pessoa esta atualizando a passagem ao mesmo tempo. Tente de novo.', 'SERVER_ERROR');
+        conflito.status = 503;
+        throw conflito;
       }
 
       if (payload.action === 'confirmar_passagem_turno') {
@@ -4872,19 +5039,35 @@ const DB = (() => {
         const found = await restRequest(`passagens_turno?select=*&id=eq.${passagemId}&limit=1`);
         const current = Array.isArray(found) && found.length ? found[0] : null;
         if (!current) throw apiError('Passagem não encontrada.', 'NOT_FOUND');
-        if (current.confirmado_em) {
-          throw apiError('Esta passagem já foi confirmada.', 'INVALID_INPUT');
-        }
         if (!isAdmin && turnKey(current.turno_destino) !== turnKey(session.Turno_Vinculado)) {
           throw apiError('Você só pode confirmar passagens do seu próprio turno.', 'FORBIDDEN');
         }
+        if (current.confirmado_em) {
+          return { ok: true, jaConfirmada: true, mensagem: 'Recebimento ja estava confirmado.', passagem_id: passagemId };
+        }
         const actor = `${session.Nome} (${session.Matricula})`;
-        await restRequest(`passagens_turno?id=eq.${passagemId}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: { confirmado_por: actor, confirmado_em: new Date().toISOString() }
-        });
-        return { ok: true, mensagem: 'Recebimento confirmado.', passagem_id: passagemId };
+        // CAS: so confirma se continuar pendente e com a foto lida
+        // (gerado_em). Dois aparelhos confirmando: um grava, o outro
+        // recebe jaConfirmada sem sobrescrever confirmado_por/em.
+        const filtroGerado = current.gerado_em
+          ? `&gerado_em=eq.${encodeURIComponent(String(current.gerado_em))}` : '';
+        const updated = await restRequest(
+          `passagens_turno?id=eq.${passagemId}&confirmado_em=is.null${filtroGerado}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: { confirmado_por: actor, confirmado_em: new Date().toISOString() }
+          });
+        if (Array.isArray(updated) && updated.length) {
+          return { ok: true, mensagem: 'Recebimento confirmado.', passagem_id: passagemId };
+        }
+        const againRows = await restRequest(`passagens_turno?select=*&id=eq.${passagemId}&limit=1`);
+        const again = Array.isArray(againRows) && againRows.length ? againRows[0] : null;
+        if (again && again.confirmado_em) {
+          return { ok: true, jaConfirmada: true, mensagem: 'Recebimento ja estava confirmado.', passagem_id: passagemId };
+        }
+        const conflito = apiError('A passagem foi atualizada em outro aparelho. Confira a foto nova antes de confirmar.', 'SERVER_ERROR');
+        conflito.status = 503;
+        throw conflito;
       }
 
       if (payload.action === 'gravar_relatorio_turno') {
@@ -4896,14 +5079,14 @@ const DB = (() => {
         const dataOperacional = String(payload.Data_Operacional || payload.data_operacional || '').trim();
         const chaveTurnoRelatorio = turnKey(payload.Turno || payload.turno || '');
         const resumo = String(payload.Resumo || payload.resumo || '').trim();
-        assertDataIsoValida(dataOperacional, 'Data operacional');
+        assertDataOperacionalJanela(dataOperacional, 'Data operacional');
         if (!['A', 'B', 'C'].includes(chaveTurnoRelatorio)) {
           throw apiError('Selecione um turno específico antes de finalizar.', 'INVALID_INPUT');
         }
         if (!resumo) {
           throw apiError('Resumo do relatório vazio.', 'INVALID_INPUT');
         }
-        const turno = normalizeShiftForSql(payload.Turno || payload.turno);
+        const turno = assertTurnoDaSessao(session, payload.Turno || payload.turno);
         const actor = `${session.Nome} (${session.Matricula})`; // auditoria 11/12: getCurrentActor não existia
         const query = `relatorios_turno?select=*&data_operacional=eq.${encodeURIComponent(dataOperacional)}&turno=eq.${encodeURIComponent(turno)}&limit=1`;
         const existing = await restRequest(query);
@@ -5013,8 +5196,14 @@ const DB = (() => {
   }
 
   function getQueueErrors() {
+    const session = getSession();
+    const minhaMatricula = String(session?.Matricula || '');
+    const isAdmin = String(session?.Perfil || '').toUpperCase() === 'ADMIN_GERAL';
     return getQueue()
       .filter((item) => item && item._queueError)
+      // Erro de outro usuario do aparelho nao vaza para quem logou
+      // depois (fila em si fica para o dono enviar).
+      .filter((item) => isAdmin || !item._queuedBy || String(item._queuedBy) === minhaMatricula)
       .map((item) => ({
         action: item.action || '',
         code: item._queueErrorCode || 'SERVER_ERROR',
@@ -5030,7 +5219,11 @@ const DB = (() => {
   // Devolve quantos saíram. Itens pendentes normais ficam.
   function clearQueueErrors() {
     const queue = getQueue();
-    const remaining = queue.filter((item) => !(item && item._queueError));
+    const session = getSession();
+    const minhaMatricula = String(session?.Matricula || '');
+    const isAdmin = String(session?.Perfil || '').toUpperCase() === 'ADMIN_GERAL';
+    const remaining = queue.filter((item) => !(item && item._queueError &&
+      (isAdmin || !item._queuedBy || String(item._queuedBy) === minhaMatricula)));
     setQueue(remaining);
     return queue.length - remaining.length;
   }
@@ -5671,8 +5864,8 @@ const DB = (() => {
             isEstoquista ? null : restRequest('frotas_patio?select=*&order=frota.asc')),
           fetchSlice('ciclos_viagens', !isEstoquista,
             isEstoquista ? null : restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=inicio_carregamento.desc&limit=300`)),
-          fetchSlice('config_frota', !isEstoquista,
-            isEstoquista ? null : restRequest('config_frota?select=*')),
+          fetchSlice('config_frota', true,
+            restRequest(isEstoquista ? CONFIG_FROTA_ESTOQUISTA_QUERY : 'config_frota?select=*')),
           fetchSlice('entradas_estoque', !isDriver,
             isDriver ? null : restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200')),
           fetchSlice('estoque_saldo', !isDriver,
@@ -6061,8 +6254,8 @@ const DB = (() => {
         break;
       }
       case 'config_frota': {
-        if (ctx.isEstoquista) return snap;
-        const data = await restRequest('config_frota?select=*');
+        const data = await restRequest(
+          ctx.isEstoquista ? CONFIG_FROTA_ESTOQUISTA_QUERY : 'config_frota?select=*');
         if (!Array.isArray(data)) throw new Error('A6: config_frota inválida');
         const rows = parseConfigFrotaRows(data);
         cacheSeAtual(CONFIG_FROTA_CACHE_KEY, JSON.stringify(rows));
@@ -6260,11 +6453,14 @@ const DB = (() => {
     const baseSnapshot = lastFullSnapshot;
     // Cada fatia falha sozinha: erro mantém snapshot/cache bons e
     // marca parcial, em vez de descartar a outra fatia que deu certo.
-    const [entradasSlice, saldoSlice] = await Promise.all([
+    const [entradasSlice, saldoSlice, configSlice] = await Promise.all([
       restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200')
         .then((data) => ({ ok: Array.isArray(data), data }))
         .catch(() => ({ ok: false, data: null })),
       restRequest('estoque_saldo?select=*&order=nome_lote.asc')
+        .then((data) => ({ ok: Array.isArray(data), data }))
+        .catch(() => ({ ok: false, data: null })),
+      restRequest(ctx.isEstoquista ? CONFIG_FROTA_ESTOQUISTA_QUERY : 'config_frota?select=*')
         .then((data) => ({ ok: Array.isArray(data), data }))
         .catch(() => ({ ok: false, data: null }))
     ]);
@@ -6288,6 +6484,14 @@ const DB = (() => {
       partial.delete('estoque_saldo');
     } else {
       partial.add('estoque_saldo');
+    }
+    if (configSlice.ok) {
+      const configFrota = parseConfigFrotaRows(configSlice.data);
+      localStorage.setItem(CONFIG_FROTA_CACHE_KEY, JSON.stringify(configFrota));
+      next = withReplacedSlice(next, 'Config_Frota', configFrota);
+      partial.delete('config_frota');
+    } else {
+      partial.add('config_frota');
     }
     next = withRecomputedProgress(next);
     const partialTables = [...partial].sort();
@@ -6376,6 +6580,15 @@ const DB = (() => {
     }
     return { sent, records: getCache(), snapshot };
   }
+
+  // Boot: cache de versao antiga sem dono, ou de outro usuario,
+  // nao entra na primeira tela. Sessao salva do mesmo dono mantem
+  // o cache (offline continua funcionando para ele).
+  try {
+    const savedSession = getSession();
+    if (savedSession && savedSession.Matricula) reconcileCacheOwner(savedSession);
+    else clearOperationalCaches();
+  } catch (_) { try { clearOperationalCaches(); } catch (_) {} }
 
   return {
     getApiUrl,
