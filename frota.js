@@ -920,7 +920,7 @@ const Frota = (() => {
           ? `Dupla pendente: frota ${pend.frota} sem ciclo E2 do motorista.`
           : pend.tipo === 'lancamento_sem_ciclo'
             ? `Viagem lançada aguardando início: frota ${pend.frota}. Inicie o ciclo para conferir.`
-            : `Viagem pendente: frota ${pend.frota} sem lançamento do operador.`, 7000);
+            : `Viagem pendente: frota ${pend.frota} sem lançamento do operador. Corrija sem material ou case com lançamento antecipado.`, 7000);
       }
     });
     if (!pendencias.length) return '';
@@ -939,7 +939,7 @@ const Frota = (() => {
         ? (pend.tipo === 'lancamento_sem_ciclo'
           ? ' <strong>Inicie o carregamento/ciclo nesta frota para a conferência fechar.</strong>' : '')
         : pend.tipo === 'ciclo_sem_lancamento' && podeLancar
-          ? `${vinculos} <button type="button" class="button button-ghost" data-pendencia-frota-acao="lancar" data-pendencia-chave="${esc(pend.chave)}">Lançar agora</button>`
+          ? `${vinculos}${pend.correcaoSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="corrigir-sem-material" data-pendencia-chave="${esc(pend.chave)}">Corrigir viagem sem material</button>` : ' <strong>Aguardando o ciclo concluir para corrigir sem material.</strong>'}`
           : pend.tipo === 'ambiguo' && podeConfirmar
             ? vinculos
             : pend.tipo === 'dupla_sem_ciclo' && podeConfirmar
@@ -960,8 +960,13 @@ const Frota = (() => {
       btn.addEventListener('click', async () => {
         const pend = pendenciasViagensFrotaMap.get(btn.dataset.pendenciaChave);
         if (!pend || !window.Util.podeCorrigirConferencia(state.session?.Perfil)) return;
-        if (btn.dataset.pendenciaFrotaAcao === 'lancar') {
-          window.dispatchEvent(new CustomEvent('byd:lancar-pendencia', { detail: pend }));
+        if (btn.dataset.pendenciaFrotaAcao === 'corrigir-sem-material') {
+          if (!window.confirm(`Corrigir a viagem da frota ${pend.frota} (${pend.motorista || 'motorista'}) sem material?\n\nConta 1 viagem na meta/ranking do motorista, 0 paletes, sem mexer no estoque.`)) return;
+          await runAction({
+            action: 'corrigir_viagem_conferencia', Ciclo_Id: pend.cicloId,
+            Frota: pend.frota, Motorista: pend.motorista,
+            Turno: pend.turno, Data_Ref: pend.dataRef
+          }, 'Viagem corrigida sem material — estoque intacto.');
           return;
         }
         if (btn.dataset.pendenciaFrotaAcao === 'vincular-antecipado') {
@@ -1088,9 +1093,13 @@ const Frota = (() => {
     try {
       const apontamentos = (typeof DB !== 'undefined' && DB.getCachedApontamentos) ? DB.getCachedApontamentos() : [];
       const eventosResumo = (typeof DB !== 'undefined' && DB.getCachedMotoristaEventos) ? (DB.getCachedMotoristaEventos() || []) : [];
+      const cfgResumo = state.configFrota || {};
       resumoOperador = window.Util.resumoViagensOperador(apontamentos, state.ciclosViagens || [], {
         targetDate, targetShift: effectiveShift, patio: state.frotasPatio || [], eventos: eventosResumo,
-        motoristasRegistro: recursosMotoristas.map((r) => ({ nome: r.Nome, turno: r.Turno_Vinculado }))
+        motoristasRegistro: recursosMotoristas.map((r) => ({ nome: r.Nome, turno: r.Turno_Vinculado })),
+        confirmacoesSemCiclo: cfgResumo.confirmacoes_sem_ciclo || [],
+        confirmacoesDuplaSemCiclo: cfgResumo.confirmacoes_dupla_sem_ciclo || [],
+        vinculosCicloLancamento: cfgResumo.vinculos_ciclo_lancamento || []
       });
     } catch (_) {}
     const registroNomes = [];

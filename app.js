@@ -1977,7 +1977,7 @@
             ? `Dupla pendente: frota ${pend.frota} sem ciclo E2. Confirme a dupla para fechar a fila.`
             : `Dupla pendente: frota ${pend.frota} sem ciclo E2. Avise a Liderança, Suporte ou Admin Geral para confirmar.`)
           : podeCorrigir
-            ? `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Toque em Lançar agora para não perder.`
+            ? `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Corrija sem material ou case com lançamento antecipado.`
             : `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Avise a Liderança, Suporte ou Admin Geral para corrigir.`, 7000);
       }
     });
@@ -1988,7 +1988,7 @@
           ? ' <strong>Correção: Liderança, Suporte ou Admin Geral.</strong>'
           : pend.tipo === 'dupla_sem_ciclo'
             ? ` <button type="button" class="button button-primary" data-confirmar-dupla-pendencia="${escapeHtml(pend.chave)}">Confirmar dupla sem ciclo E2</button>`
-            : `${(pend.candidatosAntecipados || []).map((cand) => ` <button type="button" class="button button-primary" data-vincular-pendencia="${escapeHtml(pend.chave)}" data-vincular-viagem="${escapeHtml(cand.id)}">Casar com lançamento antecipado ${escapeHtml(window.Util.formatarDataHora(new Date(cand.horarioMs), { hour: '2-digit', minute: '2-digit' }))} · ${cand.paletes} paletes</button>`).join('')} <button type="button" class="button button-ghost" data-lancar-pendencia="${escapeHtml(pend.chave)}">Lançar agora</button>`}
+            : `${(pend.candidatosAntecipados || []).map((cand) => ` <button type="button" class="button button-primary" data-vincular-pendencia="${escapeHtml(pend.chave)}" data-vincular-viagem="${escapeHtml(cand.id)}">Casar com lançamento antecipado ${escapeHtml(window.Util.formatarDataHora(new Date(cand.horarioMs), { hour: '2-digit', minute: '2-digit' }))} · ${cand.paletes} paletes</button>`).join('')}${pend.correcaoSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-corrigir-pendencia="${escapeHtml(pend.chave)}">Corrigir viagem sem material</button>` : ' <strong>Aguardando o ciclo concluir para corrigir sem material.</strong>'}` }
         </div>`).join('')}</div>
     </article>` : '';
     if (contextoHost) {
@@ -4497,10 +4497,28 @@
         }
         return;
       }
-      const btn = event.target.closest('[data-lancar-pendencia]');
-      if (!btn) return;
-      const pend = pendenciasOperacaoMap.get(btn.dataset.lancarPendencia);
-      if (pend) prefillLancamentoPendente(pend);
+      const btn = event.target.closest('[data-corrigir-pendencia]');
+      if (!btn || btn.disabled) return;
+      const pend = pendenciasOperacaoMap.get(btn.dataset.corrigirPendencia);
+      if (!pend || !canCorrectPendencias()) return;
+      if (!window.confirm(`Corrigir a viagem da frota ${pend.frota} (${pend.motorista || 'motorista'}) sem material?\n\nConta 1 viagem na meta/ranking do motorista, 0 paletes, sem mexer no estoque.`)) return;
+      btn.disabled = true;
+      try {
+        const res = await DB.sendOrQueue({
+          action: 'corrigir_viagem_conferencia', Ciclo_Id: pend.cicloId,
+          Frota: pend.frota, Motorista: pend.motorista,
+          Turno: pend.turno, Data_Ref: pend.dataRef
+        });
+        showToast(res?.mensagem || 'Viagem corrigida sem material — estoque intacto.', 6000);
+      } catch (error) {
+        showToast(queued({ action: 'corrigir_viagem_conferencia', Ciclo_Id: pend.cicloId })
+          ? 'Sem conexão: a correção ficou na fila do aparelho.'
+          : `Não consegui corrigir: ${error.message || error}`, 7000);
+      } finally {
+        btn.disabled = false;
+        try { await silentSync(); } catch (_) {}
+        refreshViews();
+      }
     });
     document.addEventListener('click', async (event) => {
       const cancelBtn = event.target.closest('[data-cancelar-pendencia-contexto]');

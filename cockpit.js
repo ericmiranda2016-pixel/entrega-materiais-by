@@ -231,7 +231,7 @@ const Cockpit = (() => {
     const { targetDate, targetShift } = getFilters();
     const patio = (typeof DB !== 'undefined' && DB.getCachedFrotasPatio) ? (DB.getCachedFrotasPatio() || []) : [];
     const eventos = (typeof DB !== 'undefined' && DB.getCachedMotoristaEventos) ? (DB.getCachedMotoristaEventos() || []) : [];
-    return window.Util.resumoViagensOperador(dayRecords, cachedCiclos(), { targetDate, targetShift, patio, eventos });
+    return window.Util.resumoViagensOperador(dayRecords, cachedCiclos(), { targetDate, targetShift, patio, eventos, confirmacoesSemCiclo: confirmacoesSemCiclo(), confirmacoesDuplaSemCiclo: confirmacoesDuplaSemCiclo(), vinculosCicloLancamento: vinculosCicloLancamento() });
   }
 
   function viagensReconciliacao(dayRecords, resumo) {
@@ -345,6 +345,27 @@ const Cockpit = (() => {
       render();
     }
   }
+  async function handleCorrigirSemMaterial(pendencia) {
+    if (!pendencia || confirmarSemCicloBusy || !canCloseShift()) return;
+    if (!window.confirm(`Corrigir a viagem da frota ${pendencia.frota} (${pendencia.motorista || 'motorista'}) sem material?\n\nConta 1 viagem na meta/ranking do motorista, 0 paletes, sem mexer no estoque.`)) return;
+    confirmarSemCicloBusy = true;
+    try {
+      const res = await DB.sendOrQueue({
+        action: 'corrigir_viagem_conferencia', Ciclo_Id: pendencia.cicloId,
+        Frota: pendencia.frota, Motorista: pendencia.motorista,
+        Turno: pendencia.turno, Data_Ref: pendencia.dataRef
+      });
+      showToast(res?.mensagem || 'Viagem corrigida sem material.');
+    } catch (err) {
+      showToast(isNetworkError(err)
+        ? 'Sem internet: a correção ficou na fila do aparelho.'
+        : `Não consegui corrigir: ${String((err && err.message) || err || 'erro desconhecido')}`);
+    } finally {
+      confirmarSemCicloBusy = false;
+      try { await DB.sincronizarLeitura(); } catch (_) {}
+      render();
+    }
+  }
   async function handleConfirmarDuplaSemCiclo(pendencia) {
     if (!pendencia || confirmarSemCicloBusy || !canCloseShift()) return;
     if (!window.confirm(`Confirmar a dupla da frota ${pendencia.frota} sem ciclo E2 do motorista?\n\nAs 2 viagens já contam pelo lançamento do operador. Nenhum horário será inventado; fica a auditoria de quem confirmou.`)) return;
@@ -398,7 +419,7 @@ const Cockpit = (() => {
             ` <button type="button" class="button button-primary" data-pendencia-acao="vincular-antecipado" data-pendencia-chave="${escapeHtml(pend.chave)}" data-pendencia-ciclo="${escapeHtml(ciclo.id)}">Casar com ciclo de ${escapeHtml(ciclo.motorista || 'motorista')}</button>`).join('');
       const acao = !podeAgir ? ''
         : pend.tipo === 'ciclo_sem_lancamento'
-          ? `${vinculos} <button type="button" class="button button-ghost" data-pendencia-acao="lancar" data-pendencia-chave="${escapeHtml(pend.chave)}">Lançar agora</button>`
+          ? `${vinculos}${pend.correcaoSemMaterialDisponivel ? ` <button type="button" class="button button-primary" data-pendencia-acao="corrigir-sem-material" data-pendencia-chave="${escapeHtml(pend.chave)}">Corrigir viagem sem material</button>` : ' <strong>Aguardando o ciclo concluir para corrigir sem material.</strong>'}`
           : pend.tipo === 'ambiguo'
             ? vinculos
             : pend.tipo === 'dupla_sem_ciclo'
@@ -2847,8 +2868,8 @@ const Cockpit = (() => {
         if (btn) {
           const pend = pendenciasViagensMap.get(btn.dataset.pendenciaChave);
           if (!pend) return;
-          if (btn.dataset.pendenciaAcao === 'lancar') {
-            window.dispatchEvent(new CustomEvent('byd:lancar-pendencia', { detail: pend }));
+          if (btn.dataset.pendenciaAcao === 'corrigir-sem-material') {
+            handleCorrigirSemMaterial(pend);
           } else if (btn.dataset.pendenciaAcao === 'confirmar-sem-ciclo') {
             handleConfirmarSemCiclo(pend);
           } else if (btn.dataset.pendenciaAcao === 'confirmar-dupla-sem-ciclo') {
