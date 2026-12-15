@@ -4456,10 +4456,18 @@ const DB = (() => {
           `apontamentos?select=id_apontamento,id_viagem,data_hora,data_ref,hora_ref,turno,nome_lote,modelo_base,componente,qtd_enviada,motorista,frota,status,observacao_auditoria&data_ref=eq.${encodeURIComponent(dataRef)}&turno=eq.${encodeURIComponent(turno)}&frota=eq.${encodeURIComponent(correcao.frota)}&limit=1000`
         );
         const apontamentos = Array.isArray(apontRows) ? apontRows : [];
+        // Replay/toque duplo com correcao ja gravada em
+        // apontamento [CICLO:id] e sucesso idempotente, nao erro:
+        // a viagem ja conta uma vez e nada novo e criado
+        // (Eric 15/12, Frota 17 — pendencia nao fechava e o
+        // toque caia em erro de duplicidade).
         if (apontamentos.some((r) =>
           String(r.status || '').toUpperCase() !== 'ESTORNADO' &&
           window.Util.parseMarcadorCiclo(r) === cicloId)) {
-          throw apiError('Este ciclo já tem lançamento de correção gravado. Atualize os dados para não duplicar a viagem.', 'DUPLICATE_CYCLE_LAUNCH');
+          return {
+            ok: true, jaGravada: true,
+            mensagem: 'Viagem já estava corrigida — nenhuma viagem nova foi criada.'
+          };
         }
         const registrosConf = apontamentos.map((r) => ({
           ID_Apontamento: r.id_apontamento, ID_Viagem: r.id_viagem,
@@ -4469,11 +4477,16 @@ const DB = (() => {
           Motorista: r.motorista, Frota: r.frota, Status: r.status,
           Observacao_Auditoria: r.observacao_auditoria
         }));
-        const [leituraVinculosCorr, leituraConfCorr] = await Promise.all([
+        const [leituraVinculosCorr, leituraConfCorr, leituraCorrecoesCorr] = await Promise.all([
           lerConfigFrotaChave('vinculos_ciclo_lancamento'),
-          lerConfigFrotaChave('confirmacoes_sem_ciclo')
+          lerConfigFrotaChave('confirmacoes_sem_ciclo'),
+          lerConfigFrotaChave('correcoes_conferencia')
         ]);
-        const conf = window.Util.conferirViagens(registrosConf, [ciclo], {
+        const registrosConfComCorrecoes = window.Util.registrosComCorrecoes(
+          registrosConf,
+          window.Util.normalizarCorrecoes(
+            parseConfigFrotaValor('correcoes_conferencia', leituraCorrecoesCorr.valorRaw, [])));
+        const conf = window.Util.conferirViagens(registrosConfComCorrecoes, [ciclo], {
           targetDate: dataRef, targetShift: turno, toleranciaCicloEmCursoMs: 0,
           vinculosCicloLancamento: window.Util.normalizarVinculosCicloLancamento(
             parseConfigFrotaValor('vinculos_ciclo_lancamento', leituraVinculosCorr.valorRaw, [])),
@@ -4482,18 +4495,44 @@ const DB = (() => {
         });
         const pendente = (conf.pendencias || []).some((pend) =>
           pend.tipo === 'ciclo_sem_lancamento' && pend.cicloId === cicloId);
+        const ambiguo = (conf.pendencias || []).some((pend) =>
+          pend.tipo === 'ambiguo' && pend.cicloId === cicloId);
+        const jaAmarrado = (conf.pares || []).some((par) =>
+            par.ciclo && par.ciclo.id === cicloId) ||
+          (conf.aguardando || []).some((a) => a.ciclo && a.ciclo.id === cicloId);
         const resultadoCorrecao = await atualizarCorrecoesConfig((atual) => {
           const { lista, existente, adicionada } = window.Util.mesclarCorrecao(atual, correcao);
           if (existente && String(existente.status || '').toUpperCase() === 'ESTORNADO') {
             throw apiError('Esta correção já foi estornada e não pode ser recriada.', 'INVALID_INPUT');
           }
           if (!existente && !pendente) {
-            throw apiError('Este ciclo já está amarrado a um lançamento ou não está pendente. Atualize os dados para não duplicar a viagem.', 'DUPLICATE_CYCLE_LAUNCH');
+            // Ja amarrado a lancamento/correcao: replay de tela
+            // velha e sucesso sem gravar segunda viagem. Ambiguo
+            // continua exigindo escolha manual (casar antecipado).
+            if (jaAmarrado) {
+              return {
+                gravar: false,
+                resultado: {
+                  jaGravada: true,
+                  mensagem: 'Viagem já estava corrigida — nenhuma viagem nova foi criada.'
+                }
+              };
+            }
+            if (ambiguo) {
+              throw apiError('Este ciclo tem lançamentos candidatos quase no mesmo horário. Case com o lançamento antecipado certo para não duplicar a viagem.', 'DUPLICATE_CYCLE_LAUNCH');
+            }
+            throw apiError('Este ciclo não está pendente de correção. Atualize os dados e confira a fila.', 'DUPLICATE_CYCLE_LAUNCH');
           }
           return {
             valor: lista,
             gravar: adicionada,
-            resultado: { jaGravada: !adicionada, correcao: existente || correcao }
+            resultado: {
+              jaGravada: !adicionada,
+              correcao: existente || correcao,
+              mensagem: adicionada
+                ? 'Viagem corrigida sem material — estoque intacto.'
+                : 'Viagem já estava corrigida — nenhuma viagem nova foi criada.'
+            }
           };
         });
         return { ok: true, ...resultadoCorrecao };
@@ -4939,7 +4978,12 @@ const DB = (() => {
           const replayIdentico = jaLancadosCiclo.length === itens.length &&
             jaLancadosCiclo.every((r) => idsPayload.has(String(r.id_apontamento)));
           if (jaLancadosCiclo.length && !replayIdentico) {
-            throw apiError('Este ciclo já tem lançamento de correção gravado. Atualize os dados para não duplicar a viagem.', 'DUPLICATE_CYCLE_LAUNCH');
+            // Replay com IDs novos do mesmo ciclo: sucesso
+            // idempotente sem lancar material de novo.
+            return {
+              ok: true, jaGravada: true,
+              mensagem: 'Viagem já estava corrigida — nenhuma viagem nova foi criada.'
+            };
           }
           if (!replayIdentico) {
             const registrosConf = apontamentos.map((r) => ({
@@ -4950,14 +4994,28 @@ const DB = (() => {
               Motorista: r.motorista, Frota: r.frota, Status: r.status,
               Observacao_Auditoria: r.observacao_auditoria
             }));
-            const conf = window.Util.conferirViagens(registrosConf, [cicloMarcado], {
+            const leituraCorrecoesMarcado = await lerConfigFrotaChave('correcoes_conferencia');
+            const registrosConfComCorrecoes = window.Util.registrosComCorrecoes(
+              registrosConf,
+              window.Util.normalizarCorrecoes(
+                parseConfigFrotaValor('correcoes_conferencia', leituraCorrecoesMarcado.valorRaw, [])));
+            const conf = window.Util.conferirViagens(registrosConfComCorrecoes, [cicloMarcado], {
               targetDate: itens[0].data_ref, targetShift: turno,
               toleranciaCicloEmCursoMs: 0
             });
             const pendente = (conf.pendencias || []).some((pend) =>
               pend.tipo === 'ciclo_sem_lancamento' && pend.cicloId === cicloIdMarcado);
             if (!pendente) {
-              throw apiError('Este ciclo já está amarrado a um lançamento ou não está pendente. Atualize os dados para não duplicar a viagem.', 'DUPLICATE_CYCLE_LAUNCH');
+              const jaAmarrado = (conf.pares || []).some((par) =>
+                  par.ciclo && par.ciclo.id === cicloIdMarcado) ||
+                (conf.aguardando || []).some((a) => a.ciclo && a.ciclo.id === cicloIdMarcado);
+              if (jaAmarrado) {
+                return {
+                  ok: true, jaGravada: true,
+                  mensagem: 'Viagem já estava corrigida — nenhuma viagem nova foi criada.'
+                };
+              }
+              throw apiError('Este ciclo não está pendente de correção. Atualize os dados e confira a fila.', 'DUPLICATE_CYCLE_LAUNCH');
             }
           }
         }
