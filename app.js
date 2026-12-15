@@ -2154,7 +2154,11 @@
     avariaPhotoFile = null;
     ['avariaPhotoInput', 'avariaUploadInput'].forEach((id) => {
       const input = el(id);
-      if (input) input.value = '';
+      if (input) { input.value = ''; input.disabled = false; }
+    });
+    ['avariaCameraButton', 'avariaUploadButton'].forEach((id) => {
+      const button = el(id);
+      if (button) button.disabled = false;
     });
     const preview = el('avariaPhotoPreview');
     if (preview) { preview.removeAttribute('src'); preview.classList.remove('visible'); }
@@ -4392,6 +4396,8 @@
         showToast(error.message || 'Falha ao processar a foto da avaria.', 5000);
       }
     };
+    el('avariaCameraButton').addEventListener('click', () => el('avariaPhotoInput').click());
+    el('avariaUploadButton').addEventListener('click', () => el('avariaUploadInput').click());
     el('avariaPhotoInput').addEventListener('change', (e) => handleAvariaPhoto(e.target));
     el('avariaUploadInput').addEventListener('change', (e) => handleAvariaPhoto(e.target));
     el('historyList').addEventListener('click', handleHistoryClick);
