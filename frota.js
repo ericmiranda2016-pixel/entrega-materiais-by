@@ -947,6 +947,7 @@ const Frota = (() => {
     </article>`;
   }
   function bindPendenciasViagens(container) {
+    if (!container) return;
     container.querySelectorAll('[data-pendencia-frota-acao]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const pend = pendenciasViagensFrotaMap.get(btn.dataset.pendenciaChave);
@@ -2763,10 +2764,10 @@ const Frota = (() => {
         </div>
       </details>`;
 
-    bindManagementEvents(metaLabelTurn);
+    bindManagementEvents(container, metaLabelTurn);
   }
 
-  function bindManagementEvents(metaLabelTurn) {
+  function bindManagementEvents(container, metaLabelTurn) {
     const lock = getLockedShiftInfo();
     const targetShift = (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : metaLabelTurn;
 
