@@ -212,6 +212,60 @@ const DB = (() => {
   // desempate por id) até acabar ou bater o teto de segurança; se
   // bater, o array volta com .truncado=true e quem chama marca a
   // fatia parcial (sync) ou bloqueia fail-closed (teto de escrita).
+  // Dedupe por PK na paginacao (Pacote 1 graves): escrita
+  // concorrente desloca o offset e a mesma linha vem em duas
+  // paginas (ou some da janela). Repetida, vale a versao
+  // terminal/mais recente — nunca a primeira que chegou.
+  const PK_PAGINACAO = ['id_apontamento', 'id_entrada', 'id_evento',
+    'id_viagem', 'id_lote', 'id_recurso', 'id', 'chave', 'matricula',
+    'frota', 'turno', 'modelo_base'];
+  function chaveLinhaPaginada(row) {
+    if (!row || typeof row !== 'object') return '';
+    for (const campo of PK_PAGINACAO) {
+      const valor = row[campo];
+      if (valor !== null && valor !== undefined && String(valor).trim() !== '') {
+        return campo + ':' + String(valor).trim();
+      }
+    }
+    return '';
+  }
+  function dedupeLinhasPaginadas(rows) {
+    const ordem = [];
+    const porChave = new Map();
+    const rank = (row) => {
+      const status = String(row?.status || '').trim().toUpperCase();
+      if (status === 'ESTORNADO' || status === 'ESTORNADA') return 5;
+      if (status === 'CONCLUIDA') return 4;
+      if (status === 'AGUARDANDO_ENTREGA2') return 3;
+      if (status === 'EM_CURSO') return 2;
+      return status ? 2 : 1;
+    };
+    const ts = (row) => {
+      const t = new Date(row?.atualizado_em || row?.registrado_em || row?.criado_em || '').getTime();
+      return Number.isNaN(t) ? null : t;
+    };
+    (Array.isArray(rows) ? rows : []).forEach((row) => {
+      const chave = chaveLinhaPaginada(row);
+      if (!chave) { ordem.push({ item: row }); return; }
+      const atual = porChave.get(chave);
+      if (!atual) {
+        const entrada = { item: row };
+        porChave.set(chave, entrada);
+        ordem.push(entrada);
+        return;
+      }
+      const rNovo = rank(row), rAtual = rank(atual.item);
+      const tNovo = ts(row), tAtual = ts(atual.item);
+      if (rNovo > rAtual ||
+          (rNovo === rAtual && tNovo !== null && (tAtual === null || tNovo >= tAtual)) ||
+          (rNovo === rAtual && tNovo === null && tAtual === null)) {
+        atual.item = row;
+      }
+    });
+    const dedup = ordem.map((e) => e.item);
+    if (rows && rows.truncado) dedup.truncado = true;
+    return dedup;
+  }
   async function restRequestPaginado(path, { pagina = 500, teto = 5000 } = {}) {
     const sep = path.includes('?') ? '&' : '?';
     const todas = [];
@@ -225,13 +279,13 @@ const DB = (() => {
         throw err;
       }
       todas.push(...rows);
-      if (rows.length < limite) return todas;
+      if (rows.length < limite) return dedupeLinhasPaginadas(todas);
       offset += rows.length;
     }
     // Teto batido: confere se existe mais uma linha além dele.
     const extra = await restRequest(`${path}${sep}limit=1&offset=${teto}`);
     if (Array.isArray(extra) && extra.length) todas.truncado = true;
-    return todas;
+    return dedupeLinhasPaginadas(todas);
   }
   function assertLeituraCompleta(rows, rotulo) {
     if (rows && rows.truncado) {
@@ -1623,7 +1677,7 @@ const DB = (() => {
     for (let i = 0; i < unicos.length; i += 50) {
       const lote = unicos.slice(i, i + 50);
       const rows = await restRequest(
-        `entradas_estoque?select=id_entrada,status,nome_lote,modelo_base,componente&id_entrada=in.(${lote.map(encodeURIComponent).join(',')})&limit=100`
+        `entradas_estoque?select=id_entrada,status,nome_lote,modelo_base,componente,qtd_recebida&id_entrada=in.(${lote.map(encodeURIComponent).join(',')})&limit=100`
       );
       (Array.isArray(rows) ? rows : []).forEach((r) => mapa.set(String(r.id_entrada), r));
     }
@@ -1656,7 +1710,7 @@ const DB = (() => {
     }
     return podaveis;
   }
-  async function reservarAlocacaoAvulso(meta, destinoId, loteChave, modeloBase, componente) {
+  async function reservarAlocacaoAvulso(meta, destinoId, loteChave, modeloBase, componente, destinoQtd) {
     const grupo = String(meta?.grupo || '').trim();
     const entradas = [...new Set((Array.isArray(meta?.entradas) ? meta.entradas : [])
       .map((id) => String(id || '').trim()).filter(Boolean))];
@@ -1679,13 +1733,69 @@ const DB = (() => {
         );
       }
     }
+    // Conservacao de quantidade (Pacote 1 graves): destino +
+    // sobra = soma das fontes, conferido contra o BANCO na
+    // reserva — nao so pelo calculo da tela. Fonte de 1 palete
+    // gerando destino de 10 (harness da revisao) morre aqui,
+    // antes de gravar qualquer coisa.
+    const fontesQtd = {};
+    let fontesTotal = 0;
+    for (const id of entradas) {
+      const qtdFonte = Number(statusFontes.get(id)?.qtd_recebida);
+      if (!Number.isInteger(qtdFonte) || qtdFonte <= 0) {
+        throw apiError(
+          'Entrada do pool AVULSO sem quantidade válida. Atualize a tela do Estoque e tente de novo — nada foi alterado.',
+          'INVALID_INPUT'
+        );
+      }
+      fontesQtd[id] = qtdFonte;
+      fontesTotal += qtdFonte;
+    }
+    const destinoQtdNum = Number(destinoQtd ?? meta.destino_qtd);
+    if (!Number.isInteger(destinoQtdNum) || destinoQtdNum <= 0 || destinoQtdNum > fontesTotal) {
+      throw apiError(
+        `Alocação AVULSO não conserva quantidade: destino de ${destinoQtdNum || 0} paletes contra ${fontesTotal} nas entradas consumidas. Atualize a tela do Estoque e tente de novo — nada foi alterado.`,
+        'INVALID_INPUT'
+      );
+    }
+    const sobraEsperada = fontesTotal - destinoQtdNum;
+    const sobraId = meta.sobra_id ? String(meta.sobra_id) : '';
+    if ((sobraEsperada > 0) !== Boolean(sobraId) ||
+        (meta.sobra_qtd !== undefined && meta.sobra_qtd !== null &&
+         Number(meta.sobra_qtd) !== sobraEsperada)) {
+      throw apiError(
+        `Alocação AVULSO não conserva quantidade: sobra esperada de ${sobraEsperada} paletes não bate com a sobra informada. Atualize a tela do Estoque e tente de novo — nada foi alterado.`,
+        'INVALID_INPUT'
+      );
+    }
+    if (Array.isArray(meta.consumo) && meta.consumo.length) {
+      const consumoOk = meta.consumo.length === entradas.length && meta.consumo.every((c) => {
+        const id = String(c?.id || c?.ID_Entrada || '');
+        return entradas.includes(id) &&
+          Number(c.qtd) === fontesQtd[id] &&
+          Number(c.usado) > 0 && Number(c.usado) <= fontesQtd[id] &&
+          Number(c.sobra) === fontesQtd[id] - Number(c.usado);
+      }) && meta.consumo.reduce((sum, c) => sum + Number(c.usado), 0) === destinoQtdNum;
+      if (!consumoOk) {
+        throw apiError(
+          'Alocação AVULSO não conserva quantidade: o plano de consumo não bate com as entradas do pool. Atualize a tela do Estoque e tente de novo — nada foi alterado.',
+          'INVALID_INPUT'
+        );
+      }
+    }
     const atuais = await lerReservasAvulso();
     const podaveis = await gruposReservaAvulsoPodaveis(atuais);
     const reserva = {
       grupo,
       destino_id: String(destinoId),
-      sobra_id: meta.sobra_id ? String(meta.sobra_id) : '',
+      destino_qtd: destinoQtdNum,
+      sobra_id: sobraId,
+      sobra_qtd: sobraEsperada,
       entradas,
+      fontes_qtd: fontesQtd,
+      fontes_total: fontesTotal,
+      modelo_base: modeloBase,
+      componente,
       lote_chave: loteChave,
       criado_em: new Date().toISOString()
     };
@@ -1694,10 +1804,27 @@ const DB = (() => {
         .filter((r) => r && r.grupo && !podaveis.has(String(r.grupo)));
       const mesma = lista.find((r) => String(r.grupo) === grupo);
       if (mesma) {
-        if (String(mesma.destino_id) !== String(destinoId)) {
-          throw apiError('Grupo de alocação reutilizado com outro destino. Tente de novo.', 'INVALID_INPUT');
+        const entradasMesma = [...new Set((mesma.entradas || []).map(String))].sort();
+        if (String(mesma.destino_id) !== String(destinoId) ||
+            entradasMesma.join(',') !== [...entradas].sort().join(',') ||
+            (mesma.destino_qtd !== undefined && Number(mesma.destino_qtd) !== destinoQtdNum) ||
+            (mesma.sobra_qtd !== undefined && Number(mesma.sobra_qtd) !== sobraEsperada) ||
+            String(mesma.sobra_id || '') !== sobraId) {
+          throw apiError('Grupo de alocação reutilizado com outro destino/quantidade. Tente de novo.', 'INVALID_INPUT');
         }
-        return { gravar: lista.length !== (Array.isArray(atualBruto) ? atualBruto.length : 0), valor: lista, resultado: true };
+        // Reserva legada sem quantidades: completa com o esperado
+        // conferido agora, para a sobra validar depois.
+        let completou = false;
+        if (mesma.destino_qtd === undefined || mesma.sobra_qtd === undefined ||
+            !mesma.fontes_qtd) {
+          Object.assign(mesma, {
+            destino_qtd: destinoQtdNum, sobra_qtd: sobraEsperada,
+            fontes_qtd: fontesQtd, fontes_total: fontesTotal,
+            modelo_base: modeloBase, componente
+          });
+          completou = true;
+        }
+        return { gravar: completou || lista.length !== (Array.isArray(atualBruto) ? atualBruto.length : 0), valor: lista, resultado: true };
       }
       const conflito = lista.find((r) =>
         String(r.lote_chave || '') === loteChave
@@ -1727,14 +1854,40 @@ const DB = (() => {
   }
   // Sobra/restauração da alocação só grava com a reserva do grupo
   // viva; estorno de fonte reservada por outro grupo bloqueia.
-  async function assertGrupoAlocacaoAvulso(grupo) {
+  async function assertGrupoAlocacaoAvulso(grupo, esperado = {}) {
     const lista = await lerReservasAvulso();
-    if (!lista.some((r) => String(r.grupo) === String(grupo))) {
+    const reserva = lista.find((r) => String(r.grupo) === String(grupo));
+    if (!reserva) {
       throw apiError(
         'Reserva desta alocação AVULSO não localizada (pode ter expirado ou sido desfeita). Confira o pool e o lote antes de tentar de novo.',
         'INVALID_INPUT'
       );
     }
+    // Sobra/restauracao conferem com o esperado gravado na
+    // reserva (Pacote 1 graves): sobra maior que fontes-destino
+    // criava palete do nada no pool. Reserva legada sem
+    // quantidades so confere identidade (id/fonte), para nao
+    // travar alocacao enfileirada pela versao anterior.
+    if (esperado.tipo === 'sobra') {
+      if (String(reserva.sobra_id || '') !== String(esperado.idEntrada || '') ||
+          (reserva.sobra_qtd !== undefined && Number(esperado.qtd) !== Number(reserva.sobra_qtd))) {
+        throw apiError(
+          'Sobra da alocação AVULSO não conserva quantidade com as entradas consumidas. Confira o pool e o lote antes de tentar de novo — nada foi alterado.',
+          'INVALID_INPUT'
+        );
+      }
+    } else if (esperado.tipo === 'restauracao') {
+      const fonteId = String(esperado.fonteId || '');
+      const qtdFonte = reserva.fontes_qtd ? Number(reserva.fontes_qtd[fonteId]) : NaN;
+      if (!(reserva.entradas || []).map(String).includes(fonteId) ||
+          (Number.isFinite(qtdFonte) && Number(esperado.qtd) !== qtdFonte)) {
+        throw apiError(
+          'Restauração da alocação AVULSO não conserva quantidade com a entrada original. Confira o pool e o lote antes de tentar de novo — nada foi alterado.',
+          'INVALID_INPUT'
+        );
+      }
+    }
+    return reserva;
   }
   async function assertEstornoFonteAvulsoPermitido(idEntrada, grupoPayload) {
     const lista = await lerReservasAvulso();
@@ -2067,6 +2220,19 @@ const DB = (() => {
           if (!identica) {
             throw apiError('ID de entrada já utilizado com outros dados. Lance uma nova entrada.', 'INVALID_INPUT');
           }
+          // Replay de destino AVULSO tambem conserva: destino ja
+          // gravado maior que as fontes nao vira sucesso silencioso.
+          if (payload._alocacaoAvulso && !isAvulso) {
+            const fontesReplay = await statusEntradasPorId(payload._alocacaoAvulso.entradas || []);
+            const totalFontesReplay = [...fontesReplay.values()]
+              .reduce((sum, row) => sum + (Number(row.qtd_recebida) || 0), 0);
+            if (!totalFontesReplay || qtd > totalFontesReplay) {
+              throw apiError(
+                'Alocação AVULSO não conserva quantidade com as entradas consumidas. Confira o pool e o lote antes de tentar de novo.',
+                'INVALID_INPUT'
+              );
+            }
+          }
           const saldoReplay = await fetchSaldoComponenteCanonico(
             modeloBase, entradaExistente.nome_lote, compCatalog.Nome).catch(() => null);
           return {
@@ -2150,10 +2316,15 @@ const DB = (() => {
           grupoReservaAvulso = await reservarAlocacaoAvulso(
             payload._alocacaoAvulso, idEntrada,
             window.Util.chaveComponenteLote(modeloBase, nomeLote, compCatalog.Nome),
-            modeloBase, compCatalog.Nome
+            modeloBase, compCatalog.Nome, qtd
           );
         } else if (payload._alocacaoGrupo && isAvulso) {
-          await assertGrupoAlocacaoAvulso(payload._alocacaoGrupo);
+          await assertGrupoAlocacaoAvulso(payload._alocacaoGrupo, {
+            tipo: payload._alocacaoTipo || '',
+            idEntrada,
+            qtd,
+            fonteId: payload._alocacaoFonteId || ''
+          });
         }
         // ignore-duplicates: corrida com o mesmo ID não sobrescreve
         // nem ressuscita estornado; a conferência prévia acima já
@@ -4219,33 +4390,91 @@ const DB = (() => {
           session, () => isLeader || isSupport || isAdmin,
           'Correção de viagem é só para Suporte, Liderança ou Admin Geral.'
         );
-        const idCorrecao = assertTextoObrigatorio(payload.ID_Apontamento, 'O ID da correção');
-        if (!idCorrecao.startsWith('CORR-')) {
-          throw apiError('ID de correção inválido.', 'INVALID_INPUT');
+        // Ciclo real obrigatorio (Pacote 1 graves): antes bastava
+        // ID CORR-* + frota/motorista em texto livre e duas
+        // correcoes com IDs diferentes para ciclo inexistente
+        // gravavam 2 viagens fantasmas na meta/ranking. Agora o
+        // ciclo e buscado no banco, TODOS os dados derivam dele
+        // (payload divergente nao manda) e o ID e deterministico
+        // CORR-<ciclo> — replay/toque duplo/outro aparelho cai na
+        // mesma correcao. Payload antigo sem Ciclo_Id deriva o
+        // ciclo do proprio ID CORR-<ciclo> e passa pela mesma
+        // conferencia.
+        const idPayload = String(payload.ID_Apontamento || '').trim();
+        let cicloId = String(payload.Ciclo_Id || payload.cicloId || '').trim();
+        if (!cicloId && idPayload.startsWith('CORR-')) cicloId = idPayload.slice(5).trim();
+        if (!cicloId || /[\s\[\]:]/.test(cicloId)) {
+          throw apiError('Correção sem ciclo do motorista identificado. Atualize os dados e confira a pendência.', 'INVALID_INPUT');
         }
-        const turno = assertTurnoDaSessao(session, payload.Turno);
+        const cicloRows = await restRequest(
+          `ciclos_viagens?select=id_viagem,frota,motorista,turno,data_ref,status,inicio_carregamento,saida_rota,chegada_descarga,fim_entrega,fim_retorno,origem,destino&id_viagem=eq.${encodeURIComponent(cicloId)}&limit=1`
+        );
+        const ciclo = Array.isArray(cicloRows) && cicloRows.length ? cicloRows[0] : null;
+        if (!ciclo) {
+          throw apiError('Ciclo do motorista não encontrado. Atualize os dados e confira a pendência — nenhuma viagem foi criada.', 'NOT_FOUND');
+        }
+        if (String(ciclo.destino || '').trim().toUpperCase() === 'APOIO') {
+          throw apiError('Viagem de apoio já conta pelo ciclo do motorista e não recebe correção.', 'INVALID_INPUT');
+        }
+        if (String(ciclo.status || '').toUpperCase() !== 'CONCLUIDA') {
+          throw apiError('Correção direta é só para ciclo concluído sem lançamento. Ciclo em curso: aguarde concluir ou lance pela fila de pendências.', 'INVALID_INPUT');
+        }
+        const turno = assertTurnoDaSessao(session, ciclo.turno);
         const dataRef = assertDataOperacionalJanela(
-          assertTextoObrigatorio(payload.Data_Ref, 'A data da correção'), 'Data da correção');
+          assertTextoObrigatorio(ciclo.data_ref, 'A data do ciclo'), 'Data da correção');
+        const fimCiclo = ciclo.fim_entrega || ciclo.fim_retorno ||
+          ciclo.chegada_descarga || ciclo.saida_rota || ciclo.inicio_carregamento;
         const dataHora = assertTimestampValido(
-          assertTextoObrigatorio(payload.DataHora, 'O horário do ciclo'), 'Horário do ciclo');
+          assertTextoObrigatorio(fimCiclo, 'O horário do ciclo'), 'Horário do ciclo');
+        const partesFim = window.Util.partesDataHora(new Date(dataHora));
+        const pad2 = (n) => String(n).padStart(2, '0');
         const correcao = {
-          id: idCorrecao,
-          cicloId: String(payload.Ciclo_Id || ''),
-          frota: assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase(),
-          motorista: assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase(),
+          id: window.Util.idCorrecaoDeterministico(cicloId),
+          cicloId,
+          frota: assertTextoObrigatorio(ciclo.frota, 'A frota do ciclo').toUpperCase(),
+          motorista: assertTextoObrigatorio(ciclo.motorista, 'O motorista do ciclo').toUpperCase(),
           turno,
           dataRef,
           dataHora,
-          horaRef: assertTextoObrigatorio(payload.Hora_Ref, 'A hora do ciclo'),
+          horaRef: `${pad2(partesFim.hour)}:${pad2(partesFim.minute)}:${pad2(partesFim.second)}`,
           status: 'ENTREGUE',
           corrigidoPor: String(session.Nome || '').trim(),
           matriculaCorrigidoPor: String(session.Matricula || ''),
-          corrigidoEm: window.Util.formatarDataHora(new Date())
+          corrigidoEm: new Date().toISOString()
         };
+        // Ja lancado pelo operador (normal ou marcador [CICLO:]) ou
+        // ja corrigido: nao cria segunda viagem. A conferencia
+        // decide com a mesma regua da fila; correcao existente do
+        // mesmo ciclo e replay idempotente (mesclar abaixo).
+        const apontRows = await restRequest(
+          `apontamentos?select=id_apontamento,id_viagem,data_hora,data_ref,hora_ref,turno,nome_lote,modelo_base,componente,qtd_enviada,motorista,frota,status,observacao_auditoria&data_ref=eq.${encodeURIComponent(dataRef)}&turno=eq.${encodeURIComponent(turno)}&frota=eq.${encodeURIComponent(correcao.frota)}&limit=1000`
+        );
+        const apontamentos = Array.isArray(apontRows) ? apontRows : [];
+        if (apontamentos.some((r) =>
+          String(r.status || '').toUpperCase() !== 'ESTORNADO' &&
+          window.Util.parseMarcadorCiclo(r) === cicloId)) {
+          throw apiError('Este ciclo já tem lançamento de correção gravado. Atualize os dados para não duplicar a viagem.', 'DUPLICATE_CYCLE_LAUNCH');
+        }
+        const registrosConf = apontamentos.map((r) => ({
+          ID_Apontamento: r.id_apontamento, ID_Viagem: r.id_viagem,
+          DataHora: r.data_hora, Data_Ref: r.data_ref, Hora_Ref: r.hora_ref,
+          Turno: r.turno, Nome_Lote: r.nome_lote, Modelo_Base: r.modelo_base,
+          Componente: r.componente, Qtd_Enviada: r.qtd_enviada,
+          Motorista: r.motorista, Frota: r.frota, Status: r.status,
+          Observacao_Auditoria: r.observacao_auditoria
+        }));
+        const conf = window.Util.conferirViagens(registrosConf, [ciclo], {
+          targetDate: dataRef, targetShift: turno, toleranciaCicloEmCursoMs: 0
+        });
+        const pendente = (conf.pendencias || []).some((pend) =>
+          pend.tipo === 'ciclo_sem_lancamento' && pend.cicloId === cicloId);
         const resultadoCorrecao = await atualizarCorrecoesConfig((atual) => {
           const { lista, existente, adicionada } = window.Util.mesclarCorrecao(atual, correcao);
           if (existente && String(existente.status || '').toUpperCase() === 'ESTORNADO') {
             throw apiError('Esta correção já foi estornada e não pode ser recriada.', 'INVALID_INPUT');
+          }
+          if (!existente && !pendente) {
+            throw apiError('Este ciclo já está amarrado a um lançamento ou não está pendente. Atualize os dados para não duplicar a viagem.', 'DUPLICATE_CYCLE_LAUNCH');
           }
           return {
             valor: lista,
@@ -5743,7 +5972,12 @@ const DB = (() => {
     }
 
     try {
-      return await executeSupabaseWrite(payload, activeSession);
+      const resultadoEscrita = await executeSupabaseWrite(payload, activeSession);
+      // Escrita gravada invalida leitura que comecou antes dela
+      // (Pacote 1 graves): o snapshot velho em andamento e
+      // descartado em vez de apagar o lancamento novo da tela.
+      if (payload.action !== 'test_connection') snapshotGeneration += 1;
+      return resultadoEscrita;
     } catch (error) {
       // Rede, 429 e 5xx enfileiram para replay na ordem; erro de
       // validação/permissão continua voltando direto para a UI.
@@ -5892,6 +6126,7 @@ const DB = (() => {
         : session;
       try {
         await executeSupabaseWrite(payload, itemSession || session);
+        if (payload.action !== 'test_connection') snapshotGeneration += 1;
         sent++;
       } catch (error) {
         const bestEffort = Boolean(payload._bestEffort || payload.action === 'registrar_evento_motorista');
@@ -6147,7 +6382,8 @@ const DB = (() => {
       Avarias_Turno: getCachedAvarias(),
       offline: true,
       partial: false,
-      partialTables: []
+      partialTables: [],
+      _syncGeneration: snapshotGeneration
     };
   }
 
@@ -6161,7 +6397,9 @@ const DB = (() => {
       // Geração na largada: se uma fatia realtime/estoque mais nova
       // aplicar durante este sync completo, o resultado daqui (lido
       // antes) é descartado em vez de sobrescrever o dado novo.
-      const geracaoInicio = snapshotGeneration;
+      // Recapturada apos drenar a fila offline: as fatias sao
+      // lidas depois das escritas da fila, entao sao frescas.
+      let geracaoInicio = snapshotGeneration;
 
       try {
         // Sync parcial (revisão 14/12/2026): cada tabela falha
@@ -6199,6 +6437,7 @@ const DB = (() => {
         if (hasPendingQueueWork()) {
           await syncQueue().catch(() => 0);
         }
+        geracaoInicio = snapshotGeneration;
 
         const session = getSession();
         const role = String(session?.Perfil || '').toUpperCase();

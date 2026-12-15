@@ -814,6 +814,11 @@ window.Estoque = (() => {
       return refreshFromBackend();
     }
     const snapshot = await DB.sincronizarEstoque();
+    // Sequencia de snapshot: leitura velha nao sobrescreve o
+    // estoque ja aplicado (o app tambem recusa, mas o estado
+    // local daqui precisa da mesma trava).
+    if (!window.Util.aceitarSnapshot(
+      window.Util.geracaoSnapshot(state.snapshot) ?? -1, snapshot)) return;
     state.snapshot = snapshot;
     if (typeof window.applySnapshot === 'function') {
       window.applySnapshot(snapshot);
@@ -824,7 +829,10 @@ window.Estoque = (() => {
 
   async function refreshFromBackend() {
     if (typeof DB !== 'undefined' && typeof DB.sincronizarLeitura === 'function') {
-      state.snapshot = await DB.sincronizarLeitura();
+      const snapshot = await DB.sincronizarLeitura();
+      if (!window.Util.aceitarSnapshot(
+        window.Util.geracaoSnapshot(state.snapshot) ?? -1, snapshot)) return;
+      state.snapshot = snapshot;
       render();
       if (typeof window.renderAll === 'function') {
         try { window.renderAll(); } catch (_) {}
@@ -1159,7 +1167,17 @@ window.Estoque = (() => {
       _alocacaoAvulso: {
         grupo: grupoAlocacaoPre,
         entradas: consumo.map((c) => c.entry.ID_Entrada),
-        sobra_id: sobraId
+        sobra_id: sobraId,
+        // Conservacao conferida na camada de dados contra o
+        // banco: destino + sobra = soma das fontes (Pacote 1).
+        destino_qtd: qtdAlocar,
+        sobra_qtd: parcial ? parcial.sobra : 0,
+        consumo: consumo.map((c) => ({
+          id: c.entry.ID_Entrada,
+          qtd: Number(c.entry.Qtd_Recebida) || 0,
+          usado: c.usado,
+          sobra: c.sobra
+        }))
       }
     };
 
@@ -1204,6 +1222,7 @@ window.Estoque = (() => {
               Qtd_Recebida: parcial.sobra,
               Origem: `Saldo remanescente de ${parcial.entry.ID_Entrada} após alocação para ${targetLot.Nome_Lote}`,
               _alocacaoGrupo: grupoAlocacao,
+              _alocacaoTipo: 'sobra',
               _queueUid: `q-${grupoAlocacao}-sobra`,
               _queueGroup: grupoAlocacao,
               _queueDependsOn: uidsEstorno
@@ -1255,7 +1274,9 @@ window.Estoque = (() => {
             Nome_Lote: 'AVULSO',
             Qtd_Recebida: Number(c.entry.Qtd_Recebida) || 0,
             Origem: `Restauração de ${c.entry.ID_Entrada} (alocação para ${targetLot.Nome_Lote} desfeita)`,
-            _alocacaoGrupo: grupoAlocacao
+            _alocacaoGrupo: grupoAlocacao,
+            _alocacaoTipo: 'restauracao',
+            _alocacaoFonteId: c.entry.ID_Entrada
           });
         } catch (rollbackErr) {
           if (rollbackErr.code !== 'NETWORK_ERROR') falhasRollback.push(c.entry.ID_Entrada);

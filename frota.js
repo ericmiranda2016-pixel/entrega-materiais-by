@@ -2962,9 +2962,15 @@ const Frota = (() => {
     }
   }
 
+  let appliedSnapshotGeneration = -1;
   function updateFromSnapshot(snapshot = {}) {
+    // Sequencia de snapshot (Pacote 1 graves): leitura velha nao
+    // sobrescreve frota/ciclo mais novos ja aplicados.
+    if (!window.Util.aceitarSnapshot(appliedSnapshotGeneration, snapshot)) return false;
+    const geracao = window.Util.geracaoSnapshot(snapshot);
+    if (geracao !== null) appliedSnapshotGeneration = geracao;
     state.session = normalizeSessionTurn(DB.getSession());
-    if (!state.session) return;
+    if (!state.session) return false;
     const lock = getLockedShiftInfo(state.session);
     if (lock.isLocked && lock.lockedTurn) {
       state.manageShift = lock.lockedTurn;
@@ -2974,9 +2980,11 @@ const Frota = (() => {
     if (Array.isArray(snapshot.Ciclos_Viagens)) state.ciclosViagens = snapshot.Ciclos_Viagens;
     if (snapshot.Config_Frota) state.configFrota = snapshot.Config_Frota;
     render();
+    return true;
   }
 
   function init(session, snapshot = {}) {
+    appliedSnapshotGeneration = window.Util.geracaoSnapshot(snapshot) ?? -1;
     state.session = normalizeSessionTurn(session || DB.getSession());
     const lock = getLockedShiftInfo(state.session);
     if (lock.isLocked && lock.lockedTurn) {

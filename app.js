@@ -129,6 +129,10 @@
   if (!Array.isArray(stockEntries)) stockEntries = [];
   let hasStockTracking = stockBalances.length > 0;
   let latestSnapshot = null;
+  // Sequencia de snapshot (Pacote 1 graves): geracao monotonica
+  // do db.js ja aplicada nesta tela; snapshot velho nao entra.
+  let appliedSnapshotGeneration = -1;
+  const recentLocalRecords = new Map();
   let tripItems = [];
   // 2 entregas: operador lança uma viagem normal com o total;
   // quem confirma a dupla é o motorista (ciclo base+E2).
@@ -945,7 +949,10 @@
   }
 
   function applySnapshot(snapshot) {
-    if (!snapshot) return;
+    if (!snapshot) return false;
+    if (!window.Util.aceitarSnapshot(appliedSnapshotGeneration, snapshot)) return false;
+    const geracao = window.Util.geracaoSnapshot(snapshot);
+    if (geracao !== null) appliedSnapshotGeneration = geracao;
     latestSnapshot = snapshot;
     const storedSession = DB.getSession() || session;
     if (storedSession && SINGLE_SHIFT_PROFILES.includes(String(storedSession.Perfil || '').toUpperCase())) {
@@ -953,7 +960,22 @@
     }
     session = storedSession;
     SESSAO = session;
-    if (Array.isArray(snapshot.TB_Apontamentos)) records = snapshot.TB_Apontamentos;
+    if (Array.isArray(snapshot.TB_Apontamentos)) {
+      records = snapshot.TB_Apontamentos;
+      // Lancamento local confirmado/enfileirado agora nao some
+      // porque uma leitura comecou antes dele e voltou sem ele:
+      // preserva por 3 min ate o snapshot incluir (ou estornar).
+      const agoraLocal = Date.now();
+      const idsSnapshot = new Map(records.map((r) => [String(r.ID_Apontamento || ''), r]));
+      recentLocalRecords.forEach((entrada, id) => {
+        const doSnapshot = idsSnapshot.get(id);
+        if (doSnapshot || agoraLocal - entrada.em > 3 * 60000) {
+          recentLocalRecords.delete(id);
+          return;
+        }
+        records = [entrada.record, ...records];
+      });
+    }
     if (Array.isArray(snapshot.Cadastro_Recursos_Turno)) allResources = snapshot.Cadastro_Recursos_Turno;
     if (Array.isArray(snapshot.Cadastro_Modelos)) applyModels(snapshot.Cadastro_Modelos);
     if (Array.isArray(snapshot.Controle_Turnos)) shiftControls = snapshot.Controle_Turnos;
@@ -1003,12 +1025,13 @@
     }
 
     renderAccess();
-    if (isDriver()) return;
+    if (isDriver()) return true;
     if (!hasAuthoritativeLots) mergeExistingLots(lotProgress);
     renderOperationResources();
     renderUsers();
     renderResources();
     renderLots();
+    return true;
   }
 
   function readCachedLots() {
@@ -2511,6 +2534,9 @@
 
   function addRecordToCache(record) {
     records = [record, ...records.filter((item) => item.ID_Apontamento !== record.ID_Apontamento)];
+    if (record && record.ID_Apontamento) {
+      recentLocalRecords.set(String(record.ID_Apontamento), { record, em: Date.now() });
+    }
     DB.setCache(records);
   }
 
@@ -2603,8 +2629,8 @@
       // B5 (P4): esqueleto só aparece se as listas ainda estiverem vazias.
       beginListSkeletons();
       const result = await DB.syncAll();
-      if (result.snapshot) applySnapshot(result.snapshot);
-      else if (Array.isArray(result.records)) records = result.records;
+      const snapshotAplicado = result.snapshot ? applySnapshot(result.snapshot) : false;
+      if (!result.snapshot && Array.isArray(result.records)) records = result.records;
       const storedSession = DB.getSession() || session;
       if (storedSession && SINGLE_SHIFT_PROFILES.includes(String(storedSession.Perfil || '').toUpperCase())) {
         storedSession.Turno = storedSession.Turno_Vinculado;
@@ -2612,7 +2638,7 @@
       session = storedSession;
       SESSAO = session;
       if (isDriver()) {
-        if (window.Frota && typeof Frota.updateFromSnapshot === 'function') {
+        if (snapshotAplicado && window.Frota && typeof Frota.updateFromSnapshot === 'function') {
           Frota.updateFromSnapshot(result.snapshot || {});
         }
         if (result.snapshot && !result.snapshot.offline && !result.snapshot.partial) setLastRefreshTime();

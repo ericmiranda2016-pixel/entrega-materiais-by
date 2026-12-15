@@ -466,22 +466,135 @@
   function isCicloApoio(ciclo) {
     return String((ciclo && ciclo.destino) || '').trim().toUpperCase() === APOIO_DESTINO;
   }
-  // Mesmo ciclo de apoio pode chegar 2x (sync + realtime/cache):
-  // conta uma vez, pelo id do ciclo ou pela identidade completa.
-  function ciclosApoioUnicos(ciclos) {
-    var vistos = new Set();
-    return (ciclos || []).filter(function (c) {
-      var id = String((c && (c.id_viagem || c.id_ciclo || c.id)) || '').trim();
-      var chave = id ? 'id:' + id : [
-        normFrota(c && c.frota), normNomeChave(c && c.motorista),
-        String((c && c.data_ref) || ''), normTurn(c && c.turno),
-        String((c && c.inicio_carregamento) || ''),
-        String((c && (c.fim_entrega || c.fim_retorno)) || '')
-      ].join('|');
-      if (vistos.has(chave)) return false;
-      vistos.add(chave);
-      return true;
+  /* Dedupe pelo registro mais recente/terminal (Pacote 1 graves,
+     15/12): cache + realtime podem trazer a MESMA linha em dois
+     estados — ciclo EM_CURSO velho seguido de CONCLUIDA, ou
+     apontamento ativo seguido de ESTORNADO. "Primeiro vence"
+     mantinha o estado velho contando viagem/palete e escondia a
+     conclusao. Terminal vence nao-terminal; depois manda
+     atualizado_em, o avanco dos horarios da etapa, a linha mais
+     completa e, no empate, a ocorrencia mais nova da lista
+     (merge de realtime/cache anexa a versao nova no fim). */
+  function timestampRegistroMs(r) {
+    if (!r) return null;
+    var campos = [r.atualizado_em, r.Atualizado_Em, r.atualizadoEm,
+      r.corrigidoEm, r.confirmadoEm, r.registrado_em, r.criado_em];
+    for (var i = 0; i < campos.length; i++) {
+      var t = parseTimeMs(campos[i]);
+      if (t !== null) return t;
+    }
+    return null;
+  }
+  function rankStatusRegistro(r, tipo) {
+    var status = String((r && (r.status || r.Status)) || '').trim().toUpperCase();
+    if (tipo === 'ciclo') {
+      if (status === 'ESTORNADA') return 5;
+      if (status === 'CONCLUIDA') return 4;
+      if (status === 'AGUARDANDO_ENTREGA2') return 3;
+      if (status === 'EM_CURSO') return 2;
+      return 1;
+    }
+    if (status === 'ESTORNADO' || status === 'ESTORNADA') return 3;
+    if (status) return 2;
+    return 1;
+  }
+  function avancoRegistroMs(r) {
+    if (!r) return null;
+    var campos = [r.fim_retorno, r.fim_entrega, r.chegada_descarga,
+      r.saida_rota, r.inicio_carregamento, r.DataHora, r.data_hora];
+    var maior = null;
+    campos.forEach(function (campo) {
+      var t = parseTimeMs(campo);
+      if (t !== null && (maior === null || t > maior)) maior = t;
     });
+    return maior;
+  }
+  function completudeRegistro(r) {
+    if (!r || typeof r !== 'object') return 0;
+    return Object.keys(r).filter(function (k) {
+      var v = r[k];
+      return v !== null && v !== undefined && String(v).trim() !== '';
+    }).length;
+  }
+  // true se `candidato` deve substituir `atual`.
+  function registroMaisRecente(candidato, atual, tipo) {
+    var rankC = rankStatusRegistro(candidato, tipo);
+    var rankA = rankStatusRegistro(atual, tipo);
+    if (rankC !== rankA) return rankC > rankA;
+    var tsC = timestampRegistroMs(candidato);
+    var tsA = timestampRegistroMs(atual);
+    if (tsC !== null && tsA !== null && tsC !== tsA) return tsC > tsA;
+    if (tsC !== null && tsA === null) return true;
+    if (tsC === null && tsA !== null) return false;
+    var avC = avancoRegistroMs(candidato);
+    var avA = avancoRegistroMs(atual);
+    if (avC !== null && avA !== null && avC !== avA) return avC > avA;
+    var compC = completudeRegistro(candidato);
+    var compA = completudeRegistro(atual);
+    if (compC !== compA) return compC > compA;
+    return true; // empate: ocorrencia mais nova da lista vence
+  }
+  function dedupePorChave(lista, chaveFn, tipo) {
+    var ordem = [];
+    var porChave = new Map();
+    (Array.isArray(lista) ? lista : []).forEach(function (item, idx) {
+      var chave = chaveFn(item);
+      if (!chave) { ordem.push({ chave: null, idx: idx, item: item }); return; }
+      var atual = porChave.get(chave);
+      if (!atual) {
+        var entrada = { chave: chave, idx: idx, item: item };
+        porChave.set(chave, entrada);
+        ordem.push(entrada);
+      } else if (registroMaisRecente(item, atual.item, tipo)) {
+        atual.item = item;
+      }
+    });
+    return ordem.map(function (e) { return e.item; });
+  }
+  function dedupeApontamentos(lista) {
+    return dedupePorChave(lista, function (r) {
+      var id = String((r && (r.ID_Apontamento || r.id_apontamento)) || '').trim();
+      return id ? 'apontamento:' + id : '';
+    }, 'apontamento');
+  }
+  function chaveSemanticaCiclo(c) {
+    var inicio = String((c && c.inicio_carregamento) || '').trim();
+    if (!inicio) return '';
+    return ['ciclo-semantico', normFrota(c && c.frota),
+      normNomeChave(c && c.motorista), normTurn(c && c.turno),
+      String((c && c.data_ref) || ''), inicio,
+      normNomeChave(c && c.origem), normNomeChave(c && c.destino),
+      isCicloApoio(c) ? 'APOIO' : ''].join('|');
+  }
+  function dedupeCiclos(lista) {
+    var porId = dedupePorChave(lista, function (c) {
+      var id = String((c && (c.id_viagem || c.id_ciclo || c.id)) || '').trim();
+      return id ? 'ciclo:' + id : '';
+    }, 'ciclo');
+    // Mesmo ciclo com IDs diferentes (replay/cache): identidade
+    // semantica completa funde sem juntar viagens reais em
+    // horarios diferentes; o estado terminal/recente vence.
+    return dedupePorChave(porId, chaveSemanticaCiclo, 'ciclo');
+  }
+  // Sequencia de snapshot (Pacote 1 graves): geracao monotonica do
+  // db.js. Snapshot velho (geracao <= ja aplicada) nao sobrescreve
+  // o novo na tela; snapshot sem geracao so entra antes do
+  // primeiro snapshot gerado (cache inicial).
+  function geracaoSnapshot(snapshot) {
+    var g = Number(snapshot && snapshot._syncGeneration);
+    return Number.isFinite(g) ? g : null;
+  }
+  function aceitarSnapshot(geracaoAplicada, snapshot) {
+    var aplicada = Number(geracaoAplicada);
+    if (!Number.isFinite(aplicada) || aplicada < 0) return true;
+    var g = geracaoSnapshot(snapshot);
+    return g !== null && g > aplicada;
+  }
+  // Mesmo ciclo de apoio pode chegar 2x (sync + realtime/cache):
+  // conta uma vez, pelo id do ciclo ou pela identidade completa,
+  // sempre no estado mais recente/terminal.
+  function ciclosApoioUnicos(ciclos) {
+    return dedupeCiclos(ciclos);
   }
   // Contagem unica (revisao completa 14/12, pacote 1): KPI,
   // semaforo, ritmo, PNG e motoristas derivam TODOS do mesmo
@@ -681,7 +794,7 @@
     // resumo deduplicado).
     var viagensMap = new Map();
     var itensVistosConf = new Set();
-    (apontamentos || []).forEach(function (r) {
+    dedupeApontamentos(apontamentos).forEach(function (r) {
       if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
       var ms = parseTimeMs(r.DataHora);
       var dataRef = dataOperacionalRegistro(r.Data_Ref, r.Turno, ms);
@@ -734,13 +847,7 @@
     });
     var viagens = Array.from(viagensMap.values());
 
-    var ciclosVistosConf = new Set();
-    var ciclosFiltro = (ciclos || []).filter(function (c) {
-      var chaveCiclo = String(c.id_viagem || c.id_ciclo || c.id || '') ||
-        [normFrota(c.frota), normNomeChave(c.motorista), String(c.inicio_carregamento || ''),
-         String(c.fim_entrega || c.fim_retorno || ''), String(c.status || '')].join('|');
-      if (ciclosVistosConf.has(chaveCiclo)) return false;
-      ciclosVistosConf.add(chaveCiclo);
+    var ciclosFiltro = dedupeCiclos(ciclos).filter(function (c) {
       var status = String(c.status || '').toUpperCase();
       // AGUARDANDO_ENTREGA2: ciclo da entrega 2 ja criado (id
       // <base>-E2), esperando a entrega 1 finalizar. Entra so
@@ -764,19 +871,6 @@
         inicioMs: inicioMs, fimMs: fimMs, bruto: c
       };
     });
-    // Replay/cache pode trazer o mesmo ciclo com IDs diferentes.
-    // Identidade semantica completa evita pendencia duplicada sem
-    // juntar viagens reais em horarios diferentes.
-    var ciclosSemanticosVistos = new Set();
-    ciclosFiltro = ciclosFiltro.filter(function (c) {
-      var chave = [c.frota, normNomeChave(c.motorista), c.turno, c.dataRef,
-        c.status, c.inicioMs, c.fimMs, normNomeChave(c.origem),
-        normNomeChave(c.destino), c.apoio ? 'APOIO' : ''].join('|');
-      if (ciclosSemanticosVistos.has(chave)) return false;
-      ciclosSemanticosVistos.add(chave);
-      return true;
-    });
-
     var pares = [];
     var divergencias = [];
     var pendencias = [];
@@ -1406,6 +1500,7 @@
   }
 
   function resumoViagensOperador(apontamentos, ciclos, opts) {
+    ciclos = dedupeCiclos(ciclos);
     var options = opts || {};
     var targetDate = options.targetDate || '';
     var targetShift = options.targetShift ? normTurn(options.targetShift) : 'ALL';
@@ -1479,7 +1574,7 @@
     // outro ID_Viagem) nao dobra paletes nem cria viagem nova:
     // a deduplicacao e global, nao so dentro da viagem.
     var itensVistosGlobal = new Set();
-    (apontamentos || []).forEach(function (r) {
+    dedupeApontamentos(apontamentos).forEach(function (r) {
       if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
       var ms = parseTimeMs(r.DataHora);
       var dataRef = dataOperacionalRegistro(r.Data_Ref, r.Turno, ms);
@@ -1950,19 +2045,45 @@
      leitura, cada correção vira registro sintético em memória
      (isCorrecaoConferencia) para conferência/relatório/meta/
      gráfico enxergarem igual, sem migração de banco. */
+  function idCorrecaoDeterministico(cicloId) {
+    var base = String(cicloId || '').trim().replace(/[^A-Za-z0-9_-]/g, '-');
+    return base ? 'CORR-' + base : '';
+  }
   function normalizarCorrecoes(lista) {
-    var porId = {};
+    // Unicidade por CICLO (Pacote 1 graves): duas correcoes com
+    // IDs diferentes para o mesmo ciclo contavam 2 viagens
+    // fantasmas. A correcao do ciclo ganha o ID deterministico
+    // CORR-<ciclo>; ESTORNADO vence ativo (estorno nao ressuscita
+    // por replay de correcao antiga com outro ID).
+    var porChave = new Map();
+    var ordem = [];
     (Array.isArray(lista) ? lista : []).forEach(function (c) {
-      if (!c || !c.id) return;
-      porId[String(c.id)] = c;
+      if (!c || (!c.id && !c.cicloId)) return;
+      var cicloId = String(c.cicloId || '').trim();
+      var item = cicloId
+        ? Object.assign({}, c, { id: idCorrecaoDeterministico(cicloId), cicloId: cicloId })
+        : c;
+      var chave = cicloId ? 'ciclo:' + cicloId : 'id:' + String(item.id);
+      var atual = porChave.get(chave);
+      if (!atual) {
+        var entrada = { item: item };
+        porChave.set(chave, entrada);
+        ordem.push(entrada);
+      } else if (registroMaisRecente(item, atual.item, 'apontamento')) {
+        atual.item = item;
+      }
     });
-    return Object.values(porId);
+    return ordem.map(function (e) { return e.item; });
   }
   function mesclarCorrecao(lista, correcao) {
     var atual = normalizarCorrecoes(lista);
-    var existente = atual.find(function (c) { return String(c.id) === String(correcao.id); });
+    var nova = normalizarCorrecoes([correcao])[0] || correcao;
+    var existente = atual.find(function (c) {
+      return String(c.id) === String(nova.id) ||
+        (nova.cicloId && String(c.cicloId || '') === String(nova.cicloId));
+    });
     if (existente) return { lista: atual, existente: existente, adicionada: false };
-    atual.push(correcao);
+    atual.push(nova);
     return { lista: atual, existente: null, adicionada: true };
   }
   function correcoesParaRegistros(lista) {
@@ -2297,6 +2418,11 @@
     normNomeChave: normNomeChave,
     motoristasDisponiveisRelatorio: motoristasDisponiveisRelatorio,
     CORRECAO_MARCADOR: CORRECAO_MARCADOR,
+    dedupeApontamentos: dedupeApontamentos,
+    dedupeCiclos: dedupeCiclos,
+    geracaoSnapshot: geracaoSnapshot,
+    aceitarSnapshot: aceitarSnapshot,
+    idCorrecaoDeterministico: idCorrecaoDeterministico,
     isCorrecaoConferencia: isCorrecaoConferencia,
     podeCorrigirConferencia: podeCorrigirConferencia,
     correcaoFrotaPayloads: correcaoFrotaPayloads,
