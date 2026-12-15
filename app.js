@@ -130,6 +130,10 @@
   let hasStockTracking = stockBalances.length > 0;
   let latestSnapshot = null;
   let tripItems = [];
+  // 2 entregas na mesma saída: 1 lançamento, itens divididos em
+  // Entrega 1/2 (Entrega_Ordem por item) -> 2 ID_Viagem (base-E1/E2),
+  // contando 2 viagens na meta. Desligado = fluxo padrão intacto.
+  let duasEntregas = false;
   let lastSavedTrip = [];
   let adminUsers = [];
   let allResources = DB.getCachedResources();
@@ -160,6 +164,36 @@
 
   const showToast = (message, duration = 3200) => window.Util.toast(message, { duration, clearTimer: true });
 
+  // Ordem da entrega do item (1 ou 2). Item sem ordem válida cai no
+  // padrão posicional: 1º item = Entrega 1, demais = Entrega 2.
+  function ordemEntrega(item, index) {
+    const ordem = Number(item && item.Entrega_Ordem);
+    if (ordem === 1 || ordem === 2) return ordem;
+    return index === 0 ? 1 : 2;
+  }
+
+  // Grava o padrão posicional só em quem ainda não tem ordem —
+  // escolha já feita pelo operador nunca é sobrescrita.
+  function normalizarOrdemEntregas() {
+    tripItems.forEach((item, index) => {
+      if (![1, 2].includes(Number(item.Entrega_Ordem))) {
+        item.Entrega_Ordem = index === 0 ? 1 : 2;
+      }
+    });
+  }
+
+  function gruposDuasEntregas() {
+    const grupos = { 1: 0, 2: 0 };
+    tripItems.forEach((item, index) => { grupos[ordemEntrega(item, index)] += 1; });
+    return grupos;
+  }
+
+  function syncDuasEntregasToggle() {
+    const input = el('duasEntregasInput');
+    if (input) input.checked = duasEntregas;
+    el('duasEntregasToggle')?.classList.toggle('is-on', duasEntregas);
+  }
+
   function persistTripDraft() {
     try {
       if (!session) return;
@@ -171,6 +205,7 @@
         driver: el('driverInput') ? el('driverInput').value : '',
         fleet: el('fleetInput') ? el('fleetInput').value : '',
         tripItems: Array.isArray(tripItems) ? tripItems : [],
+        duasEntregas: duasEntregas === true,
         lastSavedTrip: Array.isArray(lastSavedTrip) ? lastSavedTrip : []
       };
       localStorage.setItem(TRIP_DRAFT_KEY, JSON.stringify(draft));
@@ -184,6 +219,8 @@
       if (String(draft.matricula || '') !== String(session.Matricula || '')) return false;
       if (draft.date !== dateRef()) {
         localStorage.removeItem(TRIP_DRAFT_KEY);
+        duasEntregas = false;
+        syncDuasEntregasToggle();
         return false;
       }
       if (draft.selectedLotId) {
@@ -193,8 +230,18 @@
       if (Array.isArray(draft.tripItems)) {
         tripItems = draft.tripItems.filter((item) =>
           item && item.Nome_Lote && item.Modelo_Base && item.Componente && Number(item.Qtd_Enviada) > 0
-        );
+        ).map((item) => {
+          // Ordem restaurada só vale 1/2; resto volta ao padrão.
+          const ordem = Number(item.Entrega_Ordem);
+          const limpo = { ...item };
+          if (ordem === 1 || ordem === 2) limpo.Entrega_Ordem = ordem;
+          else delete limpo.Entrega_Ordem;
+          return limpo;
+        });
       }
+      duasEntregas = draft.duasEntregas === true;
+      if (duasEntregas) normalizarOrdemEntregas();
+      syncDuasEntregasToggle();
       if (Array.isArray(draft.lastSavedTrip)) {
         lastSavedTrip = draft.lastSavedTrip;
       }
@@ -813,7 +860,7 @@
     renderResources();
     refreshViews();
     if (restoredDraft) {
-      showToast(`Carga em andamento restaurada (${tripItems.length} ${tripItems.length === 1 ? 'item' : 'itens'}).`, 3800);
+      showToast(`Carga em andamento restaurada (${tripItems.length} ${tripItems.length === 1 ? 'item' : 'itens'}${duasEntregas ? ' · 2 entregas, conta 2 viagens' : ''}).`, 3800);
     }
     startRealtimeAndPolling();
   }
@@ -1511,19 +1558,44 @@
   function renderTripItems() {
     const container = el('tripItemsList');
     const total = tripItems.reduce((sum, item) => sum + (Number(item.Qtd_Enviada) || 0), 0);
-    el('tripSummary').textContent = `${tripItems.length} ${tripItems.length === 1 ? 'item' : 'itens'} | ${total} paletes`;
+    syncDuasEntregasToggle();
+    el('tripSummary').textContent = `${tripItems.length} ${tripItems.length === 1 ? 'item' : 'itens'} | ${total} paletes${duasEntregas ? ' | 2 viagens' : ''}`;
+    const status = el('duasEntregasStatus');
+    if (status) {
+      if (!duasEntregas) {
+        status.textContent = '';
+        status.className = 'duas-entregas-status';
+      } else {
+        const grupos = gruposDuasEntregas();
+        const faltando = !grupos[1] ? 1 : (!grupos[2] ? 2 : 0);
+        status.textContent = faltando
+          ? `Falta item na Entrega ${faltando}: marque ao menos 1 item em cada entrega para gravar as 2 viagens.`
+          : `Entrega 1: ${grupos[1]} ${grupos[1] === 1 ? 'item' : 'itens'} · Entrega 2: ${grupos[2]} ${grupos[2] === 1 ? 'item' : 'itens'} · conta 2 viagens na meta.`;
+        status.className = `duas-entregas-status visible${faltando ? ' is-warning' : ''}`;
+      }
+    }
     if (!tripItems.length) {
-      container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Carga vazia</strong><p class="empty-state-text">Adicione um ou mais materiais para montar a carga.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="scroll-components">Escolher material</button></div>';
+      container.innerHTML = `<div class="empty-state"><strong class="empty-state-title">Carga vazia</strong><p class="empty-state-text">${duasEntregas
+        ? 'Adicione ao menos 2 materiais e marque Entrega 1 e Entrega 2.'
+        : 'Adicione um ou mais materiais para montar a carga.'}</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="scroll-components">Escolher material</button></div>`;
       return;
     }
-    container.innerHTML = tripItems.map((item, index) => `
+    container.innerHTML = tripItems.map((item, index) => {
+      const ordem = ordemEntrega(item, index);
+      const seletor = duasEntregas ? `
+        <div class="entrega-ordem-row" role="group" aria-label="Entrega deste item">
+          <button class="entrega-ordem-btn${ordem === 1 ? ' selected' : ''}" type="button" data-entrega-index="${index}" data-entrega-ordem="1" aria-pressed="${ordem === 1}">Entrega 1</button>
+          <button class="entrega-ordem-btn${ordem === 2 ? ' selected' : ''}" type="button" data-entrega-index="${index}" data-entrega-ordem="2" aria-pressed="${ordem === 2}">Entrega 2</button>
+        </div>` : '';
+      return `
       <article class="trip-item">
         <div>
           <h4 class="trip-item-title">${escapeHtml(window.Util.rotuloLote(item.Modelo_Base, item.Nome_Lote))} · ${escapeHtml(item.Componente)}</h4>
-          <p class="trip-item-meta">${escapeHtml(item.Modelo_Base)} · ${Number(item.Qtd_Enviada)} paletes</p>
-        </div>
+          <p class="trip-item-meta">${escapeHtml(item.Modelo_Base)} · ${Number(item.Qtd_Enviada)} paletes${duasEntregas ? ` · Entrega ${ordem} de 2` : ''}</p>
+        </div>${seletor}
         <button class="button button-danger remove-trip-item" type="button" data-index="${index}" aria-label="Remover item da viagem">Remover</button>
-      </article>`).join('');
+      </article>`;
+    }).join('');
   }
 
   function selectPendingComponent(event) {
@@ -2200,7 +2272,10 @@
       Nome_Lote: lot.name,
       Modelo_Base: lot.model,
       Componente: component.name,
-      Qtd_Enviada: quantity
+      Qtd_Enviada: quantity,
+      // Com 2 entregas ligadas, o padrão é 1º item na Entrega 1 e
+      // os demais na Entrega 2 (ajustável no seletor do item).
+      ...(duasEntregas ? { Entrega_Ordem: tripItems.length === 0 ? 1 : 2 } : {})
     });
     quantity = 0;
     persistTripDraft();
@@ -2214,6 +2289,14 @@
       throw new Error('Turno encerrado pela liderança. Lançamentos bloqueados para operadores.');
     }
     if (!tripItems.length) throw new Error('Adicione ao menos um material à viagem.');
+    if (duasEntregas) {
+      normalizarOrdemEntregas();
+      const grupos = gruposDuasEntregas();
+      if (!grupos[1] || !grupos[2]) {
+        const faltando = !grupos[1] ? 1 : 2;
+        throw new Error(`2 entregas: marque ao menos 1 item como Entrega ${faltando}. As duas entregas precisam ter material para contar 2 viagens na meta.`);
+      }
+    }
     if (currentShift() === 'Geral') throw new Error('Selecione um turno específico antes de gravar a viagem.');
     const driver = el('driverInput').value.trim();
     const fleet = el('fleetInput').value.trim();
@@ -2249,26 +2332,36 @@
     }
     const now = nowParts();
     const tripId = `TR-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    // 1 lançamento só (mesmo payload/fila): com 2 entregas, cada
+    // item leva ID_Viagem base-E1/E2 conforme a ordem marcada —
+    // a contagem por ID_Viagem distinto fecha 2 viagens na meta.
+    // Desligado, payload idêntico ao fluxo padrão.
     return {
       action: 'criar_viagem',
       ID_Viagem: tripId,
-      itens: tripItems.map((item) => ({
-        ID_Apontamento: `AP-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
-        ID_Viagem: tripId,
-        DataHora: now.DataHora,
-        Data_Ref: now.Data_Ref,
-        Hora_Ref: now.Hora_Ref,
-        Operador: currentOperator(),
-        Turno: currentShift(),
-        Nome_Lote: item.Nome_Lote,
-        Modelo_Base: item.Modelo_Base,
-        Componente: item.Componente,
-        Qtd_Enviada: Number(item.Qtd_Enviada),
-        Motorista: driver,
-        Frota: fleet,
-        Status: 'ENTREGUE',
-        Motivo_Estorno: ''
-      }))
+      itens: tripItems.map((item, index) => {
+        const ordem = duasEntregas ? ordemEntrega(item, index) : 0;
+        return {
+          ID_Apontamento: `AP-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
+          ID_Viagem: duasEntregas ? `${tripId}-E${ordem}` : tripId,
+          DataHora: now.DataHora,
+          Data_Ref: now.Data_Ref,
+          Hora_Ref: now.Hora_Ref,
+          Operador: currentOperator(),
+          Turno: currentShift(),
+          Nome_Lote: item.Nome_Lote,
+          Modelo_Base: item.Modelo_Base,
+          Componente: item.Componente,
+          Qtd_Enviada: Number(item.Qtd_Enviada),
+          Motorista: driver,
+          Frota: fleet,
+          Status: 'ENTREGUE',
+          Motivo_Estorno: '',
+          ...(duasEntregas ? {
+            Observacao_Auditoria: `[2ENTREGAS:${tripId}:${ordem}/2] 2 entregas mesma saída · entrega ${ordem} de 2`
+          } : {})
+        };
+      })
     };
   }
 
@@ -2370,11 +2463,15 @@
     button.classList.add('button-loading');
     button.innerHTML = '<span class="button-spinner" aria-hidden="true"></span> Gravando…';
     let savedOk = false;
+    let savedDuasEntregas = false;
     try {
       const payload = createTripPayload();
+      savedDuasEntregas = duasEntregas;
       try {
         await DB.sendOrQueue(payload);
-        showToast('Viagem gravada e sincronizada em tempo real!');
+        showToast(savedDuasEntregas
+          ? '2 viagens gravadas e sincronizadas em tempo real! (2 entregas, mesma saída)'
+          : 'Viagem gravada e sincronizada em tempo real!');
       } catch (error) {
         if (error.code === 'SHIFT_CLOSED') {
           await silentSync();
@@ -2384,7 +2481,9 @@
           if (goToLoginIfUnauthorized(error)) return;
           throw error;
         }
-        showToast('Sem conexão: viagem salva na fila do celular.');
+        showToast(savedDuasEntregas
+          ? 'Sem conexão: 2 viagens salvas na fila do celular. (2 entregas, mesma saída)'
+          : 'Sem conexão: viagem salva na fila do celular.');
       }
       payload.itens.forEach((record) => {
         addRecordToCache(record);
@@ -2392,6 +2491,8 @@
       });
       lastSavedTrip = payload.itens;
       tripItems = [];
+      // Próxima carga volta ao padrão: toggle desligado no draft.
+      duasEntregas = false;
       quantity = 0;
       persistTripDraft();
       renderLots();
@@ -2403,20 +2504,20 @@
     } finally {
       // B4 (P5): estado de sucesso (check + verde) só quando gravou.
       button.classList.remove('button-loading');
-      if (savedOk) flashTripSavedState(button);
+      if (savedOk) flashTripSavedState(button, savedDuasEntregas);
       else { button.innerHTML = button._savedOriginalHtml; button.disabled = isCurrentShiftClosedForOperator(); }
     }
   }
 
   // B4 (P5): estado de sucesso do botão de registrar viagem — check
   // desenhado + verde por 450 ms; depois volta o rótulo original.
-  function flashTripSavedState(button) {
+  function flashTripSavedState(button, duasViagens = false) {
     if (!button) return;
     if (button._savedTimer) window.clearTimeout(button._savedTimer);
     if (button._savedOriginalHtml === undefined) button._savedOriginalHtml = button.innerHTML;
     button.disabled = true;
     button.classList.add('button-success-state');
-    button.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg> Viagem gravada!';
+    button.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg> ${duasViagens ? '2 viagens gravadas!' : 'Viagem gravada!'}`;
     button._savedTimer = window.setTimeout(() => {
       button.classList.remove('button-success-state');
       button.innerHTML = button._savedOriginalHtml;
@@ -4050,7 +4151,11 @@
     // Na visão convidada, sair não apaga rascunho nem sessão de quem
     // usa o aparelho de verdade — e o parâmetro sai da URL para um
     // recarregamento não reabrir a visão do Coordenador sozinho.
-    if (!guest) localStorage.removeItem(TRIP_DRAFT_KEY);
+    if (!guest) {
+      localStorage.removeItem(TRIP_DRAFT_KEY);
+      duasEntregas = false;
+      syncDuasEntregasToggle();
+    }
     if (guest) {
       try {
         const url = new URL(window.location.href);
@@ -4099,7 +4204,30 @@
         showToast(error.message || 'Não foi possível adicionar o material.', 4500);
       }
     });
+    el('duasEntregasInput')?.addEventListener('change', (event) => {
+      duasEntregas = event.target.checked === true;
+      // Ligar aplica o padrão (1º item Entrega 1, demais Entrega 2)
+      // só em quem ainda não tem ordem; desligar mantém a ordem no
+      // draft, mas o payload volta ao fluxo padrão de 1 viagem.
+      if (duasEntregas) normalizarOrdemEntregas();
+      persistTripDraft();
+      renderTripItems();
+      if (duasEntregas) {
+        showToast('2 entregas ligadas: conta 2 viagens na meta. Marque Entrega 1 e Entrega 2 nos itens.', 4200);
+      }
+    });
     el('tripItemsList').addEventListener('click', (event) => {
+      const ordemButton = event.target.closest('.entrega-ordem-btn');
+      if (ordemButton) {
+        const item = tripItems[Number(ordemButton.dataset.entregaIndex)];
+        const ordem = Number(ordemButton.dataset.entregaOrdem);
+        if (item && (ordem === 1 || ordem === 2)) {
+          item.Entrega_Ordem = ordem;
+          persistTripDraft();
+          renderTripItems();
+        }
+        return;
+      }
       const button = event.target.closest('.remove-trip-item');
       if (!button) return;
       tripItems.splice(Number(button.dataset.index), 1);

@@ -82,6 +82,9 @@ const Frota = (() => {
     handoverCargo: 'Vazia',
     selectedDestino: 'Fábrica 1',
     customDestinoText: '',
+    duasEntregas: false,
+    selectedDestino2: 'Fábrica 8',
+    customDestino2Text: '',
     selectedRetorno: 'Tenda 10',
     customRetornoText: '',
     handoverLocal: '',
@@ -776,6 +779,31 @@ const Frota = (() => {
     return ['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO'].includes(frotaObj.status);
   }
 
+  // 2 entregas mesma saída (Eric 15/12): ciclo 2 nasce aguardando
+  // (id determinístico <id1>-E2) na saída e ativa sozinho ao
+  // finalizar a entrega 1 — sem retorno/carregamento entre elas.
+  function cicloSegundaEntregaAguardando(frotaObj) {
+    const id1 = String(frotaObj?.viagem_atual_id || '');
+    if (!id1 || id1.endsWith('-E2')) return null;
+    return (state.ciclosViagens || []).find((c) =>
+      c.id_viagem === `${id1}-E2`
+      && String(c.status || '').toUpperCase() === 'AGUARDANDO_ENTREGA2') || null;
+  }
+  function duplaLocal(frotaObj) {
+    try {
+      const raw = JSON.parse(localStorage.getItem('byd_dupla_entrega') || 'null');
+      if (raw && raw.idViagem1 === String(frotaObj?.viagem_atual_id || '')
+        && String(raw.matricula || '') === String(state.session?.Matricula || '')) return raw;
+    } catch (_) {}
+    return null;
+  }
+  function infoDuplaAtual(frotaObj) {
+    const ciclo2 = cicloSegundaEntregaAguardando(frotaObj);
+    if (ciclo2) return { destino2: ciclo2.destino || '', ciclo2 };
+    const local = duplaLocal(frotaObj);
+    return local ? { destino2: local.destino2 || '', ciclo2: null } : null;
+  }
+
   function computeShiftStats(targetDate, targetShift) {
     const lock = getLockedShiftInfo();
     const effectiveShift = (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : normTurn(targetShift);
@@ -1221,28 +1249,53 @@ const Frota = (() => {
         const destinoLabel = state.selectedDestino === CUSTOM_LOCAL_VALUE
           ? (state.customDestinoText.trim() || 'Novo Local')
           : state.selectedDestino;
+        const dest2Options = getAvailableLocations([state.selectedDestino2])
+          .filter((l) => l !== currentFrota.local_atual && l !== destinoLabel);
+        if (state.selectedDestino2 !== CUSTOM_LOCAL_VALUE && !dest2Options.includes(state.selectedDestino2)) {
+          state.selectedDestino2 = dest2Options[0] || 'Fábrica 8';
+        }
+        const destino2Label = state.selectedDestino2 === CUSTOM_LOCAL_VALUE
+          ? (state.customDestino2Text.trim() || 'Novo Local')
+          : state.selectedDestino2;
         stepActionBlock = `
           <div class="u-002535c2">
+            <button type="button" id="btnFrotaDuasEntregas" class="button u-6b45df93" aria-pressed="${state.duasEntregas ? 'true' : 'false'}" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('route', 18)} ${state.duasEntregas ? '2 ENTREGAS ATIVO · CONTA 2 NA META (toque para voltar a 1)' : '2 ENTREGAS NA MESMA SAÍDA · CONTA 2 NA META'}
+            </button>
             <label class="field u-a7409f75">
-              <span>Destino da Entrega</span>
+              <span>${state.duasEntregas ? 'Destino da Entrega 1' : 'Destino da Entrega'}</span>
               ${renderLocationSelect('frotaDestinoSelect', 'frotaDestinoCustom', state.selectedDestino, state.customDestinoText, currentFrota.local_atual)}
             </label>
+            ${state.duasEntregas ? `
+            <label class="field u-a7409f75">
+              <span>Destino da Entrega 2</span>
+              ${renderLocationSelect('frotaDestino2Select', 'frotaDestino2Custom', state.selectedDestino2, state.customDestino2Text, currentFrota.local_atual)}
+            </label>
+            <div class="u-8cc0e684">${iconSvg('route', 16)} Carregou os dois juntos: entrega em <strong>${esc(destinoLabel)}</strong>, depois segue direto para <strong>${esc(destino2Label)}</strong> sem voltar. Conta <strong>2 viagens</strong>.</div>` : ''}
             <button type="button" id="btnFrotaSairRota" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
-              ${iconSvg('truck', 20)} SAIR PARA ENTREGA (${esc(destinoLabel)})
+              ${iconSvg('truck', 20)} ${state.duasEntregas ? `SAIR PARA 2 ENTREGAS (${esc(destinoLabel)} → ${esc(destino2Label)})` : `SAIR PARA ENTREGA (${esc(destinoLabel)})`}
             </button>
           </div>`;
       } else if (currentFrota.status === 'EM_ROTA') {
+        const dupla = infoDuplaAtual(currentFrota);
+        const ehEntrega2 = String(currentFrota.viagem_atual_id || '').endsWith('-E2');
         stepActionBlock = `
           <div class="u-002535c2">
+            ${dupla ? `<div class="u-8cc0e684">${iconSvg('route', 16)} <strong>Entrega 1 de 2</strong> em ${esc(currentFrota.destino)} · depois segue direto para <strong>${esc(dupla.destino2)}</strong>, sem voltar.</div>` : ''}
+            ${ehEntrega2 ? `<div class="u-8cc0e684">${iconSvg('route', 16)} <strong>Entrega 2 de 2</strong> em ${esc(currentFrota.destino)}.</div>` : ''}
             <button type="button" id="btnFrotaChegadaDescarga" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
               ${iconSvg('map-pin', 20)} CHEGADA NO DESTINO / DESCARGA (${esc(currentFrota.destino)})
             </button>
           </div>`;
       } else if (currentFrota.status === 'DESCARREGANDO') {
+        const dupla = infoDuplaAtual(currentFrota);
+        const ehEntrega2 = String(currentFrota.viagem_atual_id || '').endsWith('-E2');
         stepActionBlock = `
           <div class="u-002535c2">
+            ${dupla ? `<div class="u-8cc0e684">${iconSvg('route', 16)} <strong>Entrega 1 de 2</strong> · ao finalizar, a <strong>entrega 2 (${esc(dupla.destino2)}) inicia sozinha</strong>, sem retorno nem novo carregamento.</div>` : ''}
+            ${ehEntrega2 ? `<div class="u-8cc0e684">${iconSvg('route', 16)} <strong>Entrega 2 de 2</strong> · ao finalizar, escolha retornar ou novo carregamento.</div>` : ''}
             <button type="button" id="btnFrotaFinalizarEntrega" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
-              ${iconSvg('circle-check', 20)} FINALIZAR ENTREGA (+1 NA META)
+              ${iconSvg('circle-check', 20)} ${dupla ? `FINALIZAR ENTREGA 1 · INICIAR ENTREGA 2 (+1 NA META)` : 'FINALIZAR ENTREGA (+1 NA META)'}
             </button>
           </div>`;
       } else if (currentFrota.status === 'RETORNANDO') {
@@ -1553,6 +1606,7 @@ const Frota = (() => {
       state.selectedLocal = origem;
       state.customLocalText = '';
       state.showPostDeliveryChoice = false;
+      state.duasEntregas = false;
       runAction({
         action: 'iniciar_carregamento_frota',
         id_viagem: `VG-${Date.now()}`,
@@ -1612,6 +1666,17 @@ const Frota = (() => {
     document.getElementById('frotaDestinoCustom')?.addEventListener('input', (e) => {
       state.customDestinoText = e.target.value;
     });
+    document.getElementById('btnFrotaDuasEntregas')?.addEventListener('click', () => {
+      state.duasEntregas = !state.duasEntregas;
+      render();
+    });
+    document.getElementById('frotaDestino2Select')?.addEventListener('change', (e) => {
+      state.selectedDestino2 = e.target.value;
+      render();
+    });
+    document.getElementById('frotaDestino2Custom')?.addEventListener('input', (e) => {
+      state.customDestino2Text = e.target.value;
+    });
 
     document.getElementById('btnFrotaSairRota')?.addEventListener('click', () => {
       if (!currentFrota || currentFrota.status !== 'CARREGANDO') return;
@@ -1619,6 +1684,22 @@ const Frota = (() => {
       const destino = resolveLocationValue('frotaDestinoSelect', 'frotaDestinoCustom', state.selectedDestino);
       state.selectedDestino = destino;
       state.customDestinoText = '';
+      let destino2 = '';
+      if (state.duasEntregas) {
+        destino2 = resolveLocationValue('frotaDestino2Select', 'frotaDestino2Custom', state.selectedDestino2);
+        if (!destino2 || destino2.trim().toLowerCase() === destino.trim().toLowerCase()) {
+          toast('Escolha destinos diferentes para a entrega 1 e a entrega 2.');
+          return;
+        }
+        state.selectedDestino2 = destino2;
+        state.customDestino2Text = '';
+        try {
+          localStorage.setItem('byd_dupla_entrega', JSON.stringify({
+            idViagem1: currentFrota.viagem_atual_id, destino1: destino, destino2,
+            matricula: String(s.Matricula || '')
+          }));
+        } catch (_) {}
+      }
       runAction({
         action: 'avancar_etapa_frota',
         etapa: 'SAIDA_ROTA',
@@ -1626,10 +1707,11 @@ const Frota = (() => {
         frota: currentFrota.frota,
         origem: currentFrota.local_atual,
         destino,
+        ...(destino2 ? { duas_entregas: true, destino2 } : {}),
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, `Em rota para ${destino}!`);
+      }, destino2 ? `Em rota para 2 entregas: ${destino} → ${destino2}!` : `Em rota para ${destino}!`);
     });
 
     document.getElementById('btnFrotaChegadaDescarga')?.addEventListener('click', () => {
@@ -1650,10 +1732,18 @@ const Frota = (() => {
     document.getElementById('btnFrotaFinalizarEntrega')?.addEventListener('click', () => {
       if (!currentFrota || currentFrota.status !== 'DESCARREGANDO') return;
       const s = state.session;
+      const dupla = infoDuplaAtual(currentFrota);
       state.lastCompletedTripId = currentFrota.viagem_atual_id;
       state.lastDeliveryLocation = currentFrota.local_atual;
       state.selectedLocal = currentFrota.local_atual;
-      state.showPostDeliveryChoice = true;
+      // Entrega 1 de 2: nada de escolha pós-entrega — a entrega 2
+      // inicia sozinha no mesmo toque (camada de dados ativa o
+      // ciclo aguardando e aponta a frota para ele).
+      state.showPostDeliveryChoice = !dupla;
+      if (!dupla) {
+        state.duasEntregas = false;
+        try { localStorage.removeItem('byd_dupla_entrega'); } catch (_) {}
+      }
       runAction({
         action: 'avancar_etapa_frota',
         etapa: 'FINALIZAR_ENTREGA',
@@ -1665,7 +1755,7 @@ const Frota = (() => {
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, 'Entrega contabilizada na meta e no ranking!');
+      }, dupla ? `Entrega 1 contabilizada! Entrega 2 iniciada para ${dupla.destino2}.` : 'Entrega contabilizada na meta e no ranking!');
     });
 
     document.getElementById('frotaRetornoSelect')?.addEventListener('change', (e) => {

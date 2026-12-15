@@ -354,6 +354,33 @@
     return operationalDate(turno, new Date(horarioMs), 9);
   }
 
+  /* 2 entregas na mesma saida (Eric 15/12/2026): o operador lanca
+     as duas viagens no mesmo carregamento (mesma frota/horario) e
+     marca cada item em Observacao_Auditoria com
+     [2ENTREGAS:<grupo>:1/2] ou [2ENTREGAS:<grupo>:2/2] — grupo
+     igual nas duas viagens, ordem = entrega 1 ou 2. O motorista
+     gera o ciclo base e o ciclo <base>-E2 (nasce
+     AGUARDANDO_ENTREGA2, ativa EM_CURSO ao finalizar a entrega 1).
+     Sem o marcador, as duas viagens no mesmo horario cairiam em
+     "ambiguo" na conferencia; com ele, conferirViagens pre-amarra
+     ordem 1 -> ciclo base e ordem 2 -> ciclo base-E2. */
+  function parseMarcador2Entregas(recordOrObs) {
+    var obs = (recordOrObs && typeof recordOrObs === 'object')
+      ? String(recordOrObs.Observacao_Auditoria || recordOrObs.observacao_auditoria || '')
+      : String(recordOrObs || '');
+    var m = obs.match(/\[2ENTREGAS:([^\]]+):([12])\/2\]/i);
+    if (!m) return null;
+    var grupo = m[1].trim();
+    if (!grupo || /[\s\[\]]/.test(grupo)) return null;
+    return { grupo: grupo, ordem: Number(m[2]), total: 2 };
+  }
+  function montarMarcador2Entregas(grupo, ordem) {
+    var g = String(grupo || '').trim();
+    var o = Number(ordem);
+    if (!g || /[\s\[\]:]/.test(g) || (o !== 1 && o !== 2)) return '';
+    return '[2ENTREGAS:' + g + ':' + o + '/2]';
+  }
+
   function conferirViagens(apontamentos, ciclos, opts) {
     var options = opts || {};
     var targetDate = options.targetDate || '';
@@ -387,9 +414,22 @@
         v = {
           id: id, frota: normFrota(r.Frota), motorista: normNome(r.Motorista),
           turno: normTurn(r.Turno), dataRef: dataRef, horarioMs: ms,
-          paletes: 0, itens: [], correcao: isCorrecaoConferencia(r)
+          paletes: 0, itens: [], correcao: isCorrecaoConferencia(r),
+          duasEntregas: null, duasEntregasConflito: false
         };
         viagensMap.set(id, v);
+      }
+      // Marcador de dupla por item: todos os itens da viagem
+      // carregam o mesmo grupo/ordem; divergencia entre itens
+      // cancela a pre-amarracao (volta para a conferencia normal).
+      var marcadorDupla = parseMarcador2Entregas(r);
+      if (marcadorDupla && !v.duasEntregasConflito) {
+        if (!v.duasEntregas) v.duasEntregas = marcadorDupla;
+        else if (v.duasEntregas.grupo !== marcadorDupla.grupo ||
+                 v.duasEntregas.ordem !== marcadorDupla.ordem) {
+          v.duasEntregas = null;
+          v.duasEntregasConflito = true;
+        }
       }
       if (!v.frota) v.frota = normFrota(r.Frota);
       if (!v.motorista) v.motorista = normNome(r.Motorista);
@@ -411,7 +451,11 @@
       if (ciclosVistosConf.has(chaveCiclo)) return false;
       ciclosVistosConf.add(chaveCiclo);
       var status = String(c.status || '').toUpperCase();
-      if (status !== 'CONCLUIDA' && status !== 'EM_CURSO') return false;
+      // AGUARDANDO_ENTREGA2: ciclo da entrega 2 ja criado (id
+      // <base>-E2), esperando a entrega 1 finalizar. Entra so
+      // para a pre-amarracao da dupla; nao e divergencia.
+      if (status !== 'CONCLUIDA' && status !== 'EM_CURSO' &&
+          status !== 'AGUARDANDO_ENTREGA2') return false;
       var inicioMs = parseTimeMs(c.inicio_carregamento);
       var dataRef = dataOperacionalRegistro(c.data_ref, c.turno, inicioMs);
       return noFiltro(dataRef, c.turno);
@@ -420,7 +464,8 @@
       var fimMs = parseTimeMs(c.fim_entrega) || parseTimeMs(c.fim_retorno) ||
         parseTimeMs(c.chegada_descarga) || parseTimeMs(c.saida_rota) || inicioMs;
       return {
-        id: String(c.id_viagem || ''), frota: normFrota(c.frota),
+        id: String(c.id_viagem || c.id_ciclo || c.id || '').trim(),
+        frota: normFrota(c.frota),
         motorista: normNome(c.motorista), turno: normTurn(c.turno),
         dataRef: dataOperacionalRegistro(c.data_ref, c.turno, inicioMs),
         status: String(c.status || '').toUpperCase(), apoio: isCicloApoio(c),
@@ -437,12 +482,18 @@
 
     var ciclosConcluidos = [];
     var ciclosEmCurso = [];
+    var ciclosAguardandoEntrega2 = [];
     ciclosFiltro.forEach(function (c) {
       if (c.apoio) {
         if (c.status === 'CONCLUIDA') { apoioConferidos++; apoioCiclos.push(c); }
         else aguardando.push({ tipo: 'apoio_em_curso', ciclo: c });
         return;
       }
+      // Entrega 2 aguardando: sem fim ainda por definicao — nao
+      // e ciclo_sem_dados nem divergencia; so pre-amarra com a
+      // viagem ordem 2 do grupo (ou segura lancamento da mesma
+      // frota em aguardando, abaixo).
+      if (c.status === 'AGUARDANDO_ENTREGA2') { ciclosAguardandoEntrega2.push(c); return; }
       if (!c.frota || c.fimMs === null) { semDados.push({ tipo: 'ciclo_sem_dados', ciclo: c }); return; }
       if (c.status === 'CONCLUIDA') ciclosConcluidos.push(c);
       else ciclosEmCurso.push(c);
@@ -454,12 +505,153 @@
       else viagensConferiveis.push(v);
     });
 
+    /* Pre-amarracao da dupla (2 entregas mesma saida): grupo do
+       operador (ordem 1/2 no marcador) x par de ciclos do
+       motorista (base + base-E2). Roda ANTES da deteccao de
+       ambiguo: as duas viagens tem o mesmo horario, entao sem
+       isto cada ciclo enxergaria dois lancamentos empatados.
+       Identificacao do par: mesma frota, horario do lancamento
+       dentro da janela do par e proximidade do inicio do ciclo
+       base (primeiro nome do motorista desempata). Empate real
+       entre dois pares/grupos NAO pre-amarra — cai na conferencia
+       normal, que sinaliza ambiguo em vez de amarrar errado.
+       Ciclo concluido vira par conferido; EM_CURSO/
+       AGUARDANDO_ENTREGA2 vira aguardando com a viagem ja
+       amarrada (nunca divergencia lancamento_sem_ciclo). */
+    var ciclosPreAmarrados = new Set();
+    var viagensPreAmarradas = new Set();
+    var gruposDupla = new Map();
+    viagensConferiveis.forEach(function (v) {
+      if (!v.duasEntregas || v.duasEntregasConflito || v.correcao) return;
+      var g = gruposDupla.get(v.duasEntregas.grupo);
+      if (!g) {
+        g = { grupo: v.duasEntregas.grupo, porOrdem: {}, conflito: false };
+        gruposDupla.set(g.grupo, g);
+      }
+      var ordem = v.duasEntregas.ordem;
+      if (g.porOrdem[ordem] && g.porOrdem[ordem].id !== v.id) g.conflito = true;
+      else g.porOrdem[ordem] = v;
+    });
+    var ciclosPorId = new Map();
+    ciclosConcluidos.concat(ciclosEmCurso, ciclosAguardandoEntrega2)
+      .forEach(function (c) {
+        if (c.id && !ciclosPorId.has(c.id)) ciclosPorId.set(c.id, c);
+      });
+    var paresCiclosDupla = [];
+    ciclosPorId.forEach(function (c) {
+      if (/-E2$/.test(c.id)) {
+        // E2 orfao (base fora do filtro): ainda amarra a ordem 2.
+        var baseId = c.id.slice(0, -3);
+        if (!ciclosPorId.has(baseId)) {
+          paresCiclosDupla.push({ baseId: baseId, base: null, entrega2: c });
+        }
+        return;
+      }
+      var entrega2 = ciclosPorId.get(c.id + '-E2');
+      if (entrega2) paresCiclosDupla.push({ baseId: c.id, base: c, entrega2: entrega2 });
+    });
+    var ligacoesDupla = [];
+    gruposDupla.forEach(function (g) {
+      if (g.conflito) return;
+      paresCiclosDupla.forEach(function (par) {
+        var refInicio = par.base ? par.base.inicioMs : par.entrega2.inicioMs;
+        var refFim = Math.max(
+          par.base && par.base.fimMs !== null ? par.base.fimMs : -Infinity,
+          par.entrega2.fimMs !== null ? par.entrega2.fimMs : -Infinity);
+        if (refFim === -Infinity) refFim = refInicio;
+        if (refInicio === null) refInicio = refFim;
+        if (refInicio === null || refFim === null) return;
+        var ligacoes = [];
+        var distancia = 0;
+        var motoristaDivergente = false;
+        var incompativel = false;
+        [1, 2].forEach(function (ordem) {
+          var v = g.porOrdem[ordem];
+          if (!v) return;
+          var c = ordem === 1 ? par.base : par.entrega2;
+          if (!c) return; // ordem sem ciclo neste par (E2 orfao)
+          if (v.frota !== c.frota ||
+              v.horarioMs < refInicio - JANELA_ANTES ||
+              v.horarioMs > refFim + JANELA_DEPOIS) {
+            incompativel = true;
+            return;
+          }
+          distancia += Math.abs(v.horarioMs - refInicio);
+          if (v.motorista && c.motorista &&
+              primeiroNome(v.motorista) !== primeiroNome(c.motorista)) {
+            motoristaDivergente = true;
+          }
+          ligacoes.push({ viagem: v, ciclo: c, ordem: ordem });
+        });
+        if (incompativel || !ligacoes.length) return;
+        ligacoesDupla.push({
+          grupo: g.grupo, par: par, ligacoes: ligacoes,
+          distanciaMs: distancia, divergente: motoristaDivergente ? 1 : 0
+        });
+      });
+    });
+    // Empate de verdade (mesmo tier de motorista, distancia a
+    // menos de EMPATE) bloqueia o grupo/par inteiro: sem chute.
+    var gruposDuplaBloqueados = new Set();
+    var paresDuplaBloqueados = new Set();
+    [['grupo', gruposDuplaBloqueados], ['par', paresDuplaBloqueados]]
+      .forEach(function (cfg) {
+        var porChave = new Map();
+        ligacoesDupla.forEach(function (l) {
+          var chave = cfg[0] === 'grupo' ? l.grupo : l.par.baseId;
+          if (!porChave.has(chave)) porChave.set(chave, []);
+          porChave.get(chave).push(l);
+        });
+        porChave.forEach(function (lista, chave) {
+          lista.sort(function (a, b) {
+            return a.divergente - b.divergente || a.distanciaMs - b.distanciaMs;
+          });
+          if (lista.length >= 2 && lista[0].divergente === lista[1].divergente &&
+              lista[1].distanciaMs - lista[0].distanciaMs < EMPATE) {
+            cfg[1].add(chave);
+          }
+        });
+      });
+    ligacoesDupla.sort(function (a, b) {
+      return a.divergente - b.divergente || a.distanciaMs - b.distanciaMs;
+    });
+    var gruposDuplaUsados = new Set();
+    var paresDuplaUsados = new Set();
+    ligacoesDupla.forEach(function (l) {
+      if (gruposDuplaBloqueados.has(l.grupo) || gruposDuplaUsados.has(l.grupo) ||
+          paresDuplaBloqueados.has(l.par.baseId) || paresDuplaUsados.has(l.par.baseId)) return;
+      gruposDuplaUsados.add(l.grupo);
+      paresDuplaUsados.add(l.par.baseId);
+      l.ligacoes.forEach(function (lig) {
+        viagensPreAmarradas.add(lig.viagem.id);
+        ciclosPreAmarrados.add(lig.ciclo.id);
+        var dupla = { grupo: l.grupo, ordem: lig.ordem, total: 2 };
+        if (lig.ciclo.status === 'CONCLUIDA') {
+          pares.push({
+            ciclo: lig.ciclo, viagem: lig.viagem,
+            distanciaMs: Math.abs(lig.viagem.horarioMs - lig.ciclo.fimMs),
+            confianca: (lig.ciclo.motorista && lig.viagem.motorista &&
+              normNomeChave(lig.ciclo.motorista) === normNomeChave(lig.viagem.motorista))
+              ? 'alta' : 'media',
+            dupla: dupla
+          });
+        } else {
+          aguardando.push({
+            tipo: lig.ciclo.status === 'AGUARDANDO_ENTREGA2'
+              ? 'viagem_ciclo_aguardando_entrega2' : 'viagem_ciclo_em_curso',
+            viagem: lig.viagem, ciclo: lig.ciclo, dupla: dupla
+          });
+        }
+      });
+    });
+
     // Candidatos por ciclo + detecção de empate ambíguo.
     var viagensReservadas = new Set();
     var ciclosAmarrar = [];
     ciclosConcluidos.forEach(function (c) {
+      if (ciclosPreAmarrados.has(c.id)) return;
       var candidatos = viagensConferiveis.filter(function (v) {
-        return v.frota === c.frota &&
+        return !viagensPreAmarradas.has(v.id) && v.frota === c.frota &&
           v.horarioMs >= (c.inicioMs !== null ? c.inicioMs : c.fimMs) - JANELA_ANTES &&
           v.horarioMs <= c.fimMs + JANELA_DEPOIS;
       }).map(function (v) {
@@ -516,13 +708,16 @@
     });
 
     viagensConferiveis.forEach(function (v) {
-      if (viagensUsadas.has(v.id)) return;
+      if (viagensUsadas.has(v.id) || viagensPreAmarradas.has(v.id)) return;
       // Correção órfã (ciclo sumiu/estornou) não vira divergência
       // nova: ela não é lançamento do operador.
       if (v.correcao) return;
-      var emCurso = ciclosEmCurso.some(function (c) {
-        return c.frota === v.frota && c.inicioMs !== null &&
-          v.horarioMs >= c.inicioMs - JANELA_ANTES;
+      // Ciclo em curso ou entrega 2 aguardando (sem pre-amarracao,
+      // ex.: lancamento sem marcador) segura a viagem em
+      // aguardando em vez de divergencia prematura.
+      var emCurso = ciclosEmCurso.concat(ciclosAguardandoEntrega2).some(function (c) {
+        return !ciclosPreAmarrados.has(c.id) && c.frota === v.frota &&
+          c.inicioMs !== null && v.horarioMs >= c.inicioMs - JANELA_ANTES;
       });
       if (emCurso) {
         aguardando.push({ tipo: 'viagem_ciclo_em_curso', viagem: v });
@@ -1405,6 +1600,8 @@
     APOIO_DESTINO: APOIO_DESTINO,
     isCicloApoio: isCicloApoio,
     ritmoPorHora: ritmoPorHora,
+    parseMarcador2Entregas: parseMarcador2Entregas,
+    montarMarcador2Entregas: montarMarcador2Entregas,
     conferirViagens: conferirViagens,
     resumoViagensOperador: resumoViagensOperador,
     resolverNomeMotorista: resolverNomeMotorista,

@@ -311,6 +311,24 @@
     .row-exception{border-left:3px solid var(--danger);padding-left:12px}
     .pending-lot-title,.trip-item-title,.history-name,.user-name{font-weight:700;font-size:14px}
     .trip-item-meta,.history-sub,.user-detail{color:var(--muted);font-size:12.5px;margin-top:2px}
+    /* 2 entregas na mesma saída (operador): toggle claro no card da
+       Carga + seletor Entrega 1/2 por item, alvos de toque 44px. */
+    .duas-entregas-toggle{display:flex;align-items:center;gap:12px;min-height:44px;margin-top:12px;
+      padding:10px 12px;border:1px solid var(--border-strong);border-radius:8px;
+      background:var(--surface-2);cursor:pointer}
+    .duas-entregas-toggle.is-on{border-color:var(--byd-blue);background:var(--byd-blue-soft)}
+    .duas-entregas-toggle input{flex:none;width:24px;height:24px;margin:0;accent-color:var(--byd-blue);cursor:pointer}
+    .duas-entregas-toggle strong{display:block;font-size:14px;color:var(--text)}
+    .duas-entregas-toggle small{display:block;margin-top:2px;font-size:12.5px;color:var(--muted)}
+    .duas-entregas-status{display:none;margin:8px 0 0;font-size:13px;color:var(--muted)}
+    .duas-entregas-status.visible{display:block}
+    .duas-entregas-status.is-warning{color:var(--warning-text);font-weight:600}
+    .entrega-ordem-row{display:flex;gap:8px;margin-top:8px}
+    .entrega-ordem-btn{flex:1;min-height:44px;padding:8px 12px;border-radius:8px;
+      border:1px solid var(--border-strong);background:var(--surface-2);color:var(--text);
+      font-size:13px;font-weight:600;cursor:pointer}
+    .entrega-ordem-btn.selected{border-color:var(--byd-blue);background:var(--byd-blue-soft);color:var(--byd-blue-text)}
+    .entrega-ordem-btn:active{transform:scale(.98)}
     .pending-component{display:block;width:100%;text-align:left;background:none;border:none;color:inherit;
       padding:8px 0;cursor:pointer;font:inherit}
     .pending-component:hover{background:var(--surface-hover)}
@@ -1048,6 +1066,14 @@
             <h2 class="card-title">4. Carga da Viagem</h2>
             <span id="tripSummary" class="meta-badge">0 itens | 0 paletes</span>
           </div>
+          <label id="duasEntregasToggle" class="duas-entregas-toggle">
+            <input id="duasEntregasInput" type="checkbox">
+            <span>
+              <strong>2 entregas · conta 2 na meta</strong>
+              <small>Mesma saída, 2 viagens: marque cada item como Entrega 1 ou Entrega 2.</small>
+            </span>
+          </label>
+          <p id="duasEntregasStatus" class="duas-entregas-status" role="status"></p>
           <div id="tripItemsList" class="stack"></div>
         </article>
 

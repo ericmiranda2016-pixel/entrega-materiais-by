@@ -2284,6 +2284,99 @@ const DB = (() => {
           'INVALID_INPUT'
         );
 
+        // 2 entregas mesma saída (Eric 15/12): ciclo 2 nasce
+        // AGUARDANDO_ENTREGA2 (id determinístico <id1>-E2, fora de
+        // meta/ranking/conferência enquanto aguarda) na SAIDA_ROTA
+        // e ativa sozinho no FINALIZAR_ENTREGA da entrega 1, sem
+        // retorno/carregamento. Sem migração: status é texto livre.
+        const idViagem2 = idViagem.endsWith('-E2') ? '' : `${idViagem}-E2`;
+        const fetchCiclo2 = async () => {
+          if (!idViagem2) return null;
+          const rows = await restRequest(
+            `ciclos_viagens?select=*&id_viagem=eq.${encodeURIComponent(idViagem2)}&limit=1`
+          );
+          return Array.isArray(rows) && rows.length ? rows[0] : null;
+        };
+        const validarDestino2 = (destino1, destino2) => {
+          const d2 = assertTextoObrigatorio(destino2, 'O destino da entrega 2');
+          if (d2.trim().toLowerCase() === String(destino1 || '').trim().toLowerCase()) {
+            throw apiError('Entrega 1 e entrega 2 precisam de destinos diferentes.', 'INVALID_INPUT');
+          }
+          if (d2.trim().toUpperCase() === 'APOIO') {
+            throw apiError('Destino da entrega 2 inválido.', 'INVALID_INPUT');
+          }
+          return d2;
+        };
+        const ensureCiclo2 = async (destino1, destino2, saidaIso) => {
+          const existente = await fetchCiclo2();
+          if (existente) {
+            const compativel = String(existente.frota || '').toUpperCase() === frota
+              && String(existente.origem || '').trim().toLowerCase() === String(destino1).trim().toLowerCase()
+              && String(existente.destino || '').trim().toLowerCase() === String(destino2).trim().toLowerCase()
+              && ['AGUARDANDO_ENTREGA2', 'EM_CURSO', 'CONCLUIDA']
+                .includes(String(existente.status || '').toUpperCase());
+            if (!compativel) {
+              throw apiError('Já existe uma entrega 2 diferente para esta viagem. Avise a liderança.', 'INVALID_INPUT');
+            }
+            return existente;
+          }
+          await restRequest('ciclos_viagens?on_conflict=id_viagem', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+            body: {
+              id_viagem: idViagem2,
+              data_ref: ciclo.data_ref,
+              turno,
+              matricula,
+              motorista,
+              frota,
+              origem: destino1,
+              destino: destino2,
+              inicio_carregamento: saidaIso,
+              status: 'AGUARDANDO_ENTREGA2',
+              atualizado_em: saidaIso
+            }
+          });
+          const criado = await fetchCiclo2();
+          if (!criado) throw apiError('Não foi possível preparar a entrega 2. Tente de novo.', 'NETWORK_ERROR');
+          return criado;
+        };
+        const ativarEntrega2 = async (ciclo2, fimEntrega1Iso) => {
+          const destino1 = String(ciclo.destino || ciclo2.origem || '').trim();
+          const destino2 = String(ciclo2.destino || '').trim();
+          if (String(ciclo2.status || '').toUpperCase() === 'AGUARDANDO_ENTREGA2') {
+            const updated = await restRequest(
+              `ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem2)}&status=eq.AGUARDANDO_ENTREGA2`,
+              {
+                method: 'PATCH',
+                headers: { Prefer: 'return=representation' },
+                body: {
+                  origem: destino1,
+                  destino: destino2,
+                  inicio_carregamento: fimEntrega1Iso,
+                  saida_rota: fimEntrega1Iso,
+                  min_carregamento: 0,
+                  status: 'EM_CURSO',
+                  atualizado_em: fimEntrega1Iso
+                }
+              }
+            );
+            assertLinhasAfetadas(updated, 'Entrega 2 não encontrada para iniciar.');
+          }
+          await patchFrota(frota, {
+            local_atual: destino1,
+            status: 'EM_ROTA',
+            motorista_atual: motorista,
+            matricula_atual: matricula,
+            turno_atual: turno,
+            destino: destino2,
+            viagem_atual_id: idViagem2,
+            etapa_inicio: fimEntrega1Iso,
+            atualizado_em: new Date().toISOString()
+          });
+          return { id_viagem: idViagem2, destino: destino2 };
+        };
+
         // Reconciliação ciclo×frota (pacote 5): ciclo e frota são
         // duas escritas sem transação. Se o patch do ciclo gravou e
         // o da frota falhou (ou a resposta se perdeu), o retry da
@@ -2319,8 +2412,15 @@ const DB = (() => {
           }
           if (etapa === 'SAIDA_ROTA') {
             if (!ciclo.saida_rota) return false;
+            // Retry da saída dupla: entrega 2 pode não ter nascido
+            // (falha entre patch do ciclo 1 e criação do ciclo 2).
+            if (payload.duas_entregas || payload.destino2) {
+              const destino1 = String(ciclo.destino || payload.destino || '').trim();
+              await ensureCiclo2(destino1, validarDestino2(destino1, payload.destino2), ciclo.saida_rota);
+            }
             // Replay atrasado (frota já em etapa posterior): aplicado.
             if (nestaViagem && ['EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) return true;
+            if (viagemAtual === idViagem2 && ['EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) return true;
             if (statusAtual === 'DISPONIVEL' && !viagemAtual && ciclo.fim_entrega) return true;
             if (statusAtual === 'CARREGANDO' && nestaViagem) {
               await patchFrota(frota, {
@@ -2354,6 +2454,25 @@ const DB = (() => {
           }
           if (etapa === 'FINALIZAR_ENTREGA') {
             if (!ciclo.fim_entrega) return false;
+            // Entrega 1 de 2 já fechada: completa ativação da
+            // entrega 2/frota em vez de liberar/retornar a frota.
+            const ciclo2 = await fetchCiclo2();
+            if (ciclo2) {
+              const status2 = String(ciclo2.status || '').toUpperCase();
+              if (status2 === 'AGUARDANDO_ENTREGA2') {
+                if ((statusAtual === 'DESCARREGANDO' && nestaViagem)
+                  || (statusAtual === 'DISPONIVEL' && !viagemAtual)
+                  || (statusAtual === 'EM_ROTA' && viagemAtual === idViagem2)) {
+                  await ativarEntrega2(ciclo2, ciclo.fim_entrega);
+                  return true;
+                }
+                return false;
+              }
+              if (viagemAtual === idViagem2
+                || (['EM_CURSO', 'CONCLUIDA'].includes(status2)
+                  && (statusAtual === 'DISPONIVEL' || statusAtual === 'RETORNANDO'))) return true;
+              return false;
+            }
             const retornoPara = String(ciclo.retorno_para || payload.retorno_para || '').trim();
             if (statusAtual === 'RETORNANDO' && nestaViagem) return true;
             if (statusAtual === 'DISPONIVEL' && !viagemAtual) {
@@ -2443,6 +2562,11 @@ const DB = (() => {
             throw transicaoInvalida('CARREGANDO nesta viagem, sem saída registrada');
           }
           const destino = assertTextoObrigatorio(payload.destino, 'O destino');
+          const destino2 = (payload.duas_entregas || payload.destino2)
+            ? validarDestino2(destino, payload.destino2) : '';
+          if (destino2 && String(ciclo.destino || '').trim().toUpperCase() === 'APOIO') {
+            throw apiError('Viagem de apoio não tem entrega 2.', 'INVALID_INPUT');
+          }
           const nowIso = assertTimestampEtapa(
             payload.timestamp || new Date().toISOString(), ciclo.inicio_carregamento, 'Horário de saída'
           );
@@ -2452,6 +2576,7 @@ const DB = (() => {
             min_carregamento: diffMinutes(ciclo.inicio_carregamento, nowIso),
             atualizado_em: nowIso
           });
+          if (destino2) await ensureCiclo2(destino, destino2, nowIso);
           await patchFrota(frota, {
             local_atual: ciclo.origem || payload.origem || current.local_atual || '',
             status: 'EM_ROTA',
@@ -2463,7 +2588,9 @@ const DB = (() => {
             etapa_inicio: nowIso,
             atualizado_em: nowIso
           });
-          return { ok: true };
+          return destino2
+            ? { ok: true, duas_entregas: true, destino2 }
+            : { ok: true };
         }
 
         if (etapa === 'CHEGADA_DESCARGA') {
@@ -2530,14 +2657,32 @@ const DB = (() => {
           );
           const minDescarga = diffMinutes(ciclo.chegada_descarga, nowIso);
           const minTotal = diffMinutes(ciclo.inicio_carregamento, nowIso);
+          const ciclo2 = await fetchCiclo2();
+          const temEntrega2 = Boolean(ciclo2
+            && String(ciclo2.status || '').toUpperCase() === 'AGUARDANDO_ENTREGA2');
           await patchCiclo({
             fim_entrega: nowIso,
-            retorno_para: retornoPara,
+            retorno_para: temEntrega2 ? '' : retornoPara,
             min_descarga: minDescarga,
             min_total: minTotal,
             status: 'CONCLUIDA',
             atualizado_em: nowIso
           });
+          if (temEntrega2) {
+            const proxima = await ativarEntrega2(ciclo2, nowIso);
+            mirrorToSheets({
+              action: 'registrar_ciclo_frota',
+              id_viagem: idViagem,
+              motorista,
+              frota,
+              turno,
+              origem: ciclo.origem || '',
+              destino,
+              min_total: minTotal,
+              ocorrencia: ciclo.ocorrencia || 'Não'
+            });
+            return { ok: true, proxima_entrega: true, ...proxima };
+          }
           await patchFrota(frota, {
             local_atual: destino,
             status: retornoPara ? 'RETORNANDO' : 'DISPONIVEL',
@@ -2967,9 +3112,33 @@ const DB = (() => {
             frota: assertTextoObrigatorio(item.Frota, 'A frota').toUpperCase(),
             status: 'ENTREGUE',
             motivo_estorno: '',
-            observacao_auditoria: ''
+            // Marcador da dupla do operador (2 entregas mesma
+            // saída): só o formato conhecido é gravado; texto livre
+            // do payload nunca vira auditoria.
+            observacao_auditoria: /^\[2ENTREGAS:[A-Za-z0-9_-]+:[12]\/2\]/.test(String(item.Observacao_Auditoria || ''))
+              ? String(item.Observacao_Auditoria).slice(0, 160) : ''
           };
         });
+        // Dupla consistente: grupo único, ordens 1 e 2 presentes,
+        // ID_Viagem = grupo-E<ordem>, mesmo motorista/frota. Sem
+        // isso a conferência não amarra e a meta contaria errado.
+        const marcadores = itens.map((item) => {
+          const m = item.observacao_auditoria.match(/^\[2ENTREGAS:([A-Za-z0-9_-]+):([12])\/2\]/);
+          return m ? { grupo: m[1], ordem: Number(m[2]), item } : null;
+        }).filter(Boolean);
+        if (marcadores.length) {
+          const grupo = marcadores[0].grupo;
+          const ordens = new Set(marcadores.map((m) => m.ordem));
+          const consistente = marcadores.length === itens.length
+            && marcadores.every((m) => m.grupo === grupo
+              && m.item.id_viagem === `${grupo}-E${m.ordem}`
+              && m.item.motorista === itens[0].motorista
+              && m.item.frota === itens[0].frota)
+            && ordens.has(1) && ordens.has(2);
+          if (!consistente) {
+            throw apiError('Lançamento de 2 entregas inconsistente: confira entrega 1 e entrega 2 e lance de novo.', 'INVALID_INPUT');
+          }
+        }
 
         // Existência prévia: estornado não ressuscita; já gravado
         // idêntico é replay idempotente (fila/rede), não sobrescrita.
