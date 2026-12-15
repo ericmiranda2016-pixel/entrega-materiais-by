@@ -538,12 +538,16 @@
         motorista: normNome(c.motorista), turno: normTurn(c.turno),
         dataRef: dataOperacionalRegistro(c.data_ref, c.turno, inicioMs),
         status: String(c.status || '').toUpperCase(), apoio: isCicloApoio(c),
+        origem: String(c.origem || '').trim(), destino: String(c.destino || '').trim(),
         inicioMs: inicioMs, fimMs: fimMs, bruto: c
       };
     });
 
     var pares = [];
     var divergencias = [];
+    var pendencias = [];
+    var confirmadasSemCiclo = [];
+    var confirmacoesSemCiclo = normalizarConfirmacoesSemCiclo(options.confirmacoesSemCiclo || []);
     var aguardando = [];
     var semDados = [];
     var apoioConferidos = 0;
@@ -573,6 +577,44 @@
       if (!v.frota || v.horarioMs === null) semDados.push({ tipo: 'viagem_sem_dados', viagem: v });
       else viagensConferiveis.push(v);
     });
+
+    function pendenciaCiclo(c, estado) {
+      var horarioMs = c.status === 'CONCLUIDA' ? c.fimMs : c.inicioMs;
+      return {
+        chave: 'ciclo:' + (c.id || [c.frota, c.motorista, c.inicioMs].join('|')),
+        tipo: 'ciclo_sem_lancamento', estado: estado || 'AGUARDANDO_LANCAMENTO',
+        cicloId: c.id, viagemId: '', frota: c.frota, motorista: c.motorista,
+        turno: c.turno, dataRef: c.dataRef, horarioMs: horarioMs,
+        inicioMs: c.inicioMs, fimMs: c.fimMs, origem: c.origem, destino: c.destino,
+        statusCiclo: c.status, paletes: 0, itens: [], ciclo: c,
+        motivo: 'Frota ' + c.frota + ' · motorista ' + (c.motorista || '—') +
+          (c.status === 'CONCLUIDA'
+            ? ' finalizou o ciclo às ' + horaHM(c.fimMs)
+            : c.status === 'AGUARDANDO_ENTREGA2'
+              ? ' aguarda a entrega 2' + (c.destino ? ' para ' + c.destino : '')
+              : ' iniciou o ciclo às ' + horaHM(c.inicioMs) + (c.destino ? ' para ' + c.destino : '')) +
+          ' sem lançamento do operador correspondente — lançar para não perder a viagem.'
+      };
+    }
+    function pendenciaViagem(v) {
+      return {
+        chave: 'viagem:' + v.id, tipo: 'lancamento_sem_ciclo',
+        estado: 'AGUARDANDO_INICIO', cicloId: '', viagemId: v.id,
+        frota: v.frota, motorista: v.motorista, turno: v.turno,
+        dataRef: v.dataRef, horarioMs: v.horarioMs, inicioMs: null, fimMs: null,
+        origem: '', destino: '', paletes: v.paletes, itens: v.itens, viagem: v,
+        motivo: 'Frota ' + v.frota + ' · lançamento do operador às ' + horaHM(v.horarioMs) +
+          ' para ' + (v.motorista || '—') + ' (' + v.paletes + ' paletes) aguardando início do ciclo pelo motorista.'
+      };
+    }
+    function confirmacaoDaViagem(v) {
+      return confirmacoesSemCiclo.find(function (c) {
+        return String(c.viagemId) === String(v.id) &&
+          (!c.frota || normFrota(c.frota) === v.frota) &&
+          (!c.dataRef || c.dataRef === v.dataRef) &&
+          (!c.turno || normTurn(c.turno) === v.turno);
+      }) || null;
+    }
 
     /* Pre-amarracao da dupla (2 entregas mesma saida): grupo do
        operador (ordem 1/2 no marcador) x par de ciclos do
@@ -729,6 +771,10 @@
       if (candidatos.length >= 2 &&
           candidatos[1].distanciaMs - candidatos[0].distanciaMs < EMPATE) {
         candidatos.slice(0, 2).forEach(function (cand) { viagensReservadas.add(cand.viagem.id); });
+        pendencias.push(Object.assign(pendenciaCiclo(c, 'AMBIGUO'), {
+          tipo: 'ambiguo',
+          candidatos: candidatos.slice(0, 2).map(function (cand) { return cand.viagem; })
+        }));
         divergencias.push({
           tipo: 'ambiguo', ciclo: c,
           candidatos: candidatos.slice(0, 2).map(function (cand) { return cand.viagem; }),
@@ -768,6 +814,7 @@
     ciclosAmarrar.forEach(function (item) {
       var c = item.ciclo;
       if (ciclosUsados.has(c.id)) return;
+      pendencias.push(pendenciaCiclo(c));
       divergencias.push({
         tipo: 'ciclo_sem_lancamento', ciclo: c,
         motivo: 'Frota ' + c.frota + ' · motorista ' + (c.motorista || '—') +
@@ -776,22 +823,43 @@
       });
     });
 
+    // Um ciclo em curso segura NO MAXIMO um lancamento (o mais
+    // proximo do inicio, motorista compativel): sem isso, um ciclo
+    // qualquer da mesma frota escondia lancamento sem ciclo e o
+    // motorista nunca era alertado para iniciar.
+    var viagensSeguradasEmCurso = new Map();
+    var ciclosSegurando = new Set();
+    var candidatosEmCurso = [];
+    viagensConferiveis.forEach(function (v) {
+      if (viagensUsadas.has(v.id) || viagensPreAmarradas.has(v.id) || v.correcao) return;
+      ciclosEmCurso.concat(ciclosAguardandoEntrega2).forEach(function (c) {
+        if (ciclosPreAmarrados.has(c.id) || c.frota !== v.frota || c.inicioMs === null) return;
+        if (v.horarioMs < c.inicioMs - JANELA_ANTES) return;
+        if (v.motorista && c.motorista && primeiroNome(v.motorista) !== primeiroNome(c.motorista)) return;
+        candidatosEmCurso.push({ viagem: v, ciclo: c, distanciaMs: Math.abs(v.horarioMs - c.inicioMs) });
+      });
+    });
+    candidatosEmCurso.sort(function (a, b) { return a.distanciaMs - b.distanciaMs; });
+    candidatosEmCurso.forEach(function (cand) {
+      if (viagensSeguradasEmCurso.has(cand.viagem.id) || ciclosSegurando.has(cand.ciclo.id)) return;
+      viagensSeguradasEmCurso.set(cand.viagem.id, cand.ciclo);
+      ciclosSegurando.add(cand.ciclo.id);
+    });
+
     viagensConferiveis.forEach(function (v) {
       if (viagensUsadas.has(v.id) || viagensPreAmarradas.has(v.id)) return;
-      // Correção órfã (ciclo sumiu/estornou) não vira divergência
-      // nova: ela não é lançamento do operador.
       if (v.correcao) return;
-      // Ciclo em curso ou entrega 2 aguardando (sem pre-amarracao,
-      // ex.: lancamento sem marcador) segura a viagem em
-      // aguardando em vez de divergencia prematura.
-      var emCurso = ciclosEmCurso.concat(ciclosAguardandoEntrega2).some(function (c) {
-        return !ciclosPreAmarrados.has(c.id) && c.frota === v.frota &&
-          c.inicioMs !== null && v.horarioMs >= c.inicioMs - JANELA_ANTES;
-      });
-      if (emCurso) {
-        aguardando.push({ tipo: 'viagem_ciclo_em_curso', viagem: v });
+      var confirmacao = confirmacaoDaViagem(v);
+      if (confirmacao) {
+        confirmadasSemCiclo.push({ viagem: v, confirmacao: confirmacao });
         return;
       }
+      var cicloSegurando = viagensSeguradasEmCurso.get(v.id);
+      if (cicloSegurando) {
+        aguardando.push({ tipo: 'viagem_ciclo_em_curso', viagem: v, ciclo: cicloSegurando });
+        return;
+      }
+      pendencias.push(pendenciaViagem(v));
       var resumoItens = v.itens.map(function (i) {
         return [rotuloLote(i.modelo, i.lote), i.componente].filter(Boolean).join(' ');
       }).filter(Boolean).join('; ');
@@ -803,6 +871,18 @@
       });
     });
 
+    // Ciclo em curso/entrega 2 aguardando sem lancamento que o
+    // segure: alerta em tempo real para o operador lancar (antes
+    // so aparecia depois de concluir, quando ja podia ter perdido).
+    // Apoio nao entra (nasce conferido); dupla pre-amarrada nao
+    // entra; carga herdada da passagem automatica nao cria ciclo
+    // novo para o proximo motorista, entao nao gera falso alerta.
+    ciclosEmCurso.concat(ciclosAguardandoEntrega2).forEach(function (c) {
+      if (ciclosPreAmarrados.has(c.id) || ciclosSegurando.has(c.id)) return;
+      pendencias.push(pendenciaCiclo(c));
+    });
+    pendencias.sort(function (a, b) { return (a.horarioMs || 0) - (b.horarioMs || 0); });
+
     divergencias.sort(function (a, b) {
       var ta = a.ciclo ? a.ciclo.fimMs : a.viagem.horarioMs;
       var tb = b.ciclo ? b.ciclo.fimMs : b.viagem.horarioMs;
@@ -812,6 +892,8 @@
     return {
       pares: pares,
       divergencias: divergencias,
+      pendencias: pendencias,
+      confirmadasSemCiclo: confirmadasSemCiclo,
       aguardando: aguardando,
       semDados: semDados,
       apoioConferidos: apoioConferidos,
@@ -822,6 +904,8 @@
         conferidos: pares.length,
         apoioConferidos: apoioConferidos,
         divergencias: divergencias.length,
+        pendencias: pendencias.length,
+        confirmadasSemCiclo: confirmadasSemCiclo.length,
         aguardando: aguardando.length,
         semDados: semDados.length
       }
@@ -1440,6 +1524,41 @@
       };
     });
   }
+  /* Confirmacao de execucao sem ciclo (Eric 15/12): lancamento do
+     operador conta, motorista esqueceu de iniciar o ciclo e a
+     lideranca confirma que executou — SEM inventar horarios de
+     carregamento/saida/entrega (lead time fica sem registro).
+     Mora em config_frota (chave confirmacoes_sem_ciclo), auditoria
+     de quem confirmou; id deterministico por viagem. */
+  function normalizarConfirmacoesSemCiclo(lista) {
+    var porViagem = {};
+    (Array.isArray(lista) ? lista : []).forEach(function (c) {
+      if (!c || !(c.viagemId || c.ID_Viagem)) return;
+      var viagemId = String(c.viagemId || c.ID_Viagem);
+      porViagem[viagemId] = {
+        id: String(c.id || ('CONF-SEMCICLO-' + viagemId)),
+        viagemId: viagemId,
+        frota: normFrota(c.frota || c.Frota),
+        motorista: normNome(c.motorista || c.Motorista),
+        turno: String(c.turno || c.Turno || ''),
+        dataRef: String(c.dataRef || c.Data_Ref || ''),
+        confirmadoPor: String(c.confirmadoPor || ''),
+        matriculaConfirmadoPor: String(c.matriculaConfirmadoPor || ''),
+        confirmadoEm: String(c.confirmadoEm || ''),
+        motivo: String(c.motivo || '')
+      };
+    });
+    return Object.values(porViagem);
+  }
+  function mesclarConfirmacaoSemCiclo(lista, confirmacao) {
+    var atual = normalizarConfirmacoesSemCiclo(lista);
+    var novo = normalizarConfirmacoesSemCiclo([confirmacao])[0];
+    if (!novo) return { lista: atual, existente: null, adicionada: false };
+    var existente = atual.find(function (c) { return c.viagemId === novo.viagemId; });
+    if (existente) return { lista: atual, existente: existente, adicionada: false };
+    atual.push(novo);
+    return { lista: atual, existente: null, adicionada: true };
+  }
   function registrosComCorrecoes(records, lista) {
     var base = (Array.isArray(records) ? records : [])
       .filter(function (r) { return !(r && r.Correcao_Config); });
@@ -1692,6 +1811,8 @@
     somarSaldoComponente: somarSaldoComponente,
     agruparSaldosPorComponente: agruparSaldosPorComponente,
     normalizarCorrecoes: normalizarCorrecoes,
+    normalizarConfirmacoesSemCiclo: normalizarConfirmacoesSemCiclo,
+    mesclarConfirmacaoSemCiclo: mesclarConfirmacaoSemCiclo,
     mesclarCorrecao: mesclarCorrecao,
     correcoesParaRegistros: correcoesParaRegistros,
     registrosComCorrecoes: registrosComCorrecoes,

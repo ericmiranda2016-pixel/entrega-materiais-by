@@ -134,6 +134,9 @@
   // Entrega 1/2 (Entrega_Ordem por item) -> 2 ID_Viagem (base-E1/E2),
   // contando 2 viagens na meta. Desligado = fluxo padrão intacto.
   let duasEntregas = false;
+  let pendingLaunchContext = null;
+  const pendenciasOperacaoMap = new Map();
+  const pendenciasOperacaoAlertadas = new Set();
   let lastSavedTrip = [];
   let adminUsers = [];
   let allResources = DB.getCachedResources();
@@ -206,6 +209,7 @@
         fleet: el('fleetInput') ? el('fleetInput').value : '',
         tripItems: Array.isArray(tripItems) ? tripItems : [],
         duasEntregas: duasEntregas === true,
+        pendingLaunchContext: pendingLaunchContext || null,
         lastSavedTrip: Array.isArray(lastSavedTrip) ? lastSavedTrip : []
       };
       localStorage.setItem(TRIP_DRAFT_KEY, JSON.stringify(draft));
@@ -240,6 +244,8 @@
         });
       }
       duasEntregas = draft.duasEntregas === true;
+      pendingLaunchContext = (draft.pendingLaunchContext && draft.pendingLaunchContext.cicloId)
+        ? draft.pendingLaunchContext : null;
       if (duasEntregas) normalizarOrdemEntregas();
       syncDuasEntregasToggle();
       if (Array.isArray(draft.lastSavedTrip)) {
@@ -1964,6 +1970,91 @@
     };
   }
 
+  // Fila de viagens pendentes (Eric 15/12): ciclo do motorista sem
+  // lancamento alerta o operador em tempo real na Operacao; tocar
+  // em Lancar agora preenche motorista/frota/horario/destino do
+  // ciclo e o operador so confirma material/paletes.
+  function pendenciasOperacao() {
+    if (!session || isDriver() || isCoordinator() || currentShift() === 'Geral') return [];
+    try {
+      const ciclos = DB.getCachedCiclosViagens ? (DB.getCachedCiclosViagens() || []) : [];
+      const cfg = DB.getCachedConfigFrota ? (DB.getCachedConfigFrota() || {}) : {};
+      const conf = window.Util.conferirViagens(records, ciclos, {
+        targetDate: dateRef(), targetShift: currentShift(),
+        confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || []
+      });
+      return (conf.pendencias || []).filter((pend) => pend.tipo === 'ciclo_sem_lancamento');
+    } catch (_) { return []; }
+  }
+  function renderPendenciasOperacao() {
+    const host = el('viagensPendentesOperacao');
+    const contextoHost = el('viagemPendenteContexto');
+    if (!host) return;
+    const pendencias = canOperate() ? pendenciasOperacao() : [];
+    pendenciasOperacaoMap.clear();
+    pendencias.forEach((pend) => {
+      pendenciasOperacaoMap.set(pend.chave, pend);
+      const chaveAlerta = `${pend.chave}|${pend.dataRef}|${pend.turno}`;
+      if (!pendenciasOperacaoAlertadas.has(chaveAlerta)) {
+        pendenciasOperacaoAlertadas.add(chaveAlerta);
+        showToast(`Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Toque em Lançar agora para não perder.`, 7000);
+      }
+    });
+    host.innerHTML = pendencias.length ? `<article class="card" style="border:1px solid #F59E0B;background:rgba(245,158,11,.10)" role="alert">
+      <strong>Viagens pendentes sem lançamento (${pendencias.length})</strong>
+      <div style="margin-top:8px;display:grid;gap:8px">${pendencias.map((pend) => `
+        <div>${escapeHtml(pend.motivo)}
+          <button type="button" class="button button-primary" data-lancar-pendencia="${escapeHtml(pend.chave)}">Lançar agora</button>
+        </div>`).join('')}</div>
+    </article>` : '';
+    if (contextoHost) {
+      contextoHost.innerHTML = pendingLaunchContext ? `<article class="card" style="border:1px solid #38BDF8;background:rgba(56,189,248,.10)" role="status">
+        <strong>Lançamento a partir do ciclo do motorista</strong>
+        <div style="margin-top:6px">Frota ${escapeHtml(pendingLaunchContext.frota)} · ${escapeHtml(pendingLaunchContext.motorista)} · início ${escapeHtml(pendingLaunchContext.horaTxt || '')}${pendingLaunchContext.destino ? ` · destino ${escapeHtml(pendingLaunchContext.destino)}` : ''}. Confirme só material e paletes e grave a viagem.</div>
+      </article>` : '';
+    }
+  }
+  function prefillLancamentoPendente(pend) {
+    if (!pend || !canOperate()) return;
+    mudarAba('operation');
+    renderOperationResources();
+    const drivers = allowedResourcesForShift('MOTORISTA', currentShift());
+    const fleets = allowedResourcesForShift('FROTA', currentShift());
+    const nomeChave = window.Util.normNomeChave(pend.motorista || '');
+    const primeiro = nomeChave.split(' ')[0] || '';
+    let driver = drivers.find((d) => window.Util.normNomeChave(d.Nome) === nomeChave);
+    if (!driver && primeiro) {
+      const candidatos = drivers.filter((d) =>
+        window.Util.normNomeChave(d.Nome).split(' ')[0] === primeiro);
+      if (candidatos.length === 1) driver = candidatos[0];
+    }
+    const fleet = fleets.find((f) =>
+      String(f.Nome || '').trim().toUpperCase() === String(pend.frota || '').trim().toUpperCase());
+    if (driver && el('driverInput')) el('driverInput').value = driver.Nome;
+    if (fleet && el('fleetInput')) el('fleetInput').value = fleet.Nome;
+    el('driverChips')?.querySelectorAll('.chip').forEach((chip) =>
+      chip.classList.toggle('selected', chip.dataset.choice === el('driverInput')?.value));
+    el('fleetChips')?.querySelectorAll('.chip').forEach((chip) =>
+      chip.classList.toggle('selected', chip.dataset.choice === el('fleetInput')?.value));
+    const horarioMs = pend.inicioMs || pend.horarioMs;
+    const horario = horarioMs ? new Date(horarioMs) : new Date();
+    pendingLaunchContext = {
+      cicloId: pend.cicloId || '',
+      motorista: driver ? driver.Nome : (pend.motorista || ''),
+      frota: fleet ? fleet.Nome : (pend.frota || ''),
+      destino: pend.destino || '',
+      origem: pend.origem || '',
+      turno: pend.turno || currentShift(),
+      dataRef: pend.dataRef || dateRef(),
+      horarioIso: horario.toISOString(),
+      horaTxt: horario.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    };
+    persistTripDraft();
+    renderPendenciasOperacao();
+    showToast('Motorista, frota, horário e destino preenchidos do ciclo. Confirme material e paletes.', 6000);
+    scrollToEmptyTarget('activeLotSelect');
+  }
+
   function refreshViews() {
     if (isDriver()) {
       updateSyncStatus();
@@ -1971,6 +2062,7 @@
       return;
     }
     renderShiftControlBar();
+    renderPendenciasOperacao();
     renderHistory();
     renderSelectedLot();
     renderPendingLots();
@@ -2331,6 +2423,19 @@
       }
     }
     const now = nowParts();
+    const contextoCiclo = (!duasEntregas && pendingLaunchContext
+      && pendingLaunchContext.dataRef === dateRef()
+      && pendingLaunchContext.turno === currentShift()
+      && pendingLaunchContext.motorista === driver
+      && String(pendingLaunchContext.frota).trim().toUpperCase() === fleet.trim().toUpperCase())
+      ? pendingLaunchContext : null;
+    const horarioCiclo = contextoCiclo ? new Date(contextoCiclo.horarioIso) : null;
+    const partesHorario = (horarioCiclo && !Number.isNaN(horarioCiclo.getTime())) ? {
+      DataHora: horarioCiclo.toISOString(),
+      Data_Ref: contextoCiclo.dataRef,
+      Hora_Ref: [horarioCiclo.getHours(), horarioCiclo.getMinutes(), horarioCiclo.getSeconds()]
+        .map((value) => String(value).padStart(2, '0')).join(':')
+    } : now;
     const tripId = `TR-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
     // 1 lançamento só (mesmo payload/fila): com 2 entregas, cada
     // item leva ID_Viagem base-E1/E2 conforme a ordem marcada —
@@ -2344,9 +2449,9 @@
         return {
           ID_Apontamento: `AP-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
           ID_Viagem: duasEntregas ? `${tripId}-E${ordem}` : tripId,
-          DataHora: now.DataHora,
-          Data_Ref: now.Data_Ref,
-          Hora_Ref: now.Hora_Ref,
+          DataHora: partesHorario.DataHora,
+          Data_Ref: partesHorario.Data_Ref,
+          Hora_Ref: partesHorario.Hora_Ref,
           Operador: currentOperator(),
           Turno: currentShift(),
           Nome_Lote: item.Nome_Lote,
@@ -2359,6 +2464,8 @@
           Motivo_Estorno: '',
           ...(duasEntregas ? {
             Observacao_Auditoria: `[2ENTREGAS:${tripId}:${ordem}/2] 2 entregas mesma saída · entrega ${ordem} de 2`
+          } : contextoCiclo ? {
+            Observacao_Auditoria: `[CICLO:${contextoCiclo.cicloId}] Lançamento a partir do ciclo do motorista${contextoCiclo.destino ? ` · destino ${contextoCiclo.destino}` : ''}`
           } : {})
         };
       })
@@ -2490,6 +2597,7 @@
         upsertProgressForRecord(record, Number(record.Qtd_Enviada));
       });
       lastSavedTrip = payload.itens;
+      pendingLaunchContext = null;
       tripItems = [];
       // Próxima carga volta ao padrão: toggle desligado no draft.
       duasEntregas = false;
@@ -4383,6 +4491,15 @@
       else if (action === 'scroll-components') scrollToEmptyTarget('componentGrid');
       else if (action === 'focus-resource') scrollToEmptyTarget('resourceName');
       else if (action === 'focus-stock-lot') scrollToEmptyTarget('estLotSelect');
+    });
+    document.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-lancar-pendencia]');
+      if (!btn) return;
+      const pend = pendenciasOperacaoMap.get(btn.dataset.lancarPendencia);
+      if (pend) prefillLancamentoPendente(pend);
+    });
+    window.addEventListener('byd:lancar-pendencia', (event) => {
+      if (event.detail) prefillLancamentoPendente(event.detail);
     });
     window.addEventListener('byd:corrigir-conferencia', (event) => {
       const detail = event.detail || {};

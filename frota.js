@@ -868,6 +868,77 @@ const Frota = (() => {
     </article>`;
   }
 
+  // Fila de viagens pendentes (Eric 15/12): lancamento do operador
+  // sem ciclo alerta motorista (aguardando inicio) e lideranca;
+  // ciclo sem lancamento aparece na gestao para lancar. Apoio,
+  // dupla pre-amarrada e carga herdada nao geram falso alerta
+  // (conferirViagens ja separa).
+  const pendenciasViagensFrotaMap = new Map();
+  const pendenciasViagensAlertadas = new Set();
+  function pendenciasViagensFrota(targetDate, targetShift) {
+    try {
+      const apontamentos = (typeof DB !== 'undefined' && DB.getCachedApontamentos)
+        ? DB.getCachedApontamentos() : [];
+      const cfg = state.configFrota || {};
+      const conf = window.Util.conferirViagens(apontamentos, state.ciclosViagens || [], {
+        targetDate, targetShift,
+        confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || []
+      });
+      return conf.pendencias || [];
+    } catch (_) { return []; }
+  }
+  function pendenciasBannerHtml(pendencias, paraMotorista) {
+    pendenciasViagensFrotaMap.clear();
+    pendencias.forEach((pend) => {
+      pendenciasViagensFrotaMap.set(pend.chave, pend);
+      const chave = `${pend.chave}|${pend.dataRef}|${pend.turno}|${paraMotorista ? 'mot' : 'gestao'}`;
+      if (!pendenciasViagensAlertadas.has(chave)) {
+        pendenciasViagensAlertadas.add(chave);
+        playBottleneckBeep();
+        toast(pend.tipo === 'lancamento_sem_ciclo'
+          ? `Viagem lançada aguardando início: frota ${pend.frota}. Inicie o ciclo para conferir.`
+          : `Viagem pendente: frota ${pend.frota} sem lançamento do operador.`, 7000);
+      }
+    });
+    if (!pendencias.length) return '';
+    const perfil = String(state.session?.Perfil || '').toUpperCase();
+    const podeConfirmar = ['LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(perfil);
+    const podeLancar = ['OPERADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(perfil);
+    const lista = pendencias.map((pend) => {
+      const acao = paraMotorista
+        ? (pend.tipo === 'lancamento_sem_ciclo'
+          ? ' <strong>Inicie o carregamento/ciclo nesta frota para a conferência fechar.</strong>' : '')
+        : pend.tipo === 'ciclo_sem_lancamento' && podeLancar
+          ? ` <button type="button" class="button button-primary" data-pendencia-frota-acao="lancar" data-pendencia-chave="${esc(pend.chave)}">Lançar agora</button>`
+          : pend.tipo === 'lancamento_sem_ciclo' && podeConfirmar
+            ? ` <button type="button" class="button button-ghost" data-pendencia-frota-acao="confirmar-sem-ciclo" data-pendencia-chave="${esc(pend.chave)}">Confirmar execução sem ciclo</button>`
+            : '';
+      return `<div>${esc(pend.motivo)}${acao}</div>`;
+    }).join('');
+    return `<article class="card" style="border:1px solid #F59E0B;background:rgba(245,158,11,.10)" role="alert">
+      <strong>${iconSvg('siren', 18)} VIAGENS PENDENTES (${pendencias.length})</strong>
+      <div style="margin-top:8px;display:grid;gap:8px">${lista}</div>
+    </article>`;
+  }
+  function bindPendenciasViagens(container) {
+    container.querySelectorAll('[data-pendencia-frota-acao]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pend = pendenciasViagensFrotaMap.get(btn.dataset.pendenciaChave);
+        if (!pend) return;
+        if (btn.dataset.pendenciaFrotaAcao === 'lancar') {
+          window.dispatchEvent(new CustomEvent('byd:lancar-pendencia', { detail: pend }));
+          return;
+        }
+        if (!window.confirm(`Confirmar que a viagem da frota ${pend.frota} foi executada sem ciclo registrado?\n\nNenhum horário será inventado; fica a auditoria de quem confirmou.`)) return;
+        await runAction({
+          action: 'confirmar_viagem_sem_ciclo',
+          ID_Viagem: pend.viagemId, Frota: pend.frota,
+          Motorista: pend.motorista, Turno: pend.turno, Data_Ref: pend.dataRef
+        }, 'Execução confirmada sem ciclo registrado.');
+      });
+    });
+  }
+
   function avaliarPassagemAutomatica() {
     if (!state.session || typeof DB === 'undefined') return;
     const now = new Date();
@@ -1198,6 +1269,11 @@ const Frota = (() => {
     const pendenciasPassagem = pendenciasPassagemAutomatica()
       .filter((p) => isSameDriver(p.frota, s) || p.janela.estado === 'VENCIDA');
     const passagemHtml = passagemBannerHtml(pendenciasPassagem, true);
+    const primeiroNomeSessao = window.Util.normNomeChave(s.Nome || '').split(' ')[0] || '';
+    const pendenciasMotorista = pendenciasViagensFrota(opDate, myTurn)
+      .filter((pend) => pend.tipo === 'lancamento_sem_ciclo'
+        && window.Util.normNomeChave(pend.motorista || '').split(' ')[0] === primeiroNomeSessao);
+    const pendenciasHtml = pendenciasBannerHtml(pendenciasMotorista, true);
 
     const currentSelectedObj = allFrotas.find((f) => f.frota === state.selectedFrota) || null;
     if (!currentSelectedObj || isFrotaLockedForOther(currentSelectedObj, s)) {
@@ -1652,7 +1728,8 @@ const Frota = (() => {
         </div>`
     );
 
-    container.innerHTML = passagemHtml + mainActionHtml + occurrenceModalHtml + handoverModalHtml + maintenanceModalHtml + progressAndRankingHtml;
+    container.innerHTML = passagemHtml + pendenciasHtml + mainActionHtml + occurrenceModalHtml + handoverModalHtml + maintenanceModalHtml + progressAndRankingHtml;
+    bindPendenciasViagens(container);
     bindDriverEvents(currentFrota, myStats, myMeta, myTurn);
   }
 
@@ -2236,6 +2313,8 @@ const Frota = (() => {
     }).join('');
 
     const passagemHtml = passagemBannerHtml(pendenciasPassagemAutomatica(), false);
+    const pendenciasHtml = pendenciasBannerHtml(
+      pendenciasViagensFrota(state.manageDate, effectiveManageShift), false);
     const alertBannerHtml = criticalFrotas.length ? `
       <article class="card u-7e939511">
         <div class="u-2ac259f3">
@@ -2295,6 +2374,7 @@ const Frota = (() => {
 
     container.innerHTML = `
       ${passagemHtml}
+      ${pendenciasHtml}
       ${alertBannerHtml}
       ${delayModalHtml}
 
@@ -2667,6 +2747,7 @@ const Frota = (() => {
       }
       return val;
     };
+    bindPendenciasViagens(container);
     document.getElementById('btnSalvarMetaFrota')?.addEventListener('click', () => {
       if (!['ADMIN_GERAL', 'LIDER_TURNO'].includes(String(state.session?.Perfil || '').toUpperCase())) { toast('Apenas Liderança ou Admin podem editar a meta de viagens.'); return; }
       const val = lerMetaInput('frotaMetaInput', META_MOTORISTA_MAX, 'Meta por motorista');

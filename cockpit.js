@@ -41,6 +41,8 @@ const Cockpit = (() => {
   // Botão único de passagem (11/12/2026): estado do painel de fechamento.
   const closingState = { open: false, busy: false, note: '', done: null };
   let conferenciaCardAberta = false;
+  const pendenciasViagensMap = new Map();
+  let confirmarSemCicloBusy = false;
   let lastGeneratedPng = {
     dataUrl: '',
     filename: 'cockpit-byd.png',
@@ -252,19 +254,64 @@ const Cockpit = (() => {
   // como divergência. Só alerta (decisão Eric 14/12 18:46): botões de
   // corrigir viagem/frota retirados; correções já gravadas seguem
   // contando nas viagens.
+  function confirmacoesSemCiclo() {
+    try {
+      const cfg = (typeof DB !== 'undefined' && DB.getCachedConfigFrota)
+        ? DB.getCachedConfigFrota() : null;
+      return window.Util.normalizarConfirmacoesSemCiclo(cfg?.confirmacoes_sem_ciclo || []);
+    } catch (_) { return []; }
+  }
+  function conferenciaViagens(dayRecords, targetDate, targetShift) {
+    const filters = getFilters();
+    return window.Util.conferirViagens(dayRecords, cachedCiclos(), {
+      targetDate: targetDate || filters.targetDate,
+      targetShift: targetShift || filters.targetShift,
+      confirmacoesSemCiclo: confirmacoesSemCiclo()
+    });
+  }
+  function pendenciasViagens(dayRecords, targetDate, targetShift) {
+    return conferenciaViagens(dayRecords, targetDate, targetShift).pendencias || [];
+  }
+  async function handleConfirmarSemCiclo(pendencia) {
+    if (!pendencia || confirmarSemCicloBusy || !canCloseShift()) return;
+    const pergunta = `Confirmar que a viagem da frota ${pendencia.frota} foi executada sem ciclo registrado?\n\n` +
+      'Ela já conta pelo lançamento do operador. Nenhum horário de carregamento/saída/entrega será inventado; fica a auditoria de quem confirmou.';
+    if (!window.confirm(pergunta)) return;
+    confirmarSemCicloBusy = true;
+    try {
+      const res = await DB.sendOrQueue({
+        action: 'confirmar_viagem_sem_ciclo',
+        ID_Viagem: pendencia.viagemId,
+        Frota: pendencia.frota,
+        Motorista: pendencia.motorista,
+        Turno: pendencia.turno,
+        Data_Ref: pendencia.dataRef
+      });
+      showToast(res?.mensagem || 'Execução confirmada sem ciclo registrado.');
+    } catch (err) {
+      showToast(isNetworkError(err)
+        ? 'Sem internet: confirmação ficou na fila do aparelho e será enviada ao reconectar.'
+        : `Não consegui confirmar: ${String((err && err.message) || err || 'erro desconhecido')}`);
+    } finally {
+      confirmarSemCicloBusy = false;
+      try { await DB.sincronizarLeitura(); } catch (_) {}
+      render();
+    }
+  }
   function conferenciaCardHtml(dayRecords, reconciliacao, resumo) {
-    const { targetDate, targetShift } = getFilters();
-    const conf = window.Util.conferirViagens(dayRecords, cachedCiclos(), { targetDate, targetShift });
-    // Homônimo sem desempate por frota: sinaliza aqui, sem creditar
-    // errado (viagens ficam no nome lançado até conferir).
+    const conf = conferenciaViagens(dayRecords);
     const ambiguidades = (resumo || resumoConferido(dayRecords)).ambiguidades || [];
-    const n = conf.divergencias.length + ambiguidades.length;
+    const pendencias = conf.pendencias || [];
+    pendenciasViagensMap.clear();
+    pendencias.forEach((pend) => pendenciasViagensMap.set(pend.chave, pend));
+    const n = pendencias.length + ambiguidades.length;
     const cls = n ? 'warn' : 'ok';
     const titulo = n
-      ? `${n} divergência${n > 1 ? 's' : ''} de viagem para conferir`
+      ? `${n} viagem(ns) pendente(s) — fila para não perder viagem`
       : 'Viagens conferidas';
     const extras = [
       conf.resumo.aguardando ? `${conf.resumo.aguardando} aguardando conclusão` : '',
+      conf.resumo.confirmadasSemCiclo ? `${conf.resumo.confirmadasSemCiclo} confirmada(s) sem ciclo` : '',
       conf.resumo.semDados ? `${conf.resumo.semDados} sem dados para conferir` : ''
     ].filter(Boolean).join(' · ');
     const detalhe = `${viagensReconciliacaoTexto(reconciliacao)} · ${conf.resumo.conferidos} conferida(s)${extras ? ` · ${extras}` : ''}`;
@@ -274,9 +321,18 @@ const Cockpit = (() => {
     if (!n) {
       return `<div class="conferencia-card ${cls}" role="status">${cabecalho}</div>`;
     }
-    const itens = conf.divergencias.map((d) => `<li>${escapeHtml(d.motivo)}</li>`).join('')
+    const podeAgir = canCloseShift();
+    const itens = pendencias.map((pend) => {
+      const acao = !podeAgir ? ''
+        : pend.tipo === 'ciclo_sem_lancamento'
+          ? ` <button type="button" class="button button-primary" data-pendencia-acao="lancar" data-pendencia-chave="${escapeHtml(pend.chave)}">Lançar agora</button>`
+          : pend.tipo === 'lancamento_sem_ciclo'
+            ? ` <button type="button" class="button button-ghost" data-pendencia-acao="confirmar-sem-ciclo" data-pendencia-chave="${escapeHtml(pend.chave)}">Confirmar execução sem ciclo</button>`
+            : '';
+      return `<li>${escapeHtml(pend.motivo)}${acao}</li>`;
+    }).join('')
       + ambiguidades.map((a) => `<li>${escapeHtml(a.motivo)}</li>`).join('');
-    return `<details class="conferencia-card ${cls}"${conferenciaCardAberta ? ' open' : ''}>
+    return `<details class="conferencia-card ${cls}" open>
       <summary>${cabecalho}<span class="conferencia-chevron" aria-hidden="true">▾</span></summary>
       <ul class="conferencia-lista">${itens}</ul>
     </details>`;
@@ -772,6 +828,11 @@ const Cockpit = (() => {
         <div class="u-95b12aca">Divergências: <strong>${closing.divergences.length}</strong></div>
       </div>
       ${overlapLine(closing.overlap)}
+      ${(() => {
+        const pend = pendenciasViagens(latestRecords, closing.dataOperacional, shift);
+        if (!pend.length) return '<p class="muted-small u-d4316970">Viagens pendentes: nenhuma — ciclo e lançamento conferem.</p>';
+        return `<div class="u-d4316970"><strong>Viagens pendentes antes de fechar (${pend.length}):</strong><ul class="conferencia-lista">${pend.map((x) => `<li>${escapeHtml(x.motivo)}</li>`).join('')}</ul><p class="muted-small">Resolva na fila do Cockpit ou confirme o fechamento ciente das pendências.</p></div>`;
+      })()}
       ${closing.existingPending ? `<p class="muted-small u-d4316970">Já existe a passagem #${closing.existingPending.id} aguardando confirmação — confirmar de novo atualiza a foto dela, sem duplicar.</p>` : ''}
       ${savedReport ? `<p class="muted-small u-d4316970">Relatório final já gravado por ${escapeHtml(savedReport.Gerado_Por || 'liderança')}${formatSavedTime(savedReport.Gerado_Em) ? ` às ${formatSavedTime(savedReport.Gerado_Em)}` : ''} — ele não será duplicado.</p>` : ''}
       <label class="u-c87b406f">
@@ -845,6 +906,13 @@ const Cockpit = (() => {
       return;
     }
     const dataOperacional = Estoque.closingOperationalDate(shift);
+    const pendenciasFechamento = pendenciasViagens(latestRecords, dataOperacional, shift);
+    if (pendenciasFechamento.length && !window.confirm(
+      `Ainda há ${pendenciasFechamento.length} viagem(ns) pendente(s) sem conferência completa:\n\n` +
+      pendenciasFechamento.map((x) => '- ' + x.motivo).join('\n') +
+      '\n\nFechar mesmo assim? As pendências entram nas observações do relatório final.')) {
+      return;
+    }
 
     // O relatório final precisa ser do turno/data do fechamento: alinha o
     // filtro e regenera o resumo bilíngue antes de gravar.
@@ -1915,6 +1983,24 @@ const Cockpit = (() => {
     const inShift = (turno) => targetShift === 'ALL' || normTurn(turno) === targetShift;
     const items = [];
 
+    // Fila de viagens pendentes entra no relatorio (inclusive final):
+    // ciclo sem lancamento / lancamento aguardando inicio nao somem
+    // no fechamento. Sem nome do motorista (privacidade do relatorio).
+    pendenciasViagens(dayRecords, targetDate, targetShift).slice(0, 4).forEach((pend) => {
+      const hora = pend.horarioMs ? timeHM(new Date(pend.horarioMs).toISOString()) : 'auto';
+      const texto = pend.tipo === 'ciclo_sem_lancamento'
+        ? `Viagem pendente: frota ${pend.frota} com ciclo ${pend.statusCiclo === 'CONCLUIDA' ? 'finalizado' : 'em curso'} sem lançamento do operador${pend.destino ? ` (destino ${pend.destino})` : ''}.`
+        : pend.tipo === 'lancamento_sem_ciclo'
+          ? `Viagem pendente: lançamento da frota ${pend.frota} aguardando início do ciclo pelo motorista (${pend.paletes} paletes).`
+          : `Viagem pendente: frota ${pend.frota} com conferência ambígua — verificar o par ciclo/lançamento.`;
+      const textoZh = pend.tipo === 'ciclo_sem_lancamento'
+        ? `待处理车次：${pend.frota}号车已有周期但无操作员登记。`
+        : pend.tipo === 'lancamento_sem_ciclo'
+          ? `待处理车次：${pend.frota}号车已登记，等待司机开始周期。`
+          : `待处理车次：${pend.frota}号车核对不明确，需确认配对。`;
+      items.push({ hora, tag: 'VIAGEM', tagZh: '车次', texto, textoZh });
+    });
+
     const att = fleetAttentionForReport(m);
     if (att) {
       items.push({
@@ -2665,6 +2751,17 @@ const Cockpit = (() => {
     if (!grid.dataset.conferenciaBound) {
       grid.dataset.conferenciaBound = '1';
       grid.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-pendencia-acao]');
+        if (btn) {
+          const pend = pendenciasViagensMap.get(btn.dataset.pendenciaChave);
+          if (!pend) return;
+          if (btn.dataset.pendenciaAcao === 'lancar') {
+            window.dispatchEvent(new CustomEvent('byd:lancar-pendencia', { detail: pend }));
+          } else if (btn.dataset.pendenciaAcao === 'confirmar-sem-ciclo') {
+            handleConfirmarSemCiclo(pend);
+          }
+          return;
+        }
         const summary = event.target.closest('.conferencia-card summary');
         if (summary) conferenciaCardAberta = !summary.parentElement.open;
       });

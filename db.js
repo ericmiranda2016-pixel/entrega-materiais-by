@@ -623,6 +623,7 @@ const DB = (() => {
       'Dia Turno B': 56,
       'Dia Turno C': 56,
       correcoes_conferencia: [],
+      confirmacoes_sem_ciclo: [],
       lotes_finalizados: [],
       materiais_finalizados: []
     };
@@ -649,6 +650,11 @@ const DB = (() => {
       if (item.chave === 'correcoes_conferencia') {
         try { base.correcoes_conferencia = window.Util.normalizarCorrecoes(JSON.parse(item.valor)); }
         catch (_) { base.correcoes_conferencia = window.Util.normalizarCorrecoes(doCache('correcoes_conferencia')); }
+        return;
+      }
+      if (item.chave === 'confirmacoes_sem_ciclo') {
+        try { base.confirmacoes_sem_ciclo = window.Util.normalizarConfirmacoesSemCiclo(JSON.parse(item.valor)); }
+        catch (_) { base.confirmacoes_sem_ciclo = window.Util.normalizarConfirmacoesSemCiclo(doCache('confirmacoes_sem_ciclo')); }
         return;
       }
       if (item.chave === 'lotes_finalizados') {
@@ -3529,6 +3535,69 @@ const DB = (() => {
         return { ok: true, ...resultadoCorrecao };
       }
 
+      // Confirmar execucao sem ciclo (Eric 15/12): lideranca confirma
+      // que a viagem lancada foi executada mesmo sem o motorista ter
+      // iniciado o ciclo. Nao cria ciclo nem inventa tempos; grava
+      // auditoria em config_frota sob CAS, idempotente por viagem.
+      if (payload.action === 'confirmar_viagem_sem_ciclo') {
+        assertPermission(
+          session, () => isLeader || isSupport || isAdmin,
+          'Confirmar viagem sem ciclo é só para Suporte, Liderança ou Admin Geral.'
+        );
+        const viagemId = assertTextoObrigatorio(payload.ID_Viagem, 'O ID da viagem');
+        const turno = assertTurnoDaSessao(session, payload.Turno);
+        const dataRef = assertDataIsoValida(
+          assertTextoObrigatorio(payload.Data_Ref, 'A data da viagem'), 'Data da viagem');
+        const frota = assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase();
+        const motorista = assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase();
+        // Confere o lancamento real: confirmar viagem inexistente ou
+        // de outro turno/frota nao entra na lista.
+        const lancRows = await restRequest(
+          `apontamentos?select=id_viagem,frota,motorista,turno,data_ref,status&id_viagem=eq.${encodeURIComponent(viagemId)}&limit=20`
+        );
+        const lancamentos = (Array.isArray(lancRows) ? lancRows : [])
+          .filter((r) => String(r.status || '').toUpperCase() !== 'ESTORNADO');
+        if (!lancamentos.length) {
+          throw apiError('Lançamento da viagem não encontrado. Atualize os dados e confira.', 'NOT_FOUND');
+        }
+        const lanc = lancamentos[0];
+        if (turnKey(lanc.turno) !== turnKey(turno) || String(lanc.data_ref || '') !== dataRef
+          || String(lanc.frota || '').trim().toUpperCase() !== frota) {
+          throw apiError('Lançamento diverge do turno/data/frota informados. Atualize os dados e confira.', 'INVALID_INPUT');
+        }
+        const confirmacao = {
+          id: `CONF-SEMCICLO-${viagemId}`,
+          viagemId,
+          frota,
+          motorista: String(lanc.motorista || motorista).trim().toUpperCase(),
+          turno,
+          dataRef,
+          confirmadoPor: String(session.Nome || '').trim(),
+          matriculaConfirmadoPor: String(session.Matricula || ''),
+          confirmadoEm: new Date().toISOString(),
+          motivo: String(payload.Motivo || 'Execução confirmada pela liderança sem ciclo registrado.').slice(0, 240)
+        };
+        const resultado = await atualizarConfigFrota('confirmacoes_sem_ciclo', [], (atualBruto) => {
+          const atual = window.Util.normalizarConfirmacoesSemCiclo(
+            Array.isArray(atualBruto) ? atualBruto : [])
+            .filter((c) => !c.dataRef || c.dataRef >= dateDaysAgoStr(14))
+            .slice(-500);
+          const { lista, existente, adicionada } =
+            window.Util.mesclarConfirmacaoSemCiclo(atual, confirmacao);
+          return {
+            valor: lista.slice(-500),
+            gravar: adicionada,
+            resultado: { jaGravada: !adicionada, confirmacao: existente || confirmacao }
+          };
+        });
+        return {
+          ok: true, ...resultado,
+          mensagem: resultado.jaGravada
+            ? 'Viagem já estava confirmada sem ciclo.'
+            : 'Execução confirmada sem ciclo registrado (sem inventar horários).'
+        };
+      }
+
       if (['criar_viagem', 'criar_apontamento'].includes(payload.action)) {
         assertPermission(
           session, () => podeOperacao,
@@ -3575,7 +3644,8 @@ const DB = (() => {
             // Marcador da dupla do operador (2 entregas mesma
             // saída): só o formato conhecido é gravado; texto livre
             // do payload nunca vira auditoria.
-            observacao_auditoria: /^\[2ENTREGAS:[A-Za-z0-9_-]+:[12]\/2\]/.test(String(item.Observacao_Auditoria || ''))
+            observacao_auditoria: (/^\[2ENTREGAS:[A-Za-z0-9_-]+:[12]\/2\]/.test(String(item.Observacao_Auditoria || ''))
+              || /^\[CICLO:[A-Za-z0-9_-]+\]/.test(String(item.Observacao_Auditoria || '')))
               ? String(item.Observacao_Auditoria).slice(0, 160) : ''
           };
         });
