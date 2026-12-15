@@ -207,6 +207,46 @@ const DB = (() => {
     }
   }
 
+  // Leitura paginada (pacote 6 auditoria): limit fixo truncava em
+  // silêncio (apontamentos 500, ciclos 300, entradas 200...) e a tela
+  // mostrava menos que o banco sem aviso. Pagina com limit/offset
+  // (ordem estável é responsabilidade de quem chama: sempre com
+  // desempate por id) até acabar ou bater o teto de segurança; se
+  // bater, o array volta com .truncado=true e quem chama marca a
+  // fatia parcial (sync) ou bloqueia fail-closed (teto de escrita).
+  async function restRequestPaginado(path, { pagina = 500, teto = 5000 } = {}) {
+    const sep = path.includes('?') ? '&' : '?';
+    const todas = [];
+    let offset = 0;
+    while (todas.length < teto) {
+      const limite = Math.min(pagina, teto - todas.length);
+      const rows = await restRequest(`${path}${sep}limit=${limite}&offset=${offset}`);
+      if (!Array.isArray(rows)) {
+        const err = apiError('Resposta inválida do banco na leitura paginada.', 'SERVER_ERROR');
+        err.status = 503;
+        throw err;
+      }
+      todas.push(...rows);
+      if (rows.length < limite) return todas;
+      offset += rows.length;
+    }
+    // Teto batido: confere se existe mais uma linha além dele.
+    const extra = await restRequest(`${path}${sep}limit=1&offset=${teto}`);
+    if (Array.isArray(extra) && extra.length) todas.truncado = true;
+    return todas;
+  }
+  function assertLeituraCompleta(rows, rotulo) {
+    if (rows && rows.truncado) {
+      const err = apiError(
+        `${rotulo}: leitura truncada no teto de segurança. Ação bloqueada para não gravar com total subcontado — avise a liderança.`,
+        'SERVER_ERROR'
+      );
+      err.status = 503;
+      throw err;
+    }
+    return rows;
+  }
+
   function isRealtimeConnected() {
     return realtimeConnected;
   }
@@ -1441,9 +1481,10 @@ const DB = (() => {
   async function fetchLoteAtivo(nomeLote, modeloBase) {
     const canonico = window.Util.normalizarLote(modeloBase, nomeLote);
     const base = canonico ? canonico.modeloBase : window.Util.normalizarModeloBase(modeloBase);
-    const rows = await restRequest(
-      `lotes?select=*&modelo_base=ilike.${encodeURIComponent(base)}&ativo=eq.SIM&limit=500`
-    );
+    const rows = assertLeituraCompleta(await restRequestPaginado(
+      `lotes?select=*&modelo_base=ilike.${encodeURIComponent(base)}&ativo=eq.SIM&order=id_lote.asc`,
+      { pagina: 500, teto: 5000 }
+    ), 'Lotes do modelo');
     const lista = Array.isArray(rows) ? rows : [];
     return lista.find((row) =>
       window.Util.mesmoLoteCanonico(row.modelo_base, row.nome_lote, base, nomeLote)
@@ -1461,9 +1502,12 @@ const DB = (() => {
     // espaco duplo ('Caixárias' x 'Caixarias') e a grafia variante
     // ficava fora do teto. Modelo filtra no banco; a identidade
     // canonica do componente filtra aqui.
-    const rows = await restRequest(
-      `apontamentos?select=id_apontamento,nome_lote,modelo_base,componente,qtd_enviada,status&modelo_base=ilike.${encodeURIComponent(base)}&limit=5000`
-    );
+    // Paginado e fail-closed: histórico do modelo acima do teto
+    // antigo subcontava o enviado e o teto deixava passar da meta.
+    const rows = assertLeituraCompleta(await restRequestPaginado(
+      `apontamentos?select=id_apontamento,nome_lote,modelo_base,componente,qtd_enviada,status&modelo_base=ilike.${encodeURIComponent(base)}&order=id_apontamento.asc`,
+      { pagina: 1000, teto: 20000 }
+    ), 'Histórico de apontamentos do modelo');
     const vistos = new Set();
     return (Array.isArray(rows) ? rows : [])
       .filter((r) => window.Util.chaveComponenteLote(r.modelo_base, r.nome_lote, r.componente) === chave)
@@ -1484,11 +1528,171 @@ const DB = (() => {
   // só a linha da grafia exata e ignorar o recebido na outra.
   async function fetchSaldoComponenteCanonico(modeloBase, nomeLote, componente) {
     const base = window.Util.normalizarModeloBase(modeloBase);
-    const rows = await restRequest(
-      `estoque_saldo?select=*&modelo_base=ilike.${encodeURIComponent(base)}&limit=1000`
-    );
+    const rows = assertLeituraCompleta(await restRequestPaginado(
+      `estoque_saldo?select=*&modelo_base=ilike.${encodeURIComponent(base)}&order=id.asc`,
+      { pagina: 1000, teto: 10000 }
+    ), 'Saldo do modelo');
     const mapeadas = (Array.isArray(rows) ? rows : []).map(mapEstoqueSaldoRow);
     return window.Util.somarSaldoComponente(mapeadas, base, nomeLote, componente);
+  }
+
+
+  // =========================================================================
+  // Alocação AVULSO sem duplicar entre aparelhos (pacote 6 auditoria,
+  // sem migração/RPC): dois aparelhos alocando o mesmo pool criavam
+  // dois destinos e estornavam as mesmas entradas (o segundo estorno
+  // virava "já estornada" = sucesso) — palete duplicado no lote.
+  // Agora o destino RESERVA as entradas consumidas em config_frota
+  // (chave alocacoes_avulso, escrita CAS do pacote 5) antes de
+  // gravar: reserva ativa sobre a mesma entrada, ou sobre o mesmo
+  // lote+componente destino, bloqueia a segunda alocação. A reserva
+  // só sai quando o destino é estornado (desfeita), quando todas as
+  // fontes foram estornadas e a sobra existe (concluída), ou por
+  // expiração de segurança (destino nunca gravou: 15 min; sobra
+  // nunca gravou: 24 h). Aparelho em versão antiga não reserva —
+  // a proteção vale entre aparelhos atualizados.
+  // =========================================================================
+  const ALOCACOES_AVULSO_CHAVE = 'alocacoes_avulso';
+  async function lerReservasAvulso() {
+    const leitura = await lerConfigFrotaChave(ALOCACOES_AVULSO_CHAVE);
+    const lista = parseConfigFrotaValor(ALOCACOES_AVULSO_CHAVE, leitura.valorRaw, []);
+    return (Array.isArray(lista) ? lista : []).filter(
+      (r) => r && typeof r === 'object' && r.grupo && Array.isArray(r.entradas));
+  }
+  async function statusEntradasPorId(ids) {
+    const unicos = [...new Set((ids || []).map((id) => String(id || '')).filter(Boolean))];
+    const mapa = new Map();
+    for (let i = 0; i < unicos.length; i += 50) {
+      const lote = unicos.slice(i, i + 50);
+      const rows = await restRequest(
+        `entradas_estoque?select=id_entrada,status,nome_lote,modelo_base,componente&id_entrada=in.(${lote.map(encodeURIComponent).join(',')})&limit=100`
+      );
+      (Array.isArray(rows) ? rows : []).forEach((r) => mapa.set(String(r.id_entrada), r));
+    }
+    return mapa;
+  }
+  // Grupos cuja reserva já pode sair, pelo estado REAL das entradas
+  // (estornado nunca ressuscita, então podar é seguro mesmo com
+  // leitura um instante velha).
+  async function gruposReservaAvulsoPodaveis(lista) {
+    const podaveis = new Set();
+    const agora = Date.now();
+    for (const r of lista) {
+      const ids = [r.destino_id, r.sobra_id, ...(r.entradas || [])].filter(Boolean);
+      const status = await statusEntradasPorId(ids);
+      const destino = status.get(String(r.destino_id || ''));
+      const idadeMs = agora - (new Date(r.criado_em || '').getTime() || agora);
+      const fontesEstornadas = (r.entradas || []).every((id) => {
+        const row = status.get(String(id));
+        return row && String(row.status || '').toUpperCase() === 'ESTORNADO';
+      });
+      if (destino && String(destino.status || '').toUpperCase() === 'ESTORNADO') {
+        podaveis.add(String(r.grupo));
+      } else if (!destino && idadeMs > 15 * 60000) {
+        podaveis.add(String(r.grupo));
+      } else if (fontesEstornadas && (!r.sobra_id || status.has(String(r.sobra_id)))) {
+        podaveis.add(String(r.grupo));
+      } else if (fontesEstornadas && idadeMs > 24 * 3600000) {
+        podaveis.add(String(r.grupo));
+      }
+    }
+    return podaveis;
+  }
+  async function reservarAlocacaoAvulso(meta, destinoId, loteChave, modeloBase, componente) {
+    const grupo = String(meta?.grupo || '').trim();
+    const entradas = [...new Set((Array.isArray(meta?.entradas) ? meta.entradas : [])
+      .map((id) => String(id || '').trim()).filter(Boolean))];
+    if (!grupo || !entradas.length || entradas.length > 50) {
+      throw apiError('Alocação AVULSO sem identificação das entradas consumidas. Atualize o app e tente de novo.', 'INVALID_INPUT');
+    }
+    // Fonte precisa estar ATIVA e ser do pool/modelo/componente na
+    // hora da reserva: entrada já consumida por outra alocação
+    // concluída não entra de novo.
+    const statusFontes = await statusEntradasPorId(entradas);
+    for (const id of entradas) {
+      const row = statusFontes.get(id);
+      if (!row || String(row.status || '').toUpperCase() === 'ESTORNADO'
+        || String(row.nome_lote || '').trim().toUpperCase() !== 'AVULSO'
+        || window.Util.chaveComponenteLote(row.modelo_base, 'AVULSO', row.componente)
+          !== window.Util.chaveComponenteLote(modeloBase, 'AVULSO', componente)) {
+        throw apiError(
+          'Uma entrada do pool AVULSO já foi consumida ou mudou. Atualize a tela do Estoque e tente de novo — nada foi alterado.',
+          'INVALID_INPUT'
+        );
+      }
+    }
+    const atuais = await lerReservasAvulso();
+    const podaveis = await gruposReservaAvulsoPodaveis(atuais);
+    const reserva = {
+      grupo,
+      destino_id: String(destinoId),
+      sobra_id: meta.sobra_id ? String(meta.sobra_id) : '',
+      entradas,
+      lote_chave: loteChave,
+      criado_em: new Date().toISOString()
+    };
+    await atualizarConfigFrota(ALOCACOES_AVULSO_CHAVE, [], (atualBruto) => {
+      const lista = (Array.isArray(atualBruto) ? atualBruto : [])
+        .filter((r) => r && r.grupo && !podaveis.has(String(r.grupo)));
+      const mesma = lista.find((r) => String(r.grupo) === grupo);
+      if (mesma) {
+        if (String(mesma.destino_id) !== String(destinoId)) {
+          throw apiError('Grupo de alocação reutilizado com outro destino. Tente de novo.', 'INVALID_INPUT');
+        }
+        return { gravar: lista.length !== (Array.isArray(atualBruto) ? atualBruto.length : 0), valor: lista, resultado: true };
+      }
+      const conflito = lista.find((r) =>
+        String(r.lote_chave || '') === loteChave
+        || (r.entradas || []).some((id) => entradas.includes(String(id))));
+      if (conflito) {
+        throw apiError(
+          'Outra alocação do AVULSO está em andamento com este material/lote. Aguarde sincronizar, atualize a tela e tente de novo — nada foi alterado.',
+          'INVALID_INPUT'
+        );
+      }
+      if (lista.length >= 50) {
+        const err = apiError('Muitas alocações AVULSO em andamento. Aguarde e tente de novo.', 'SERVER_ERROR');
+        err.status = 503;
+        throw err;
+      }
+      return { valor: [...lista, reserva], resultado: true };
+    });
+    return grupo;
+  }
+  async function liberarReservaAvulso(grupo) {
+    if (!grupo) return;
+    await atualizarConfigFrota(ALOCACOES_AVULSO_CHAVE, [], (atualBruto) => {
+      const lista = Array.isArray(atualBruto) ? atualBruto : [];
+      const nova = lista.filter((r) => String(r?.grupo || '') !== String(grupo));
+      return { gravar: nova.length !== lista.length, valor: nova, resultado: true };
+    }).catch(() => {});
+  }
+  // Sobra/restauração da alocação só grava com a reserva do grupo
+  // viva; estorno de fonte reservada por outro grupo bloqueia.
+  async function assertGrupoAlocacaoAvulso(grupo) {
+    const lista = await lerReservasAvulso();
+    if (!lista.some((r) => String(r.grupo) === String(grupo))) {
+      throw apiError(
+        'Reserva desta alocação AVULSO não localizada (pode ter expirado ou sido desfeita). Confira o pool e o lote antes de tentar de novo.',
+        'INVALID_INPUT'
+      );
+    }
+  }
+  async function assertEstornoFonteAvulsoPermitido(idEntrada, grupoPayload) {
+    const lista = await lerReservasAvulso();
+    const reserva = lista.find((r) => (r.entradas || []).map(String).includes(String(idEntrada)));
+    if (!reserva) return;
+    const podaveis = await gruposReservaAvulsoPodaveis([reserva]);
+    if (podaveis.has(String(reserva.grupo))) {
+      await liberarReservaAvulso(reserva.grupo);
+      return;
+    }
+    if (String(grupoPayload || '') !== String(reserva.grupo)) {
+      throw apiError(
+        'Esta entrada do AVULSO está reservada por uma alocação em andamento. Aguarde ela concluir e atualize a tela.',
+        'INVALID_INPUT'
+      );
+    }
   }
 
   // Materiais finalizados (Eric 14/12 18:56): lista em config_frota,
@@ -1731,7 +1935,7 @@ const DB = (() => {
           }
         });
 
-        const allControls = await restRequest('controle_turnos?select=*&order=turno.asc');
+        const allControls = await restRequestPaginado('controle_turnos?select=*&order=turno.asc', { pagina: 100, teto: 200 });
         const mergedControls = mergeShiftControls(allControls);
         localStorage.setItem(SHIFT_CONTROL_CACHE_KEY, JSON.stringify(mergedControls));
 
@@ -1842,10 +2046,11 @@ const DB = (() => {
           let tetoEntrada = metaOficial;
           if (entradoAtual + qtd > metaOficial) {
             let enviadoAtual = Number(currentSaldo?.Enviado_Total) || 0;
-            try {
-              const enviadoApont = await fetchEnviadoTotal(nomeLote, modeloBase, compCatalog.Nome);
-              enviadoAtual = Math.max(enviadoAtual, enviadoApont);
-            } catch (_) {}
+            // Fail-closed (pacote 6): leitura do enviado truncada/
+            // falhando NÃO vira teto pela meta em silêncio — o erro
+            // sobe (503 enfileira e tenta de novo).
+            const enviadoApont = await fetchEnviadoTotal(nomeLote, modeloBase, compCatalog.Nome);
+            enviadoAtual = Math.max(enviadoAtual, enviadoApont);
             tetoEntrada = Math.max(metaOficial, enviadoAtual);
           }
           if (entradoAtual + qtd > tetoEntrada && !(payload.forcar_excedente && (isAdmin || isLeader))) {
@@ -1881,14 +2086,32 @@ const DB = (() => {
           observacao_auditoria: ''
         };
 
+        // Alocação AVULSO (pacote 6): destino reserva as fontes
+        // antes de gravar; sobra/restauração exige a reserva viva.
+        let grupoReservaAvulso = '';
+        if (payload._alocacaoAvulso && !isAvulso) {
+          grupoReservaAvulso = await reservarAlocacaoAvulso(
+            payload._alocacaoAvulso, idEntrada,
+            window.Util.chaveComponenteLote(modeloBase, nomeLote, compCatalog.Nome),
+            modeloBase, compCatalog.Nome
+          );
+        } else if (payload._alocacaoGrupo && isAvulso) {
+          await assertGrupoAlocacaoAvulso(payload._alocacaoGrupo);
+        }
         // ignore-duplicates: corrida com o mesmo ID não sobrescreve
         // nem ressuscita estornado; a conferência prévia acima já
         // validou replay idêntico × ID reutilizado.
-        await restRequest('entradas_estoque?on_conflict=id_entrada', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-          body: row
-        });
+        try {
+          await restRequest('entradas_estoque?on_conflict=id_entrada', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+            body: row
+          });
+        } catch (errInsert) {
+          // Destino não gravou: solta a reserva para não travar o pool.
+          if (grupoReservaAvulso) await liberarReservaAvulso(grupoReservaAvulso);
+          throw errInsert;
+        }
 
         mirrorToSheets({ ...payload, ...row, ID_Entrada: idEntrada });
 
@@ -1940,6 +2163,9 @@ const DB = (() => {
           );
         }
 
+        if (ehAvulso) {
+          await assertEstornoFonteAvulsoPermitido(idEntrada, payload._alocacaoGrupo);
+        }
         const horaAgora = new Date().toLocaleTimeString('pt-BR');
         const auditoria = `Estornado por ${session.Nome} (${session.Matricula}) às ${horaAgora}: ${motivo}`;
 
@@ -1965,6 +2191,12 @@ const DB = (() => {
           }
           throw apiError('Entrada de estoque não encontrada.', 'NOT_FOUND');
         }
+
+        // Estornar o destino desfaz a alocação: solta a reserva.
+        const reservasAtuais = await lerReservasAvulso().catch(() => []);
+        const reservaDestino = reservasAtuais.find(
+          (r) => String(r.destino_id || '') === idEntrada);
+        if (reservaDestino) await liberarReservaAvulso(reservaDestino.grupo);
 
         mirrorToSheets({
           ...payload,
@@ -4007,9 +4239,10 @@ const DB = (() => {
             String(r.frota || '').trim().toUpperCase() !== frota)) {
           throw apiError('Dupla diverge do turno/data/frota informados. Atualize os dados e confira.', 'INVALID_INPUT');
         }
-        const ciclosRows = await restRequest(
-          `ciclos_viagens?select=id_viagem,frota,motorista,turno,data_ref,status,inicio_carregamento,fim_entrega,destino&frota=eq.${encodeURIComponent(frota)}&data_ref=eq.${encodeURIComponent(dataRef)}&turno=eq.${encodeURIComponent(turno)}&limit=500`
-        );
+        const ciclosRows = assertLeituraCompleta(await restRequestPaginado(
+          `ciclos_viagens?select=id_viagem,frota,motorista,turno,data_ref,status,inicio_carregamento,fim_entrega,destino&frota=eq.${encodeURIComponent(frota)}&data_ref=eq.${encodeURIComponent(dataRef)}&turno=eq.${encodeURIComponent(turno)}&order=id_viagem.asc`,
+          { pagina: 500, teto: 5000 }
+        ), 'Ciclos da frota');
         const horarioLancamentoMs = Math.min(...lancamentos
           .map((r) => new Date(r.data_hora).getTime()).filter(Number.isFinite));
         const primeiroMotorista = window.Util.normNomeChave(motorista).split(' ')[0];
@@ -4632,22 +4865,68 @@ const DB = (() => {
           lote = await fetchLoteAtivo(nomeLote, modeloBase);
         }
         if (!lote) throw apiError('Lote não encontrado.', 'NOT_FOUND');
-        if (!isAdmin && turnKey(lote.turno_vinculado) !== turnKey(session.Turno_Vinculado)) {
+        // Identidade canônica (pacote 6 auditoria): grafia variante
+        // ("560" × "EQE 560") é o MESMO lote — excluir só a linha do
+        // ID deixava a variante viva e os registros dela órfãos.
+        // Busca todas as linhas do modelo (paginado, fail-closed) e
+        // trata o conjunto canônico como um lote só.
+        const modeloLote = window.Util.normalizarModeloBase(lote.modelo_base);
+        const linhasModelo = assertLeituraCompleta(await restRequestPaginado(
+          `lotes?select=*&modelo_base=ilike.${encodeURIComponent(modeloLote)}&order=id_lote.asc`,
+          { pagina: 500, teto: 5000 }
+        ), 'Lotes do modelo');
+        const variantes = (Array.isArray(linhasModelo) ? linhasModelo : []).filter((row) =>
+          window.Util.mesmoLoteCanonico(row.modelo_base, row.nome_lote, lote.modelo_base, lote.nome_lote));
+        const conjunto = variantes.length ? variantes : [lote];
+        if (!isAdmin && conjunto.some(
+          (row) => turnKey(row.turno_vinculado) !== turnKey(session.Turno_Vinculado))) {
           throw apiError('Você só pode excluir lotes do seu próprio turno.', 'FORBIDDEN');
         }
-        const ativosRows = await restRequest(
-          `apontamentos?select=id_apontamento,status&nome_lote=ilike.${encodeURIComponent(lote.nome_lote)}&modelo_base=ilike.${encodeURIComponent(lote.modelo_base)}&limit=1000`
-        );
-        const temAtivo = (Array.isArray(ativosRows) ? ativosRows : [])
-          .some((r) => String(r.status || '').toUpperCase() !== 'ESTORNADO');
-        if (temAtivo) {
+        const mesmoLote = (row) => window.Util.mesmoLoteCanonico(
+          row.modelo_base, row.nome_lote, lote.modelo_base, lote.nome_lote);
+        // Lançamentos ativos em QUALQUER grafia bloqueiam (antes a
+        // consulta era pela grafia exata e a variante passava).
+        const apontamentosModelo = assertLeituraCompleta(await restRequestPaginado(
+          `apontamentos?select=id_apontamento,nome_lote,modelo_base,status&modelo_base=ilike.${encodeURIComponent(modeloLote)}&order=id_apontamento.asc`,
+          { pagina: 1000, teto: 20000 }
+        ), 'Apontamentos do modelo');
+        const temApontamentoAtivo = (Array.isArray(apontamentosModelo) ? apontamentosModelo : [])
+          .some((r) => mesmoLote(r) && String(r.status || '').toUpperCase() !== 'ESTORNADO');
+        if (temApontamentoAtivo) {
           throw apiError('Este lote possui lançamentos ativos. Estorne-os antes de excluir o lote.', 'LOT_HAS_RECORDS');
         }
-        const deleted = await restRequest(
-          `lotes?id_lote=eq.${encodeURIComponent(String(lote.id_lote))}`,
-          { method: 'DELETE', headers: { Prefer: 'return=representation' } }
-        );
-        assertLinhasAfetadas(deleted, 'Lote não encontrado.');
+        // Entradas de estoque ativas também bloqueiam: excluir o lote
+        // com material recebido deixava saldo órfão no pátio.
+        const entradasModelo = assertLeituraCompleta(await restRequestPaginado(
+          `entradas_estoque?select=id_entrada,nome_lote,modelo_base,status&modelo_base=ilike.${encodeURIComponent(modeloLote)}&order=id_entrada.asc`,
+          { pagina: 1000, teto: 20000 }
+        ), 'Entradas do modelo');
+        const temEntradaAtiva = (Array.isArray(entradasModelo) ? entradasModelo : [])
+          .some((r) => mesmoLote(r) && String(r.status || '').toUpperCase() !== 'ESTORNADO');
+        if (temEntradaAtiva) {
+          throw apiError('Este lote possui entradas de estoque ativas. Estorne-as antes de excluir o lote.', 'LOT_HAS_RECORDS');
+        }
+        // Saldo residual (recebido/enviado/estoque) em qualquer grafia
+        // também bloqueia, mesmo sem entrada ativa localizada.
+        const saldoModelo = assertLeituraCompleta(await restRequestPaginado(
+          `estoque_saldo?select=*&modelo_base=ilike.${encodeURIComponent(modeloLote)}&order=id.asc`,
+          { pagina: 1000, teto: 10000 }
+        ), 'Saldo do modelo');
+        const temSaldo = (Array.isArray(saldoModelo) ? saldoModelo : [])
+          .filter(mesmoLote)
+          .some((r) => (Number(r.entrado_total) || 0) > 0
+            || (Number(r.enviado_total) || 0) > 0
+            || (Number(r.em_estoque) || 0) > 0);
+        if (temSaldo) {
+          throw apiError('Este lote ainda tem saldo de estoque. Zere/estorne o material antes de excluir o lote.', 'LOT_HAS_RECORDS');
+        }
+        for (const row of conjunto) {
+          const deleted = await restRequest(
+            `lotes?id_lote=eq.${encodeURIComponent(String(row.id_lote))}`,
+            { method: 'DELETE', headers: { Prefer: 'return=representation' } }
+          );
+          assertLinhasAfetadas(deleted, 'Lote não encontrado.');
+        }
         mirrorToSheets(payload);
         return { ok: true };
       }
@@ -4656,7 +4935,7 @@ const DB = (() => {
         // Cadastro aberto (Eric 14/12 17:12): ADMIN_GERAL e
         // LIDER_TURNO criam modelo novo e editam componentes/metas.
         assertPermission(session, () => isAdmin || isLeader, 'Somente Admin Geral e Liderança podem cadastrar modelos e metas.');
-        const existentesRows = await restRequest('modelos?select=modelo_base&limit=200');
+        const existentesRows = assertLeituraCompleta(await restRequestPaginado('modelos?select=modelo_base&order=modelo_base.asc', { pagina: 200, teto: 2000 }), 'Modelos cadastrados');
         const validacao = window.Util.validarCadastroModelo(
           payload.Modelo_Base,
           payload.Componentes || [],
@@ -4887,9 +5166,10 @@ const DB = (() => {
         } else {
           // Duplicidade pela identidade sem acento/espaco duplo:
           // 'JOÃO SILVA' nao nasce de novo como 'JOAO SILVA'.
-          const candidatosDup = await restRequest(
-            `recursos_turno?select=id,nome&tipo=eq.${encodeURIComponent(tipo)}&turno_vinculado=eq.${encodeURIComponent(turno)}&limit=500`
-          );
+          const candidatosDup = assertLeituraCompleta(await restRequestPaginado(
+            `recursos_turno?select=id,nome&tipo=eq.${encodeURIComponent(tipo)}&turno_vinculado=eq.${encodeURIComponent(turno)}&order=id.asc`,
+            { pagina: 500, teto: 5000 }
+          ), 'Recursos do turno');
           const dup = (Array.isArray(candidatosDup) ? candidatosDup : [])
             .filter((r) => window.Util.normNomeChave(r.nome) === window.Util.normNomeChave(nome));
           if (dup.length) {
@@ -5805,6 +6085,9 @@ const DB = (() => {
           try {
             const data = await request;
             if (!Array.isArray(data)) throw new Error(`Resposta inválida de ${table}`);
+            // Truncado no teto de paginação = fatia parcial (usa o
+            // dado, mas a UI não trata como leitura completa).
+            if (data.truncado) partialTables.push(table);
             return { ok: true, skipped: false, data };
           } catch (_) {
             partialTables.push(table);
@@ -5851,33 +6134,33 @@ const DB = (() => {
           avariasSlice
         ] = await Promise.all([
           fetchSlice('usuarios', !skipHeavyRecords,
-            skipHeavyRecords ? null : restRequest(`usuarios?select=${USUARIO_SELECT_SEM_PIN}&order=nome.asc`)),
+            skipHeavyRecords ? null : restRequestPaginado(`usuarios?select=${USUARIO_SELECT_SEM_PIN}&order=nome.asc,matricula.asc`, { pagina: 500, teto: 5000 })),
           fetchSlice('recursos_turno', !isEstoquista,
-            isEstoquista ? null : restRequest('recursos_turno?select=*&order=nome.asc')),
+            isEstoquista ? null : restRequestPaginado('recursos_turno?select=*&order=nome.asc,id.asc', { pagina: 500, teto: 5000 })),
           fetchSlice('modelos', !isDriver,
-            isDriver ? null : restRequest('modelos?select=*&order=modelo_base.asc')),
+            isDriver ? null : restRequestPaginado('modelos?select=*&order=modelo_base.asc', { pagina: 200, teto: 2000 })),
           fetchSlice('lotes', !isDriver,
-            isDriver ? null : restRequest('lotes?select=*&ativo=eq.SIM&order=data_criacao.asc')),
+            isDriver ? null : restRequestPaginado('lotes?select=*&ativo=eq.SIM&order=data_criacao.asc,id_lote.asc', { pagina: 500, teto: 5000 })),
           fetchSlice('apontamentos', !isEstoquista,
-            isEstoquista ? null : restRequest(`apontamentos?select=${isDriver ? APONTAMENTOS_SELECT_MOTORISTA : '*'}&data_ref=gte.${encodeURIComponent(minDate)}&order=data_hora.desc&limit=500`)),
+            isEstoquista ? null : restRequestPaginado(`apontamentos?select=${isDriver ? APONTAMENTOS_SELECT_MOTORISTA : '*'}&data_ref=gte.${encodeURIComponent(minDate)}&order=data_hora.desc,id_apontamento.desc`, { pagina: 500, teto: 5000 })),
           fetchSlice('frotas_patio', !isEstoquista,
-            isEstoquista ? null : restRequest('frotas_patio?select=*&order=frota.asc')),
+            isEstoquista ? null : restRequestPaginado('frotas_patio?select=*&order=frota.asc', { pagina: 200, teto: 2000 })),
           fetchSlice('ciclos_viagens', !isEstoquista,
-            isEstoquista ? null : restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=inicio_carregamento.desc&limit=300`)),
+            isEstoquista ? null : restRequestPaginado(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=inicio_carregamento.desc,id_viagem.desc`, { pagina: 300, teto: 3000 })),
           fetchSlice('config_frota', true,
             restRequest(isEstoquista ? CONFIG_FROTA_ESTOQUISTA_QUERY : 'config_frota?select=*')),
           fetchSlice('entradas_estoque', !isDriver,
-            isDriver ? null : restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200')),
+            isDriver ? null : restRequestPaginado('entradas_estoque?select=*&order=data_hora.desc,id_entrada.desc', { pagina: 500, teto: 5000 })),
           fetchSlice('estoque_saldo', !isDriver,
-            isDriver ? null : restRequest('estoque_saldo?select=*&order=nome_lote.asc')),
+            isDriver ? null : restRequestPaginado('estoque_saldo?select=*&order=nome_lote.asc,id.asc', { pagina: 1000, teto: 10000 })),
           fetchSlice('passagens_turno', !isDriver,
-            isDriver ? null : restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20')),
+            isDriver ? null : restRequestPaginado('passagens_turno?select=*&order=gerado_em.desc,id.desc', { pagina: 100, teto: 200 })),
           fetchSlice('relatorios_turno', !isDriver,
-            isDriver ? null : restRequest('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc&limit=30')),
+            isDriver ? null : restRequestPaginado('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc,id.desc', { pagina: 100, teto: 200 })),
           fetchSlice('motorista_turno_eventos', !isEstoquista,
-            isEstoquista ? null : restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(minDate)}&order=registrado_em.asc&limit=500`)),
+            isEstoquista ? null : restRequestPaginado(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(minDate)}&order=registrado_em.asc,id_evento.asc`, { pagina: 500, teto: 5000 })),
           fetchSlice('avarias', !isDriver,
-            isDriver ? null : restRequest(`avarias?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=criado_em.desc&limit=200`))
+            isDriver ? null : restRequestPaginado(`avarias?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=criado_em.desc,id.desc`, { pagina: 500, teto: 5000 }))
         ]);
 
         // Fatia que falhou ou foi pulada pelo perfil: cache bom.
@@ -6094,7 +6377,7 @@ const DB = (() => {
     const idx = list.findIndex((r) => String(r.DataHora || '') < String(row.DataHora || ''));
     if (idx === -1) list.push(row);
     else list.splice(idx, 0, row);
-    return list.slice(0, 500);
+    return list.slice(0, 5000);
   }
 
   // Payload direto genérico (otimização de egress, 11/12/2026): aplica
@@ -6164,6 +6447,7 @@ const DB = (() => {
       if (lastFullSnapshot === snap) localStorage.setItem(key, value);
     };
     let next = snap;
+    let fatiaTruncada = false;
 
     switch (table) {
       case 'controle_turnos': {
@@ -6212,9 +6496,11 @@ const DB = (() => {
           rows = rows && applyApontamentoPayload(rows, payload, ctx.minDate);
         }
         if (!rows || !(payloads || []).length) {
-          const data = await restRequest(`apontamentos?select=${ctx.isDriver ? APONTAMENTOS_SELECT_MOTORISTA : '*'}&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=data_hora.desc&limit=500`);
+          const data = await restRequestPaginado(`apontamentos?select=${ctx.isDriver ? APONTAMENTOS_SELECT_MOTORISTA : '*'}&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=data_hora.desc,id_apontamento.desc`, { pagina: 500, teto: 5000 });
+          fatiaTruncada = Boolean(data.truncado);
           rows = data.map(mapRecordRow);
         }
+        if (rows.length >= 5000) fatiaTruncada = true;
         if (lastFullSnapshot === snap) setCache(rows.filter((r) => !(r && r.Correcao_Config)));
         next = withReplacedSlice(snap, 'TB_Apontamentos',
           window.Util.registrosComCorrecoes(rows, snap.Config_Frota?.correcoes_conferencia));
@@ -6242,13 +6528,15 @@ const DB = (() => {
           mapRow: mapCicloViagemRow,
           keyOf: (r) => r.id_viagem,
           compare: (a, b) => cmpStr(b.inicio_carregamento, a.inicio_carregamento),
-          limit: 300,
+          limit: 3000,
           inWindow: (r) => Boolean(r.data_ref) && r.data_ref >= ctx.minDate
         });
         if (!rows) {
-          const data = await restRequest(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=inicio_carregamento.desc&limit=300`);
+          const data = await restRequestPaginado(`ciclos_viagens?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=inicio_carregamento.desc,id_viagem.desc`, { pagina: 300, teto: 3000 });
+          fatiaTruncada = Boolean(data.truncado);
           rows = data.map(mapCicloViagemRow);
         }
+        if (rows.length >= 3000) fatiaTruncada = true;
         cacheSeAtual(CICLOS_VIAGENS_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Ciclos_Viagens', rows);
         break;
@@ -6270,12 +6558,14 @@ const DB = (() => {
           mapRow: mapEntradaEstoqueRow,
           keyOf: (r) => r.ID_Entrada,
           compare: (a, b) => cmpStr(b.DataHora, a.DataHora),
-          limit: 200
+          limit: 5000
         });
         if (!rows) {
-          const data = await restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200');
+          const data = await restRequestPaginado('entradas_estoque?select=*&order=data_hora.desc,id_entrada.desc', { pagina: 500, teto: 5000 });
+          fatiaTruncada = Boolean(data.truncado);
           rows = data.map(mapEntradaEstoqueRow);
         }
+        if (rows.length >= 5000) fatiaTruncada = true;
         cacheSeAtual(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Entradas_Estoque', rows);
         break;
@@ -6288,7 +6578,8 @@ const DB = (() => {
           compare: (a, b) => cmpStr(a.Nome_Lote, b.Nome_Lote)
         });
         if (!rows) {
-          const data = await restRequest('estoque_saldo?select=*&order=nome_lote.asc');
+          const data = await restRequestPaginado('estoque_saldo?select=*&order=nome_lote.asc,id.asc', { pagina: 1000, teto: 10000 });
+          fatiaTruncada = Boolean(data.truncado);
           rows = data.map(mapEstoqueSaldoRow);
         }
         cacheSeAtual(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(rows));
@@ -6298,7 +6589,8 @@ const DB = (() => {
       }
       case 'passagens_turno': {
         if (ctx.isDriver) return snap;
-        const data = await restRequest('passagens_turno?select=*&order=gerado_em.desc&limit=20');
+        const data = await restRequestPaginado('passagens_turno?select=*&order=gerado_em.desc,id.desc', { pagina: 100, teto: 200 });
+        fatiaTruncada = Boolean(data.truncado);
         const rows = data.map(mapPassagemTurnoRow);
         cacheSeAtual(PASSAGENS_TURNO_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Passagens_Turno', rows);
@@ -6306,7 +6598,8 @@ const DB = (() => {
       }
       case 'relatorios_turno': {
         if (ctx.isDriver) return snap;
-        const data = await restRequest('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc&limit=30');
+        const data = await restRequestPaginado('relatorios_turno?select=*&order=data_operacional.desc,gerado_em.desc,id.desc', { pagina: 100, teto: 200 });
+        fatiaTruncada = Boolean(data.truncado);
         const rows = data.map(mapRelatorioTurnoRow);
         cacheSeAtual(RELATORIOS_TURNO_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Relatorios_Turno', rows);
@@ -6318,14 +6611,16 @@ const DB = (() => {
           mapRow: mapMotoristaEventoRow,
           keyOf: (r) => r.id_evento,
           compare: (a, b) => cmpStr(a.registrado_em, b.registrado_em),
-          limit: 500,
+          limit: 5000,
           keepLast: true,
           inWindow: (r) => Boolean(r.data_operacional) && r.data_operacional >= ctx.minDate
         });
         if (!rows) {
-          const data = await restRequest(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(ctx.minDate)}&order=registrado_em.asc&limit=500`);
+          const data = await restRequestPaginado(`motorista_turno_eventos?select=*&data_operacional=gte.${encodeURIComponent(ctx.minDate)}&order=registrado_em.asc,id_evento.asc`, { pagina: 500, teto: 5000 });
+          fatiaTruncada = Boolean(data.truncado);
           rows = mergeMotoristaEventos(data);
         }
+        if (rows.length >= 5000) fatiaTruncada = true;
         cacheSeAtual(MOTORISTA_EVENTOS_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Motorista_Turno_Eventos', rows);
         break;
@@ -6336,13 +6631,15 @@ const DB = (() => {
           mapRow: mapAvariaRow,
           keyOf: (r) => r.id,
           compare: (a, b) => cmpStr(b.criado_em, a.criado_em),
-          limit: 200,
+          limit: 5000,
           inWindow: (r) => Boolean(r.data_ref) && r.data_ref >= ctx.minDate
         });
         if (!rows) {
-          const data = await restRequest(`avarias?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=criado_em.desc&limit=200`);
+          const data = await restRequestPaginado(`avarias?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=criado_em.desc,id.desc`, { pagina: 500, teto: 5000 });
+          fatiaTruncada = Boolean(data.truncado);
           rows = data.map(mapAvariaRow);
         }
+        if (rows.length >= 5000) fatiaTruncada = true;
         cacheSeAtual(AVARIAS_CACHE_KEY, JSON.stringify(rows));
         next = withReplacedSlice(snap, 'Avarias_Turno', rows);
         break;
@@ -6351,9 +6648,11 @@ const DB = (() => {
         throw new Error('A6: tabela sem sync por tabela: ' + table);
     }
 
-    // Fatia relida com sucesso sai da lista parcial do snapshot.
+    // Fatia relida com sucesso sai da lista parcial do snapshot;
+    // truncada no teto de paginação continua parcial (pacote 6).
     const restantes = (Array.isArray(snap.partialTables) ? snap.partialTables : [])
       .filter((t) => t !== table);
+    if (fatiaTruncada) restantes.push(table);
     next = { ...next, partial: restantes.length > 0, partialTables: restantes };
     if (snapshotGeneration !== geracaoInicio || lastFullSnapshot !== snap) {
       // Outra atualização mais nova aplicou no meio: descarta a
@@ -6454,11 +6753,11 @@ const DB = (() => {
     // Cada fatia falha sozinha: erro mantém snapshot/cache bons e
     // marca parcial, em vez de descartar a outra fatia que deu certo.
     const [entradasSlice, saldoSlice, configSlice] = await Promise.all([
-      restRequest('entradas_estoque?select=*&order=data_hora.desc&limit=200')
-        .then((data) => ({ ok: Array.isArray(data), data }))
+      restRequestPaginado('entradas_estoque?select=*&order=data_hora.desc,id_entrada.desc', { pagina: 500, teto: 5000 })
+        .then((data) => ({ ok: Array.isArray(data), data, truncado: Boolean(data && data.truncado) }))
         .catch(() => ({ ok: false, data: null })),
-      restRequest('estoque_saldo?select=*&order=nome_lote.asc')
-        .then((data) => ({ ok: Array.isArray(data), data }))
+      restRequestPaginado('estoque_saldo?select=*&order=nome_lote.asc,id.asc', { pagina: 1000, teto: 10000 })
+        .then((data) => ({ ok: Array.isArray(data), data, truncado: Boolean(data && data.truncado) }))
         .catch(() => ({ ok: false, data: null })),
       restRequest(ctx.isEstoquista ? CONFIG_FROTA_ESTOQUISTA_QUERY : 'config_frota?select=*')
         .then((data) => ({ ok: Array.isArray(data), data }))
@@ -6473,7 +6772,8 @@ const DB = (() => {
       const entradas = entradasSlice.data.map(mapEntradaEstoqueRow);
       localStorage.setItem(ENTRADAS_ESTOQUE_CACHE_KEY, JSON.stringify(entradas));
       next = withReplacedSlice(next, 'Entradas_Estoque', entradas);
-      partial.delete('entradas_estoque');
+      if (entradasSlice.truncado) partial.add('entradas_estoque');
+      else partial.delete('entradas_estoque');
     } else {
       partial.add('entradas_estoque');
     }
@@ -6481,7 +6781,8 @@ const DB = (() => {
       const saldo = saldoSlice.data.map(mapEstoqueSaldoRow);
       localStorage.setItem(ESTOQUE_SALDO_CACHE_KEY, JSON.stringify(saldo));
       next = withReplacedSlice(next, 'Estoque_Saldo', saldo);
-      partial.delete('estoque_saldo');
+      if (saldoSlice.truncado) partial.add('estoque_saldo');
+      else partial.delete('estoque_saldo');
     } else {
       partial.add('estoque_saldo');
     }

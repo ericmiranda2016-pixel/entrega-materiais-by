@@ -1187,12 +1187,21 @@ window.Estoque = (() => {
       Modelo_Base: targetLot.Modelo_Base,
       Componente: avulsoItem.Componente
     };
+    const grupoAlocacaoPre = `avulso-${stamp}-${Math.floor(Math.random() * 9000 + 1000)}`;
+    const sobraId = parcial ? novoId('SB') : '';
     const destinoPayload = {
       ...baseEntrada,
       ID_Entrada: novoId('AL'),
       Nome_Lote: targetLot.Nome_Lote,
       Qtd_Recebida: qtdAlocar,
-      Origem: `Alocado do AVULSO (${consumo.map((c) => c.entry.ID_Entrada).join(', ')})`
+      Origem: `Alocado do AVULSO (${consumo.map((c) => c.entry.ID_Entrada).join(', ')})`,
+      // Reserva anti-duplicação entre aparelhos (pacote 6): a camada
+      // de dados reserva estas fontes antes de gravar o destino.
+      _alocacaoAvulso: {
+        grupo: grupoAlocacaoPre,
+        entradas: consumo.map((c) => c.entry.ID_Entrada),
+        sobra_id: sobraId
+      }
     };
 
     // Ordem segura: 1) registra no lote destino, 2) estorna as entradas
@@ -1206,7 +1215,7 @@ window.Estoque = (() => {
     // estornos só executam se o destino gravou; sobra só se os
     // estornos gravaram. Destino recusado no sync bloqueia os
     // dependentes em vez de estornar o pool e perder palete.
-    const grupoAlocacao = `avulso-${stamp}-${Math.floor(Math.random() * 9000 + 1000)}`;
+    const grupoAlocacao = grupoAlocacaoPre;
     const uidDestino = `q-${grupoAlocacao}-destino`;
     const uidsEstorno = consumo.map((c, i) => `q-${grupoAlocacao}-estorno-${i}`);
     destinoPayload._queueUid = uidDestino;
@@ -1220,6 +1229,7 @@ window.Estoque = (() => {
           action: 'estornar_entrada',
           ID_Entrada: c.entry.ID_Entrada,
           Motivo_Estorno: `Alocado para o lote ${targetLot.Nome_Lote} (${c.usado} de ${Number(c.entry.Qtd_Recebida) || 0} paletes)`,
+          _alocacaoGrupo: grupoAlocacao,
           _queueUid: uidsEstorno[i],
           _queueGroup: grupoAlocacao,
           _queueDependsOn: [uidDestino]
@@ -1230,10 +1240,11 @@ window.Estoque = (() => {
             kind: 'sobra',
             payload: {
               ...baseEntrada,
-              ID_Entrada: novoId('SB'),
+              ID_Entrada: sobraId,
               Nome_Lote: 'AVULSO',
               Qtd_Recebida: parcial.sobra,
               Origem: `Saldo remanescente de ${parcial.entry.ID_Entrada} após alocação para ${targetLot.Nome_Lote}`,
+              _alocacaoGrupo: grupoAlocacao,
               _queueUid: `q-${grupoAlocacao}-sobra`,
               _queueGroup: grupoAlocacao,
               _queueDependsOn: uidsEstorno
@@ -1284,7 +1295,8 @@ window.Estoque = (() => {
             ID_Entrada: novoId('RB'),
             Nome_Lote: 'AVULSO',
             Qtd_Recebida: Number(c.entry.Qtd_Recebida) || 0,
-            Origem: `Restauração de ${c.entry.ID_Entrada} (alocação para ${targetLot.Nome_Lote} desfeita)`
+            Origem: `Restauração de ${c.entry.ID_Entrada} (alocação para ${targetLot.Nome_Lote} desfeita)`,
+            _alocacaoGrupo: grupoAlocacao
           });
         } catch (rollbackErr) {
           if (rollbackErr.code !== 'NETWORK_ERROR') falhasRollback.push(c.entry.ID_Entrada);
