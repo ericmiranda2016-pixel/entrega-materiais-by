@@ -172,6 +172,75 @@
     return todayStr(d);
   }
 
+  /* ---- Escala e passagem automática do motorista (Eric 15/12) ----
+     Semana: A 06:00-14:40, B 14:35-23:15, C 23:15-06:00.
+     Sábado: A 06:00-15:00, B 15:00-23:00 e o C de sexta
+     23:15 até sábado 08:35. Domingo sem operação (nem C
+     começando no domingo). O alerta sai 10 min antes do fim;
+     a passagem forçada só no fim do turno, nunca antes. */
+  function janelaTurnoMotorista(shiftValue, dataInicio) {
+    var key = turnKey(shiftValue);
+    if (key !== 'A' && key !== 'B' && key !== 'C') return null;
+    var base = dataInicio instanceof Date ? new Date(dataInicio.getTime()) : new Date(dataInicio || Date.now());
+    if (Number.isNaN(base.getTime())) return null;
+    var diaSemana = base.getDay(); // 0 domingo ... 6 sábado
+    var inicio = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+    var fim = new Date(inicio.getTime());
+    if (key === 'A') {
+      if (diaSemana === 0) return null;
+      inicio.setHours(6, 0, 0, 0);
+      if (diaSemana === 6) fim.setHours(15, 0, 0, 0);
+      else fim.setHours(14, 40, 0, 0);
+    } else if (key === 'B') {
+      if (diaSemana === 0) return null;
+      if (diaSemana === 6) {
+        inicio.setHours(15, 0, 0, 0);
+        fim.setHours(23, 0, 0, 0);
+      } else {
+        inicio.setHours(14, 35, 0, 0);
+        fim.setHours(23, 15, 0, 0);
+      }
+    } else {
+      // C começa seg-sex 23:15. Seg-qui termina 06:00 do dia
+      // seguinte; sexta termina sábado 08:35.
+      if (diaSemana === 0 || diaSemana === 6) return null;
+      inicio.setHours(23, 15, 0, 0);
+      fim.setDate(fim.getDate() + 1);
+      if (diaSemana === 5) fim.setHours(8, 35, 0, 0);
+      else fim.setHours(6, 0, 0, 0);
+    }
+    return {
+      turno: 'Turno ' + key,
+      chave: key,
+      dataOperacional: todayStr(inicio),
+      inicio: inicio,
+      alerta: new Date(fim.getTime() - 10 * 60000),
+      fim: fim
+    };
+  }
+
+  // Janela relevante agora: em alerta (alerta <= agora < fim) ou
+  // vencida há no máximo 18 h (aparelho abriu depois / replay).
+  // Fora disso devolve null — passagem antiga é da liderança,
+  // não força retroativa de dias atrás.
+  function janelaPassagemMotorista(shiftValue, agora) {
+    var now = agora instanceof Date ? new Date(agora.getTime()) : new Date(agora || Date.now());
+    if (Number.isNaN(now.getTime())) return null;
+    var melhor = null;
+    for (var offset = -2; offset <= 1; offset++) {
+      var base = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+      var janela = janelaTurnoMotorista(shiftValue, base);
+      if (!janela) continue;
+      if (now >= janela.alerta && now.getTime() - janela.fim.getTime() <= 18 * 3600000) {
+        if (!melhor || janela.fim > melhor.fim) melhor = janela;
+      }
+    }
+    if (!melhor) return null;
+    melhor.estado = now < melhor.fim ? 'ALERTA' : 'VENCIDA';
+    melhor.minutosParaFim = Math.ceil((melhor.fim.getTime() - now.getTime()) / 60000);
+    return melhor;
+  }
+
 
   /* ---- Skeleton de carregamento (Pacote 3, 14/12/2026) ----
      Antes duplicado em app.js/cockpit.js. A versão do app tinha
@@ -1593,6 +1662,8 @@
     normTurn: normTurn,
     lockedShiftInfo: lockedShiftInfo,
     operationalDate: operationalDate,
+    janelaTurnoMotorista: janelaTurnoMotorista,
+    janelaPassagemMotorista: janelaPassagemMotorista,
     skeletonRowsHtml: skeletonRowsHtml,
     skeletonKpisHtml: skeletonKpisHtml,
     maybeShowSkeleton: maybeShowSkeleton,

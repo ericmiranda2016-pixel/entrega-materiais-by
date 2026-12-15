@@ -1874,6 +1874,37 @@ const DB = (() => {
         }
       };
 
+      // Passagem automática (Eric 15/12): marcadores em texto livre
+      // (sem migração) preservam frota CARREGADA/local/viagem para o
+      // próximo só descarregar/retornar, sem viagem nova. A viagem
+      // fechada conta para quem fez/deixou no descarregamento.
+      const MARCA_PASSAGEM_AUTO_CARREGADA = '[PASSAGEM-AUTOMATICA-CARREGADA]';
+      const MARCA_CARGA_HERDADA = '[CARGA-HERDADA-PASSAGEM]';
+      const textoFrotaPassagem = (row) => `${row?.ponto_referencia || ''} ${row?.observacao || ''}`;
+      const ehCargaPassagem = (row) => Boolean(row?.viagem_atual_id)
+        && textoFrotaPassagem(row).includes(MARCA_PASSAGEM_AUTO_CARREGADA);
+      const ehCargaHerdada = (row) => Boolean(row?.viagem_atual_id)
+        && textoFrotaPassagem(row).includes(MARCA_CARGA_HERDADA);
+      const proximaEntregaPassagem = (row) => {
+        const m = textoFrotaPassagem(row).match(/proxima=([^;\s]+);destino2=([^;]+)/);
+        if (!m) return null;
+        try {
+          return { idViagem: decodeURIComponent(m[1]), destino: decodeURIComponent(m[2]).trim() };
+        } catch (_) { return null; }
+      };
+      const fetchCicloViagem = async (idViagem) => {
+        if (!idViagem) return null;
+        const rows = await restRequest(
+          `ciclos_viagens?select=*&id_viagem=eq.${encodeURIComponent(idViagem)}&limit=1`
+        );
+        return Array.isArray(rows) && rows.length ? rows[0] : null;
+      };
+      const appendAuditoriaCiclo = (ciclo, texto) => {
+        const atual = String(ciclo?.ocorrencia || '').trim();
+        if (atual.includes(texto)) return atual;
+        return [atual, texto].filter(Boolean).join(' | ');
+      };
+
       if (payload.action === 'assumir_frota') {
         assertPermission(session, () => isMotorista, 'Apenas motorista pode assumir uma frota.');
         const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
@@ -1913,11 +1944,34 @@ const DB = (() => {
         }
 
         const nowIso = new Date().toISOString();
-        const localAtual = String(payload.local_atual || current?.local_atual || 'Tenda 10').trim();
-        const pontoRef = payload.ponto_referencia !== undefined
-          ? String(payload.ponto_referencia).trim()
-          : String(current?.ponto_referencia || '').trim();
-        const updateBody = {
+        const cargaPassagem = statusAtual === 'AGUARDANDO_TURNO' && ehCargaPassagem(current);
+        const localAtual = cargaPassagem
+          ? String(current.local_atual || 'Tenda 10').trim()
+          : String(payload.local_atual || current?.local_atual || 'Tenda 10').trim();
+        const pontoRef = cargaPassagem
+          ? String(current.ponto_referencia || '').trim()
+          : (payload.ponto_referencia !== undefined
+            ? String(payload.ponto_referencia).trim()
+            : String(current?.ponto_referencia || '').trim());
+        // Carregada deixada no descarregamento: próximo assume já
+        // DESCARREGANDO no local, só descarrega/retorna. Se a carga
+        // ainda aguardava saída (CARREGANDO no fim do turno), assume
+        // CARREGANDO para seguir a mesma viagem do motorista anterior.
+        const aguardavaSaida = cargaPassagem && /aguardando sa[ií]da/i.test(textoFrotaPassagem(current));
+        const updateBody = cargaPassagem ? {
+          local_atual: localAtual,
+          ponto_referencia: pontoRef,
+          status: aguardavaSaida ? 'CARREGANDO'
+            : (current.destino && String(current.destino).trim() !== localAtual ? 'EM_ROTA' : 'DESCARREGANDO'),
+          motorista_atual: motorista,
+          matricula_atual: matricula,
+          turno_atual: turno,
+          destino: aguardavaSaida ? '' : String(current.destino || localAtual).trim(),
+          viagem_atual_id: String(current.viagem_atual_id || ''),
+          etapa_inicio: nowIso,
+          observacao: `${MARCA_CARGA_HERDADA} ${String(current.observacao || '').trim()}`.trim(),
+          atualizado_em: nowIso
+        } : {
           local_atual: localAtual,
           ponto_referencia: pontoRef,
           status: 'DISPONIVEL',
@@ -1977,7 +2031,13 @@ const DB = (() => {
             registradoEm: payload._eventoEm || nowIso
           }));
         }
-        return { ok: true, mensagem: `${frota} assumida em ${localAtual}!` };
+        return {
+          ok: true,
+          carga_herdada: cargaPassagem,
+          mensagem: cargaPassagem
+            ? `${frota} assumida CARREGADA em ${localAtual}: descarregue e retorne, sem viagem nova.`
+            : `${frota} assumida em ${localAtual}!`
+        };
       }
 
       if (payload.action === 'passar_turno_frota') {
@@ -2008,14 +2068,32 @@ const DB = (() => {
             );
           }
         }
-        if (['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual)) {
+        const cargaHerdadaManual = ehCargaHerdada(current)
+          && ['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual);
+        if (['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'].includes(statusAtual) && !cargaHerdadaManual) {
           throw apiError('Finalize a viagem em andamento antes de passar o turno da frota.', 'FORBIDDEN');
         }
 
         const nowIso = new Date().toISOString();
         const ultimoMotorista = String(current.motorista_atual || motorista).trim().toUpperCase();
         const ultimoTurno = normalizeShiftForSql(current.turno_atual || session.Turno_Vinculado || session.Turno);
-        await patchFrota(frota, {
+        await patchFrota(frota, cargaHerdadaManual ? {
+          // Repassa a carga herdada sem apagar viagem/local/destino:
+          // o próximo continua só descarregando/retornando.
+          local_atual: String(current.local_atual || 'Tenda 10').trim(),
+          ponto_referencia: String(current.ponto_referencia || '').trim(),
+          status: 'AGUARDANDO_TURNO',
+          motorista_atual: '',
+          matricula_atual: '',
+          turno_atual: '',
+          ultimo_motorista: ultimoMotorista,
+          ultimo_turno: ultimoTurno,
+          destino: String(current.destino || '').trim(),
+          viagem_atual_id: String(current.viagem_atual_id || ''),
+          etapa_inicio: nowIso,
+          observacao: String(current.observacao || '').trim(),
+          atualizado_em: nowIso
+        } : {
           local_atual: String(payload.local_atual || current.local_atual || 'Tenda 10').trim(),
           ponto_referencia: String(payload.ponto_referencia || '').trim(),
           status: 'AGUARDANDO_TURNO',
@@ -2044,6 +2122,385 @@ const DB = (() => {
             ? `${frota} liberada pela gestão para o próximo motorista.`
             : `🅿️ Passagem de turno registrada! ${frota} estacionada.`
         };
+      }
+
+
+      if (payload.action === 'passagem_automatica_frotas') {
+        // Sistema, não favor: qualquer perfil operacional logado pode
+        // disparar a varredura (motorista seguinte, liderança no
+        // painel, o próprio motorista), mas a camada de dados só
+        // executa no fim do turno da escala — antes disso é no-op.
+        // Coordenador já foi barrado no topo (somente leitura).
+        assertPermission(
+          session,
+          () => isMotorista || isGestao || isOperador || isEstoquista,
+          'Apenas motorista, operador, estoquista ou gestão pode disparar a passagem automática.'
+        );
+        const agoraReal = new Date();
+        const executarEm = payload.executar_em ? new Date(payload.executar_em) : agoraReal;
+        if (Number.isNaN(executarEm.getTime()) || executarEm.getTime() > agoraReal.getTime() + 5 * 60000) {
+          throw apiError('Horário da passagem automática inválido ou no futuro.', 'INVALID_INPUT');
+        }
+        const frotaFiltro = String(payload.frota || '').trim().toUpperCase();
+        const patioRows = await restRequest('frotas_patio?select=*');
+        const patio = (Array.isArray(patioRows) ? patioRows : [])
+          .filter((row) => !frotaFiltro || String(row.frota || '').toUpperCase() === frotaFiltro);
+        const processadas = [];
+        const ignoradas = [];
+
+        const registrarEventoPassagemAuto = async ({ frota, motoristaEvento, matriculaEvento, turnoEvento, janela }) => {
+          const evento = buildMotoristaEvento({
+            tipo: 'PASSAGEM',
+            motorista: motoristaEvento,
+            matricula: matriculaEvento,
+            frota,
+            turno: turnoEvento,
+            registradoEm: janela.fim.toISOString(),
+            idEvento: `PASSAGEM-AUTO-${String(frota).replace(/[^A-Za-z0-9_-]/g, '-')}-${janela.dataOperacional}-${janela.chave}`
+          });
+          cacheMotoristaEvento(evento);
+          try {
+            await restRequest('motorista_turno_eventos?on_conflict=id_evento', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+              body: evento
+            });
+          } catch (_) { /* best-effort: auditoria principal fica na frota/ciclo */ }
+          return evento;
+        };
+
+        for (const row of patio) {
+          const frota = String(row.frota || '').trim().toUpperCase();
+          const status = String(row.status || '').trim().toUpperCase();
+          const turnoAtual = normalizeShiftForSql(row.turno_atual || row.ultimo_turno);
+          if (!frota || !turnoAtual || status === 'MANUTENCAO') continue;
+
+          // Já passada automaticamente: só garante o evento
+          // determinístico (replay/retry sem duplicar passagem).
+          if (status === 'AGUARDANDO_TURNO') {
+            if (!String(row.observacao || '').includes('[PASSAGEM AUTOMÁTICA')) continue;
+            const janela = window.Util.janelaPassagemMotorista(turnoAtual, executarEm);
+            if (!janela || janela.estado !== 'VENCIDA') continue;
+            await registrarEventoPassagemAuto({
+              frota,
+              motoristaEvento: row.ultimo_motorista,
+              matriculaEvento: '',
+              turnoEvento: turnoAtual,
+              janela
+            });
+            ignoradas.push({ frota, motivo: 'ja_passada' });
+            continue;
+          }
+          if (!String(row.motorista_atual || '').trim() && !String(row.matricula_atual || '').trim()) continue;
+          const janela = window.Util.janelaPassagemMotorista(turnoAtual, executarEm);
+          if (!janela || janela.estado !== 'VENCIDA') {
+            if (janela) ignoradas.push({ frota, motivo: 'antes_do_fim', fim: janela.fim.toISOString() });
+            continue;
+          }
+          const fimIso = janela.fim.toISOString();
+          // Varredura atrasada: ciclo fecha no último marco real se
+          // ele passou do fim (nunca volta no tempo); o evento de
+          // passagem continua carimbado no fim do turno.
+          const idViagem = String(row.viagem_atual_id || '').trim();
+          const ciclo = idViagem ? await fetchCicloViagem(idViagem) : null;
+          const ciclo2 = idViagem && !idViagem.endsWith('-E2')
+            ? await fetchCicloViagem(`${idViagem}-E2`) : null;
+          const inicioCiclo = ciclo?.inicio_carregamento ? new Date(ciclo.inicio_carregamento) : null;
+          if (inicioCiclo && !Number.isNaN(inicioCiclo.getTime()) && inicioCiclo > janela.fim) {
+            // Viagem começou depois do fim: não é esquecimento deste
+            // turno — liderança confere, sistema não finaliza.
+            ignoradas.push({ frota, motivo: 'viagem_apos_fim' });
+            continue;
+          }
+          const marcosCiclo = [ciclo?.inicio_carregamento, ciclo?.saida_rota, ciclo?.chegada_descarga]
+            .map((x) => new Date(x || '').getTime()).filter((x) => !Number.isNaN(x));
+          const fimCicloIso = new Date(Math.max(janela.fim.getTime(), ...marcosCiclo, 0)).toISOString();
+          const titular = String(row.motorista_atual || ciclo?.motorista || '').trim().toUpperCase();
+          const matriculaTitular = String(row.matricula_atual || ciclo?.matricula || '').trim();
+          const auditoria = `[PASSAGEM AUTOMÁTICA ${janela.dataOperacional} ${turnoAtual}] `
+            + `fim do turno às ${janela.fim.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}; `
+            + `disparada por ${session.Nome} (${role})`;
+          let carregada = false;
+          let aguardavaSaida = false;
+          let localPassagem = String(row.local_atual || 'Tenda 10').trim();
+          let destinoPassagem = '';
+          let viagemPassagem = '';
+          let proxima = proximaEntregaPassagem(row);
+
+          const patchCicloCondicional = async (cicloAlvo, body) => {
+            if (!cicloAlvo?.id_viagem) return;
+            const updated = await restRequest(
+              `ciclos_viagens?id_viagem=eq.${encodeURIComponent(cicloAlvo.id_viagem)}&status=eq.EM_CURSO`,
+              { method: 'PATCH', headers: { Prefer: 'return=representation' }, body }
+            );
+            if (Array.isArray(updated) && updated.length) return;
+            const relido = await fetchCicloViagem(cicloAlvo.id_viagem);
+            if (!relido || String(relido.status || '').toUpperCase() !== 'CONCLUIDA') {
+              throw apiError(`Não foi possível finalizar a viagem ${cicloAlvo.id_viagem}.`, 'NETWORK_ERROR');
+            }
+          };
+
+          if (status === 'CARREGANDO' && String(row.destino || ciclo?.destino || '').trim().toUpperCase() === 'APOIO') {
+            await patchCicloCondicional(ciclo, {
+              saida_rota: ciclo?.saida_rota || fimCicloIso,
+              chegada_descarga: ciclo?.chegada_descarga || fimCicloIso,
+              fim_entrega: fimCicloIso,
+              min_total: diffMinutes(ciclo?.inicio_carregamento, fimCicloIso),
+              status: 'CONCLUIDA',
+              houve_ocorrencia: 'Sim',
+              ocorrencia: appendAuditoriaCiclo(ciclo, auditoria),
+              atualizado_em: fimIso
+            });
+          } else if (status === 'CARREGANDO') {
+            // Ainda não saiu: não inventa entrega. Passa CARREGADA no
+            // local de carregamento e o próximo segue a mesma viagem
+            // (conta para o motorista do ciclo/lançamento original).
+            carregada = true;
+            aguardavaSaida = true;
+            viagemPassagem = idViagem;
+            localPassagem = String(row.local_atual || ciclo?.origem || 'Tenda 10').trim();
+            if (ciclo && String(ciclo.status || '').toUpperCase() === 'EM_CURSO') {
+              await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}&status=eq.EM_CURSO`, {
+                method: 'PATCH',
+                headers: { Prefer: 'return=minimal' },
+                body: {
+                  houve_ocorrencia: 'Sim',
+                  ocorrencia: appendAuditoriaCiclo(ciclo, `${auditoria}; carga passada aguardando saída`),
+                  atualizado_em: fimIso
+                }
+              });
+            }
+          } else if (status === 'EM_ROTA' || status === 'DESCARREGANDO') {
+            const destino = String(row.destino || ciclo?.destino || row.local_atual || '').trim();
+            if (ciclo && String(ciclo.status || '').toUpperCase() === 'EM_CURSO') {
+              // Finaliza no fim do turno: conta para quem fez e deixou
+              // no ponto de descarregamento. Frota fica CARREGADA lá.
+              await patchCicloCondicional(ciclo, {
+                destino,
+                saida_rota: ciclo.saida_rota || fimCicloIso,
+                chegada_descarga: ciclo.chegada_descarga || fimCicloIso,
+                fim_entrega: fimCicloIso,
+                min_carregamento: Number(ciclo.min_carregamento) || diffMinutes(ciclo.inicio_carregamento, ciclo.saida_rota || fimCicloIso),
+                min_transito: Number(ciclo.min_transito) || diffMinutes(ciclo.saida_rota, ciclo.chegada_descarga || fimCicloIso),
+                min_descarga: diffMinutes(ciclo.chegada_descarga || fimCicloIso, fimCicloIso),
+                min_total: diffMinutes(ciclo.inicio_carregamento, fimCicloIso),
+                retorno_para: '',
+                status: 'CONCLUIDA',
+                houve_ocorrencia: 'Sim',
+                ocorrencia: appendAuditoriaCiclo(ciclo, auditoria),
+                atualizado_em: fimIso
+              });
+            } else if (ciclo && String(ciclo.status || '').toUpperCase() === 'CONCLUIDA') {
+              // Carga herdada já contada para o motorista original:
+              // só repassa carregada, sem finalizar/contar de novo.
+              await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+                method: 'PATCH',
+                headers: { Prefer: 'return=minimal' },
+                body: {
+                  houve_ocorrencia: 'Sim',
+                  ocorrencia: appendAuditoriaCiclo(ciclo, `${auditoria}; carga herdada repassada`),
+                  atualizado_em: fimIso
+                }
+              }).catch(() => {});
+            }
+            carregada = true;
+            viagemPassagem = idViagem;
+            localPassagem = destino || localPassagem;
+            destinoPassagem = destino || localPassagem;
+            if (ciclo2 && String(ciclo2.status || '').toUpperCase() === 'AGUARDANDO_ENTREGA2') {
+              proxima = { idViagem: ciclo2.id_viagem, destino: String(ciclo2.destino || '').trim() };
+            }
+          } else if (status === 'RETORNANDO') {
+            if (ciclo && !ciclo.fim_retorno) {
+              await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+                method: 'PATCH',
+                headers: { Prefer: 'return=minimal' },
+                body: {
+                  fim_retorno: fimCicloIso,
+                  min_retorno: diffMinutes(ciclo.fim_entrega, fimCicloIso),
+                  houve_ocorrencia: 'Sim',
+                  ocorrencia: appendAuditoriaCiclo(ciclo, auditoria),
+                  atualizado_em: fimIso
+                }
+              }).catch(() => {});
+            }
+            localPassagem = String(row.destino || row.local_atual || 'Tenda 10').trim();
+          } else if (status !== 'DISPONIVEL') {
+            ignoradas.push({ frota, motivo: `status_${status}` });
+            continue;
+          }
+
+          const ponto = carregada
+            ? `${MARCA_PASSAGEM_AUTO_CARREGADA} Passagem automática · CARREGADA`
+              + (aguardavaSaida ? ' · aguardando saída' : ` · descarregar em ${localPassagem}`)
+              + (proxima?.idViagem
+                ? `;proxima=${encodeURIComponent(proxima.idViagem)};destino2=${encodeURIComponent(proxima.destino || '')}`
+                : '')
+            : 'Passagem automática · Vazia';
+          const filtros = [
+            `frota=eq.${encodeURIComponent(frota)}`,
+            `status=eq.${encodeURIComponent(status)}`,
+            `turno_atual=eq.${encodeURIComponent(row.turno_atual || turnoAtual)}`
+          ];
+          if (row.motorista_atual) filtros.push(`motorista_atual=eq.${encodeURIComponent(row.motorista_atual)}`);
+          if (idViagem) filtros.push(`viagem_atual_id=eq.${encodeURIComponent(idViagem)}`);
+          const updated = await restRequest(`frotas_patio?${filtros.join('&')}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: {
+              local_atual: localPassagem,
+              ponto_referencia: ponto,
+              status: 'AGUARDANDO_TURNO',
+              motorista_atual: '',
+              matricula_atual: '',
+              turno_atual: '',
+              ultimo_motorista: titular,
+              ultimo_turno: turnoAtual,
+              destino: destinoPassagem,
+              viagem_atual_id: viagemPassagem,
+              etapa_inicio: fimIso,
+              observacao: auditoria + (carregada
+                ? `; frota CARREGADA em ${localPassagem} para o próximo descarregar/retornar sem viagem nova`
+                : '; frota liberada vazia'),
+              atualizado_em: new Date().toISOString()
+            }
+          });
+          if (!Array.isArray(updated) || !updated.length) {
+            const latest = await fetchFrotaAtual(frota);
+            if (String(latest?.status || '').toUpperCase() === 'AGUARDANDO_TURNO') {
+              ignoradas.push({ frota, motivo: 'ja_passada_concorrente' });
+              continue;
+            }
+            throw apiError(`Passagem automática da ${frota} conflitou com outra atualização. Tente de novo.`, 'NETWORK_ERROR');
+          }
+          await registrarEventoPassagemAuto({
+            frota, motoristaEvento: titular, matriculaEvento: matriculaTitular, turnoEvento: turnoAtual, janela
+          });
+          processadas.push({ frota, motorista: titular, turno: turnoAtual, carregada, local: localPassagem });
+        }
+        return {
+          ok: true,
+          processadas,
+          ignoradas,
+          mensagem: processadas.length
+            ? `Passagem automática registrada: ${processadas.map((x) => x.frota).join(', ')}.`
+            : 'Nenhuma passagem automática vencida.'
+        };
+      }
+
+      if (payload.action === 'concluir_descarga_herdada') {
+        assertPermission(session, () => isMotorista, 'Apenas o motorista que assumiu a carga pode concluir a descarga herdada.');
+        const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
+        const etapa = String(payload.etapa || 'DESCARGA').trim().toUpperCase();
+        if (!['DESCARGA', 'RETORNO'].includes(etapa)) {
+          throw apiError('Etapa da descarga herdada inválida.', 'INVALID_INPUT');
+        }
+        const turno = assertTurnoDaSessao(session, payload.turno);
+        const { motorista, matricula } = frotaIdentidade();
+        const current = await fetchFrotaAtual(frota);
+        if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
+        if (!isSameDriverRecord(current, motorista, matricula)) {
+          throw apiError(`Frota bloqueada! Em condução por ${current.motorista_atual || 'outro motorista'}.`, 'FORBIDDEN');
+        }
+        const statusAtual = String(current.status || '').toUpperCase();
+        const idViagem = String(payload.id_viagem || current.viagem_atual_id || '').trim();
+        const nowIso = assertTimestampEtapa(
+          payload.timestamp || new Date().toISOString(), null, 'Horário da descarga herdada'
+        );
+        if (etapa === 'DESCARGA') {
+          if (statusAtual === 'RETORNANDO' && String(current.viagem_atual_id || '') === idViagem) {
+            return { ok: true, jaAplicada: true, mensagem: 'Descarga herdada já concluída; frota retornando.' };
+          }
+          if (statusAtual !== 'DESCARREGANDO' || !ehCargaHerdada(current)
+            || String(current.viagem_atual_id || '') !== idViagem) {
+            throw apiError('Esta frota não está com descarga herdada para concluir.', 'INVALID_INPUT');
+          }
+          const ciclo = await fetchCicloViagem(idViagem);
+          if (ciclo) {
+            await restRequest(`ciclos_viagens?id_viagem=eq.${encodeURIComponent(idViagem)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: {
+                houve_ocorrencia: 'Sim',
+                ocorrencia: appendAuditoriaCiclo(ciclo,
+                  `[DESCARGA HERDADA] descarregada por ${motorista} (${turno}) sem viagem nova`),
+                atualizado_em: nowIso
+              }
+            }).catch(() => {});
+          }
+          const proxima = proximaEntregaPassagem(current);
+          if (proxima?.idViagem) {
+            const ciclo2 = await fetchCicloViagem(proxima.idViagem);
+            if (ciclo2 && String(ciclo2.status || '').toUpperCase() === 'AGUARDANDO_ENTREGA2') {
+              await restRequest(
+                `ciclos_viagens?id_viagem=eq.${encodeURIComponent(proxima.idViagem)}&status=eq.AGUARDANDO_ENTREGA2`,
+                {
+                  method: 'PATCH',
+                  headers: { Prefer: 'return=representation' },
+                  body: {
+                    inicio_carregamento: nowIso,
+                    saida_rota: nowIso,
+                    min_carregamento: 0,
+                    status: 'EM_CURSO',
+                    houve_ocorrencia: 'Sim',
+                    ocorrencia: appendAuditoriaCiclo(ciclo2,
+                      `[ENTREGA 2 HERDADA] seguida por ${motorista} (${turno}); conta para o motorista original`),
+                    atualizado_em: nowIso
+                  }
+                }
+              );
+            }
+            await patchFrota(frota, {
+              local_atual: current.local_atual,
+              status: 'EM_ROTA',
+              motorista_atual: motorista,
+              matricula_atual: matricula,
+              turno_atual: turno,
+              destino: proxima.destino,
+              viagem_atual_id: proxima.idViagem,
+              etapa_inicio: nowIso,
+              observacao: `${MARCA_CARGA_HERDADA} Entrega 2 herdada: seguir para ${proxima.destino}, sem viagem nova.`,
+              atualizado_em: nowIso
+            });
+            return { ok: true, proxima_entrega: true, mensagem: `Entrega 1 descarregada. Siga para a entrega 2 em ${proxima.destino}.` };
+          }
+          const retornoPara = String(payload.retorno_para || 'Tenda 10').trim() || 'Tenda 10';
+          await patchFrota(frota, {
+            local_atual: current.local_atual,
+            status: 'RETORNANDO',
+            motorista_atual: motorista,
+            matricula_atual: matricula,
+            turno_atual: turno,
+            destino: retornoPara,
+            viagem_atual_id: idViagem,
+            etapa_inicio: nowIso,
+            observacao: `${MARCA_CARGA_HERDADA} Descarga herdada concluída; retornar sem viagem nova.`,
+            atualizado_em: nowIso
+          });
+          return { ok: true, mensagem: `Descarga herdada concluída. Retorne para ${retornoPara}.` };
+        }
+        // RETORNO
+        if (statusAtual === 'DISPONIVEL' && !current.viagem_atual_id) {
+          return { ok: true, jaAplicada: true, mensagem: 'Retorno da carga herdada já concluído.' };
+        }
+        if (statusAtual !== 'RETORNANDO' || !ehCargaHerdada(current)
+          || String(current.viagem_atual_id || '') !== idViagem) {
+          throw apiError('Esta frota não está retornando de descarga herdada.', 'INVALID_INPUT');
+        }
+        const chegada = String(payload.local_atual || current.destino || 'Tenda 10').trim();
+        await patchFrota(frota, {
+          local_atual: chegada,
+          status: 'DISPONIVEL',
+          motorista_atual: motorista,
+          matricula_atual: matricula,
+          turno_atual: turno,
+          destino: '',
+          viagem_atual_id: '',
+          etapa_inicio: nowIso,
+          observacao: '',
+          atualizado_em: nowIso
+        });
+        return { ok: true, mensagem: `Retorno concluído em ${chegada}. Frota disponível.` };
       }
 
       if (payload.action === 'manutencao_frota') {
@@ -2257,7 +2714,10 @@ const DB = (() => {
               .filter((r) => mesmoTurno(r.turno)).map((r) => r.motorista)
           ];
         }
-        if (!isSameCycleDriver(ciclo, current, motorista, matricula, registroNomes)) {
+        const cargaHerdadaAvanco = ehCargaHerdada(current)
+          && String(current.viagem_atual_id || '') === idViagem;
+        if (!cargaHerdadaAvanco
+          && !isSameCycleDriver(ciclo, current, motorista, matricula, registroNomes)) {
           throw apiError('Esta viagem pertence a outro motorista.', 'FORBIDDEN');
         }
         const souTitularFrota = isSameDriverRecord(current, motorista, matricula)
@@ -4026,7 +4486,7 @@ const DB = (() => {
     return String(
       item.ID_Apontamento || primeiroItem.ID_Apontamento || item.ID_Lote || item.ID_Viagem
       || primeiroItem.ID_Viagem || item.ID_Recurso || item.id_viagem
-      || item.ID_Entrada || item.ID_Avaria || item.evento?.id_evento || item.Matricula || ''
+      || item.ID_Entrada || item.ID_Avaria || item.evento?.id_evento || item.id_passagem_automatica || item.Matricula || ''
     );
   }
 
@@ -4160,6 +4620,12 @@ const DB = (() => {
       payload.inicio_carregamento = new Date().toISOString();
     }
     if (payload.action === 'avancar_etapa_frota' && !payload.timestamp) {
+      payload.timestamp = new Date().toISOString();
+    }
+    if (payload.action === 'passagem_automatica_frotas' && !payload.executar_em) {
+      payload.executar_em = new Date().toISOString();
+    }
+    if (payload.action === 'concluir_descarga_herdada' && !payload.timestamp) {
       payload.timestamp = new Date().toISOString();
     }
 

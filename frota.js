@@ -652,7 +652,16 @@ const Frota = (() => {
       });
       // B3 (P2): a faixa "Atenção agora" também envelhece com o tempo.
       tickCount += 1;
-      if (tickCount % 60 === 0) refreshAttentionStrip();
+      if (tickCount % 60 === 0) {
+        refreshAttentionStrip();
+        avaliarPassagemAutomatica();
+        const chave = pendenciasPassagemAutomatica()
+          .map((p) => `${p.frota.frota}|${p.janela.estado}|${p.janela.minutosParaFim}`).join(',');
+        if (chave !== passagemBannerChave) {
+          passagemBannerChave = chave;
+          if (state.session && !state.busy) render();
+        }
+      }
     }, 1000);
   }
 
@@ -802,6 +811,103 @@ const Frota = (() => {
     if (ciclo2) return { destino2: ciclo2.destino || '', ciclo2 };
     const local = duplaLocal(frotaObj);
     return local ? { destino2: local.destino2 || '', ciclo2: null } : null;
+  }
+
+
+  // Passagem automática (Eric 15/12): alerta 10 min antes do fim
+  // do turno e, se esquecer, no fim do turno o app finaliza a
+  // viagem e passa a frota (carregada/local preservados).
+  let passagemAutoEmAndamento = false;
+  const passagemAutoTentativas = new Map();
+  const passagemAlertasEmitidos = new Set();
+  let passagemBannerChave = '';
+
+  function pendenciasPassagemAutomatica(now = new Date()) {
+    return (state.frotasPatio || []).map((f) => {
+      const status = String(f.status || '').toUpperCase();
+      if (['AGUARDANDO_TURNO', 'MANUTENCAO'].includes(status)) return null;
+      if (!f.motorista_atual && !f.matricula_atual) return null;
+      const janela = window.Util.janelaPassagemMotorista(f.turno_atual, now);
+      return janela ? { frota: f, janela } : null;
+    }).filter(Boolean);
+  }
+
+  function cargaHerdadaInfo(frotaObj) {
+    if (!frotaObj?.viagem_atual_id) return null;
+    const texto = `${frotaObj.ponto_referencia || ''} ${frotaObj.observacao || ''}`;
+    if (!texto.includes('[CARGA-HERDADA-PASSAGEM]')) return null;
+    const m = texto.match(/proxima=([^;\s]+);destino2=([^;]+)/);
+    let proxima = null;
+    if (m) {
+      try { proxima = { idViagem: decodeURIComponent(m[1]), destino: decodeURIComponent(m[2]).trim() }; } catch (_) {}
+    }
+    const ciclo = (state.ciclosViagens || []).find((c) => c.id_viagem === frotaObj.viagem_atual_id) || null;
+    return { ciclo, proxima, motoristaOriginal: ciclo?.motorista || frotaObj.ultimo_motorista || '' };
+  }
+
+  function frotaCarregadaAguardando(frotaObj) {
+    return Boolean(frotaObj?.status === 'AGUARDANDO_TURNO' && frotaObj.viagem_atual_id
+      && `${frotaObj.ponto_referencia || ''} ${frotaObj.observacao || ''}`.includes('[PASSAGEM-AUTOMATICA-CARREGADA]'));
+  }
+
+  function passagemBannerHtml(pendencias, paraMotorista) {
+    if (!pendencias.length) return '';
+    const vencidas = pendencias.filter((p) => p.janela.estado === 'VENCIDA');
+    const lista = pendencias.map(({ frota: f, janela }) => {
+      const fim = janela.fim.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      return janela.estado === 'VENCIDA'
+        ? `<div><strong>${esc(f.frota)}</strong> · ${esc(f.motorista_atual || 'Motorista')} (${esc(janela.turno)}) — fim às ${fim}: passagem automática ${isReadOnlyCoordinator() ? 'pendente de disparo por motorista/gestão' : 'sendo registrada'}.</div>`
+        : `<div><strong>${esc(f.frota)}</strong> · ${esc(f.motorista_atual || 'Motorista')} (${esc(janela.turno)}) — finalize a viagem e passe o turno até <strong>${fim}</strong> (faltam ${janela.minutosParaFim} min).</div>`;
+    }).join('');
+    return `<article class="card" style="border:1px solid ${vencidas.length ? '#EF4444' : '#F59E0B'};background:${vencidas.length ? 'rgba(239,68,68,.10)' : 'rgba(245,158,11,.10)'}">
+      <strong>${iconSvg('siren', 18)} ${paraMotorista ? 'PASSAGEM DE TURNO' : 'ALERTA DE PASSAGEM DE TURNO'} (${pendencias.length})</strong>
+      <div style="margin-top:8px;display:grid;gap:6px">${lista}</div>
+      <div style="margin-top:8px">${paraMotorista
+        ? 'Se não passar, no fim do turno o app finaliza a viagem e passa automaticamente, mantendo a frota carregada no local se for o caso.'
+        : 'Se o motorista esquecer, no fim do turno o app finaliza a viagem e passa automaticamente, mantendo frota carregada/local.'}</div>
+    </article>`;
+  }
+
+  function avaliarPassagemAutomatica() {
+    if (!state.session || typeof DB === 'undefined') return;
+    const now = new Date();
+    const pendencias = pendenciasPassagemAutomatica(now);
+    const perfil = String(state.session.Perfil || '').toUpperCase();
+    pendencias.forEach(({ frota: f, janela }) => {
+      const souMotorista = perfil === 'MOTORISTA' && isSameDriver(f, state.session);
+      const souLideranca = ['LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL', 'COORDENADOR'].includes(perfil);
+      if (!souMotorista && !souLideranca) return;
+      const key = `${f.frota}|${janela.dataOperacional}|${janela.chave}|${janela.estado}|${perfil}`;
+      if (passagemAlertasEmitidos.has(key)) return;
+      passagemAlertasEmitidos.add(key);
+      playBottleneckBeep();
+      const fim = janela.fim.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      toast(janela.estado === 'VENCIDA'
+        ? `Passagem automática: ${f.frota} (${f.motorista_atual || 'motorista'}) passou do fim do ${janela.turno} (${fim}).`
+        : `Passagem de turno: ${f.frota} finalize a viagem e passe o turno até ${fim}.`, 7000);
+    });
+
+    const vencidas = pendencias.filter((p) => p.janela.estado === 'VENCIDA');
+    if (!vencidas.length || perfil === 'COORDENADOR' || passagemAutoEmAndamento || state.busy) return;
+    const chave = vencidas.map((p) => `${p.frota.frota}|${p.janela.dataOperacional}|${p.janela.chave}`).sort().join(',');
+    const ultima = passagemAutoTentativas.get(chave) || 0;
+    if (Date.now() - ultima < 60000) return;
+    passagemAutoTentativas.set(chave, Date.now());
+    passagemAutoEmAndamento = true;
+    const idPassagem = `PASSAGEM-AUTO-${chave.replace(/[^A-Za-z0-9_-]/g, '-')}`.slice(0, 120);
+    DB.sendOrQueue({
+      action: 'passagem_automatica_frotas',
+      id_passagem_automatica: idPassagem,
+      executar_em: now.toISOString()
+    }).then(async (res) => {
+      if (res?.processadas?.length) toast(res.mensagem, 7000);
+      const snapshot = await DB.sincronizarLeitura().catch(() => null);
+      if (snapshot) updateFromSnapshot(snapshot);
+    }).catch((err) => {
+      // Offline: sendOrQueue já guardou na fila com executar_em;
+      // banner continua visível e replay fecha no horário certo.
+      if (err?.code !== 'NETWORK_ERROR') toast(err?.message || 'Passagem automática não registrada.', 7000);
+    }).finally(() => { passagemAutoEmAndamento = false; });
   }
 
   function computeShiftStats(targetDate, targetShift) {
@@ -1089,6 +1195,9 @@ const Frota = (() => {
 
     const allFrotas = getCatalogFrotas(myTurn);
     const currentFrota = getDriverCurrentFrota();
+    const pendenciasPassagem = pendenciasPassagemAutomatica()
+      .filter((p) => isSameDriver(p.frota, s) || p.janela.estado === 'VENCIDA');
+    const passagemHtml = passagemBannerHtml(pendenciasPassagem, true);
 
     const currentSelectedObj = allFrotas.find((f) => f.frota === state.selectedFrota) || null;
     if (!currentSelectedObj || isFrotaLockedForOther(currentSelectedObj, s)) {
@@ -1122,17 +1231,22 @@ const Frota = (() => {
               const isLockedOther = isFrotaLockedForOther(f, s);
               const isMaint = f.status === 'MANUTENCAO';
               const isSelected = !isLockedOther && f.frota === state.selectedFrota;
+              const carregadaPassagem = frotaCarregadaAguardando(f);
               const badge = isMaint
                 ? iconSvg('wrench', 12) + ' EM MANUTENÇÃO'
                 : (isLockedOther
                   ? `${iconSvg('lock', 12)} EM USO · ${esc(f.motorista_atual)} (${esc(f.turno_atual || 'Em turno')})`
-                  : iconSvg('hourglass', 12) + ' DISPONÍVEL P/ ASSUMIR');
+                  : (carregadaPassagem
+                    ? iconSvg('package', 12) + ' CARREGADA P/ DESCARREGAR'
+                    : iconSvg('hourglass', 12) + ' DISPONÍVEL P/ ASSUMIR'));
               const parkedTime = f.etapa_inicio ? ` às ${formatTimeHM(f.etapa_inicio)}` : '';
               const lastInfo = isLockedOther
                 ? `Travada para outros motoristas até ${esc(f.motorista_atual)} fazer a passagem de turno.`
-                : (f.ultimo_motorista
-                  ? `Deixada por ${esc(f.ultimo_motorista)} (${esc(f.ultimo_turno || '')})${parkedTime}`
-                  : 'Aguardando primeiro check-in');
+                : (carregadaPassagem
+                  ? `Passagem automática: deixada CARREGADA por ${esc(f.ultimo_motorista || 'motorista anterior')} em ${esc(f.local_atual)} — descarregar/retornar sem viagem nova.`
+                  : (f.ultimo_motorista
+                    ? `Deixada por ${esc(f.ultimo_motorista)} (${esc(f.ultimo_turno || '')})${parkedTime}`
+                    : 'Aguardando primeiro check-in'));
               const borderCol = isLockedOther
                 ? 'rgba(239,68,68,.45)'
                 : (isSelected ? '#22C55E' : 'var(--border)');
@@ -1150,7 +1264,7 @@ const Frota = (() => {
                     <span style="font-size:.75rem;font-weight:600;padding:3px 9px;border-radius:6px;background:${badgeBg};color:${badgeColor}">${badge}</span>
                   </div>
                   <div class="u-2bfb9bb6">
-                    ${iconSvg('map-pin', 14)} <strong>${esc(f.local_atual)}</strong>${f.ponto_referencia ? ` · <em>${esc(String(f.ponto_referencia).replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').trim())}</em>` : ''}
+                    ${iconSvg('map-pin', 14)} <strong>${esc(f.local_atual)}</strong>${f.ponto_referencia ? ` · <em>${esc(String(f.ponto_referencia).replace(/\[PASSAGEM-AUTOMATICA-CARREGADA\]/g, '').replace(/;proxima=[^;\s]+;destino2=[^;]+/g, '').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').trim())}</em>` : ''}
                   </div>
                   <div class="u-a99607f9">${lastInfo}</div>
                 </button>`;
@@ -1173,7 +1287,9 @@ const Frota = (() => {
           <div class="u-b6ebf64b">
             <button type="button" id="btnFrotaAssumir" class="button button-primary u-9dc2a9ab" ${state.busy || !canAssumeChosen ? 'disabled' : ''}>
               ${canAssumeChosen
-                ? `${iconSvg('circle-check', 18)} FICAR DISPONÍVEL (${esc(state.selectedFrota)})`
+                ? (frotaCarregadaAguardando(chosenFrotaObj)
+                  ? `${iconSvg('package', 18)} ASSUMIR CARREGADA EM ${esc(chosenFrotaObj.local_atual)} (${esc(state.selectedFrota)})`
+                  : `${iconSvg('circle-check', 18)} FICAR DISPONÍVEL (${esc(state.selectedFrota)})`)
                 : iconSvg('lock', 18) + ' SELECIONE UMA FROTA DISPONÍVEL'}
             </button>
             ${chosenFrotaObj?.status === 'MANUTENCAO' ? `
@@ -1185,7 +1301,8 @@ const Frota = (() => {
     } else {
       const st = STATUS_META[currentFrota.status] || STATUS_META.DISPONIVEL;
       const elapsed = formatElapsed(currentFrota.etapa_inicio);
-      const tripLocked = hasOpenTrip(currentFrota);
+      const cargaHerdada = cargaHerdadaInfo(currentFrota);
+      const tripLocked = hasOpenTrip(currentFrota) && !cargaHerdada;
 
       let stepActionBlock = '';
 
@@ -1287,6 +1404,14 @@ const Frota = (() => {
               ${iconSvg('map-pin', 20)} CHEGADA NO DESTINO / DESCARGA (${esc(currentFrota.destino)})
             </button>
           </div>`;
+      } else if (currentFrota.status === 'DESCARREGANDO' && cargaHerdada) {
+        stepActionBlock = `
+          <div class="u-002535c2">
+            <div class="u-8cc0e684">${iconSvg('package', 16)} <strong>Carga herdada da passagem automática</strong> em ${esc(currentFrota.local_atual)}. A viagem já contou para ${esc(cargaHerdada.motoristaOriginal || 'o motorista anterior')}; você só descarrega${cargaHerdada.proxima ? ` e segue a entrega 2 para ${esc(cargaHerdada.proxima.destino)}` : ' e retorna'}, sem viagem nova.</div>
+            <button type="button" id="btnConcluirDescargaHerdada" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('circle-check', 20)} ${cargaHerdada.proxima ? `DESCARREGUEI · SEGUIR ENTREGA 2 (${esc(cargaHerdada.proxima.destino)})` : 'DESCARREGUEI · RETORNAR (SEM VIAGEM NOVA)'}
+            </button>
+          </div>`;
       } else if (currentFrota.status === 'DESCARREGANDO') {
         const dupla = infoDuplaAtual(currentFrota);
         const ehEntrega2 = String(currentFrota.viagem_atual_id || '').endsWith('-E2');
@@ -1301,10 +1426,14 @@ const Frota = (() => {
       } else if (currentFrota.status === 'RETORNANDO') {
         stepActionBlock = `
           <div class="u-002535c2">
-            <button type="button" id="btnFrotaConcluirRetorno" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
+            ${cargaHerdada ? `<div class="u-8cc0e684">${iconSvg('package', 16)} Retorno da descarga herdada — sem viagem nova.</div>` : ''}
+            <button type="button" id="${cargaHerdada ? 'btnConcluirRetornoHerdado' : 'btnFrotaConcluirRetorno'}" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
               ${iconSvg('circle-check', 20)} CHEGUEI NA BASE (${esc(currentFrota.destino || 'Tenda 10')}) · FICAR DISPONÍVEL
             </button>
           </div>`;
+      }
+      if (cargaHerdada && ['CARREGANDO', 'EM_ROTA'].includes(currentFrota.status)) {
+        stepActionBlock = `<div class="u-8cc0e684">${iconSvg('package', 16)} <strong>Carga herdada da passagem automática</strong> — siga a mesma viagem de ${esc(cargaHerdada.motoristaOriginal || 'motorista anterior')}; conta para ele, sem viagem nova para você.</div>` + stepActionBlock;
       }
 
       const activeTrip = currentFrota.viagem_atual_id
@@ -1523,7 +1652,7 @@ const Frota = (() => {
         </div>`
     );
 
-    container.innerHTML = mainActionHtml + occurrenceModalHtml + handoverModalHtml + maintenanceModalHtml + progressAndRankingHtml;
+    container.innerHTML = passagemHtml + mainActionHtml + occurrenceModalHtml + handoverModalHtml + maintenanceModalHtml + progressAndRankingHtml;
     bindDriverEvents(currentFrota, myStats, myMeta, myTurn);
   }
 
@@ -1821,6 +1950,37 @@ const Frota = (() => {
       }, 'Chegada confirmada! Frota disponível.');
     });
 
+    document.getElementById('btnConcluirDescargaHerdada')?.addEventListener('click', () => {
+      if (!currentFrota || currentFrota.status !== 'DESCARREGANDO') return;
+      const s = state.session;
+      runAction({
+        action: 'concluir_descarga_herdada',
+        etapa: 'DESCARGA',
+        frota: currentFrota.frota,
+        id_viagem: currentFrota.viagem_atual_id,
+        retorno_para: 'Tenda 10',
+        motorista: s.Nome,
+        matricula: s.Matricula,
+        turno: myTurn
+      }, 'Descarga herdada concluída!');
+    });
+    document.getElementById('btnConcluirRetornoHerdado')?.addEventListener('click', () => {
+      if (!currentFrota || currentFrota.status !== 'RETORNANDO') return;
+      const s = state.session;
+      const chegadaLocal = currentFrota.destino || 'Tenda 10';
+      state.selectedLocal = chegadaLocal;
+      runAction({
+        action: 'concluir_descarga_herdada',
+        etapa: 'RETORNO',
+        frota: currentFrota.frota,
+        id_viagem: currentFrota.viagem_atual_id,
+        local_atual: chegadaLocal,
+        motorista: s.Nome,
+        matricula: s.Matricula,
+        turno: myTurn
+      }, 'Retorno concluído! Frota disponível.');
+    });
+
     document.getElementById('btnFrotaOpenOcorrencia')?.addEventListener('click', () => {
       const ctx = getContextualOccurrences(currentFrota?.status);
       state.selectedOccurrence = ctx.all[0] || OCCURRENCES_BY_STAGE.GERAL[0];
@@ -1874,7 +2034,7 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaOpenPassarTurno')?.addEventListener('click', () => {
-      if (hasOpenTrip(currentFrota)) {
+      if (hasOpenTrip(currentFrota) && !cargaHerdadaInfo(currentFrota)) {
         toast('Finalize a entrega em andamento antes de passar o turno!');
         return;
       }
@@ -1914,7 +2074,7 @@ const Frota = (() => {
     });
     document.getElementById('btnConfirmPassarTurno')?.addEventListener('click', () => {
       if (!currentFrota) return;
-      if (hasOpenTrip(currentFrota)) {
+      if (hasOpenTrip(currentFrota) && !cargaHerdadaInfo(currentFrota)) {
         toast('Finalize a entrega em andamento antes de passar o turno!');
         return;
       }
@@ -2075,6 +2235,7 @@ const Frota = (() => {
       return `<option value="${esc(opt.value)}" ${selectedAttr} ${hiddenAttr}>${esc(opt.label)}</option>`;
     }).join('');
 
+    const passagemHtml = passagemBannerHtml(pendenciasPassagemAutomatica(), false);
     const alertBannerHtml = criticalFrotas.length ? `
       <article class="card u-7e939511">
         <div class="u-2ac259f3">
@@ -2133,6 +2294,7 @@ const Frota = (() => {
       </article>` : '';
 
     container.innerHTML = `
+      ${passagemHtml}
       ${alertBannerHtml}
       ${delayModalHtml}
 
@@ -2648,6 +2810,7 @@ const Frota = (() => {
 
   function render() {
     startTicker();
+    avaliarPassagemAutomatica();
     const s = normalizeSessionTurn(state.session);
     if (!s) return;
     state.session = s;
