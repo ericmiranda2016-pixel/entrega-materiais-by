@@ -1579,8 +1579,13 @@ const Cockpit = (() => {
   }
 
   function reportHeaderData(m, titulo, tituloZh, carimbo, carimboZh, carimboCor, seloCurto) {
+    const letra = shiftLetter(m.shiftDisplay);
     return {
-      turnoLetra: shiftLetter(m.shiftDisplay),
+      turnoLetra: letra,
+      // Selo ao lado do título no topo (Eric 14/12): turno atual
+      // bilíngue; no Geral, selo "Geral · 全班次".
+      turno: letra !== '—' ? `Turno ${letra}` : 'Geral',
+      turnoZh: letra !== '—' ? `${letra}班` : '全班次',
       titulo,
       tituloZh,
       responsaveis: [
@@ -1590,7 +1595,9 @@ const Cockpit = (() => {
       ],
       carimbo: [carimbo, carimboZh],
       carimboCor,
-      dataLinha: `${(() => { const d = new Date(`${m.targetDate}T12:00:00`); return Number.isNaN(d.getTime()) ? formatBrDate(m.targetDate) : d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); })()} · ${m.shiftDisplay} ${shiftHoursLabel(m.shiftDisplay)}`,
+      // Turno já vai no selo ao lado do título; aqui ficam data e
+      // horário do turno, sem repetir o nome do turno.
+      dataLinha: `${(() => { const d = new Date(`${m.targetDate}T12:00:00`); return Number.isNaN(d.getTime()) ? formatBrDate(m.targetDate) : d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); })()}${letra !== '—' ? ` · ${shiftHoursLabel(m.shiftDisplay)}` : ''}`,
       ...(seloCurto ? {
         selo: 'PREENCHIMENTO AUTOMÁTICO · FONTE: DASHBOARD',
         seloZh: '自动填写 · 数据来源：看板'

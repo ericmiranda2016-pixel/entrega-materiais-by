@@ -206,10 +206,11 @@ const RelatorioPng = (() => {
     }
   }
 
-  // Topo Modelo B (Eric 14/12/2026): selo BYD, título bilíngue,
-  // carimbo em pílula e hierarquia em faixa de destaque acima dos
-  // KPIs — nomes só em português, funções PT/ZH. Compartilhado com
-  // Pendências/Cobrança; o miolo desses dois não muda.
+  // Topo Modelo B (Eric 14/12/2026): selo BYD, título bilíngue com
+  // selo do turno atual ao lado (Turno B · B班), carimbo em pílula e
+  // hierarquia em faixa de destaque acima dos KPIs — nomes só em
+  // português, funções PT/ZH. Compartilhado com Pendências/Cobrança;
+  // o miolo desses dois não muda.
   function header(c, data) {
     const p = c.p;
     let y = 22;
@@ -224,7 +225,32 @@ const RelatorioPng = (() => {
     const bw = c.tw(stampTxt, stampFont) + 40;
     const sx = W - MX - bw;
     const titleMax = sx - x - 20;
-    c.text(x, y - 2, c.truncate(titulo, fSans(30, 700), titleMax), fSans(30, 700));
+    // Selo do turno ao lado do título: bilíngue se couber; se apertar,
+    // o título encolhe um pouco e, em último caso, sai o ZH do selo —
+    // nunca corta o turno nem encosta no carimbo.
+    const letra = data.turnoLetra && data.turnoLetra !== '—' ? data.turnoLetra : '';
+    const turnoTxt = data.turno || (letra ? `Turno ${letra}` : '');
+    const turnoZh = data.turnoZh || (letra ? `${letra}班` : '');
+    const turnoFont = fSans(15, 700);
+    let turnoBadge = turnoTxt ? (turnoZh ? `${turnoTxt} · ${turnoZh}` : turnoTxt) : '';
+    let turnoW = turnoBadge ? c.tw(turnoBadge, turnoFont) + 30 : 0;
+    let titleSize = 30;
+    while (turnoBadge && titleSize > 24
+      && c.tw(titulo, fSans(titleSize, 700)) + 14 + turnoW > titleMax) titleSize -= 1;
+    if (turnoBadge && turnoZh
+      && c.tw(titulo, fSans(titleSize, 700)) + 14 + turnoW > titleMax) {
+      turnoBadge = turnoTxt;
+      turnoW = c.tw(turnoBadge, turnoFont) + 30;
+    }
+    const titleFont = fSans(titleSize, 700);
+    const titleTxt = c.truncate(titulo, titleFont,
+      turnoBadge ? titleMax - 14 - turnoW : titleMax);
+    c.text(x, y - 2 + (30 - titleSize) / 2, titleTxt, titleFont);
+    if (turnoBadge) {
+      const bx = x + c.tw(titleTxt, titleFont) + 14;
+      c.rrect(bx, y + 1, turnoW, 34, 17, p.hierBg, p.hierBorder, 1);
+      c.text(bx + turnoW / 2, y + 9, turnoBadge, turnoFont, p.orangeText, 'ma');
+    }
     const sub = `${tituloZh} · ${data.dataLinha || ''}`;
     c.text(x, y + 36, c.truncate(sub, fSans(15), titleMax), fSans(15), p.muted);
     const stampColor = data.carimboCor || p.orange;
