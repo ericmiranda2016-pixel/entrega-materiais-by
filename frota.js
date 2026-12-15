@@ -726,12 +726,22 @@ const Frota = (() => {
     }).sort((a, b) => a.frota.localeCompare(b.frota, 'pt-BR'));
   }
 
+  // Mesmo canonico do db.js: acento/espaco/zero a esquerda nao
+  // bloqueiam o titular na propria frota.
+  function canonMatriculaFrota(v) {
+    const t = String(v || '').trim().toUpperCase();
+    return /^\d+$/.test(t) ? (t.replace(/^0+/, '') || '0') : t;
+  }
+  function canonNomeFrota(v) {
+    return String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .trim().toUpperCase().replace(/\s+/g, ' ');
+  }
   function isSameDriver(frotaObj, session = state.session) {
     if (!frotaObj || !session) return false;
-    const mat = String(session.Matricula || '').trim();
-    const nome = String(session.Nome || '').trim().toUpperCase();
-    if (mat && frotaObj.matricula_atual && frotaObj.matricula_atual === mat) return true;
-    if (nome && frotaObj.motorista_atual && frotaObj.motorista_atual === nome) return true;
+    const mat = canonMatriculaFrota(session.Matricula);
+    const nome = canonNomeFrota(session.Nome);
+    if (mat && frotaObj.matricula_atual && canonMatriculaFrota(frotaObj.matricula_atual) === mat) return true;
+    if (nome && frotaObj.motorista_atual && canonNomeFrota(frotaObj.motorista_atual) === nome) return true;
     return false;
   }
 

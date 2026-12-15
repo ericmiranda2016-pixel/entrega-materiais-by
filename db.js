@@ -1236,12 +1236,24 @@ const DB = (() => {
     return Math.round((e - s) / 60000);
   }
 
+  // Identidade do titular: nome/matrícula canônicos (Eric 14/12 —
+  // motorista bloqueado na própria frota por acento, espaço duplo ou
+  // zero à esquerda na matrícula gravada). Não afrouxa para outro
+  // motorista: continua exigindo matrícula ou nome completo iguais.
+  function canonMatricula(v) {
+    const t = String(v || '').trim().toUpperCase();
+    return /^\d+$/.test(t) ? (t.replace(/^0+/, '') || '0') : t;
+  }
+  function canonNomeMotorista(v) {
+    return String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .trim().toUpperCase().replace(/\s+/g, ' ');
+  }
   function isSameDriverRecord(frotaRow, motoristaNome, matricula) {
     if (!frotaRow) return false;
-    const rowMat = String(frotaRow.matricula_atual || '').trim();
-    const rowNome = String(frotaRow.motorista_atual || '').trim().toUpperCase();
-    const mat = String(matricula || '').trim();
-    const nome = String(motoristaNome || '').trim().toUpperCase();
+    const rowMat = canonMatricula(frotaRow.matricula_atual);
+    const rowNome = canonNomeMotorista(frotaRow.motorista_atual);
+    const mat = canonMatricula(matricula);
+    const nome = canonNomeMotorista(motoristaNome);
     if (mat && rowMat && mat === rowMat) return true;
     if (nome && rowNome && nome === rowNome) return true;
     return false;
@@ -1608,6 +1620,7 @@ const DB = (() => {
             'motorista_atual.eq.',
             'motorista_atual.is.null',
             ...(matricula ? [`matricula_atual.eq.${encodeURIComponent(matricula)}`] : []),
+            ...(motorista ? [`motorista_atual.eq.${encodeURIComponent(motorista)}`] : []),
             ...(payload.forcar ? ['status.eq.MANUTENCAO'] : [])
           ].join(',');
           const updatedRows = await restRequest(
@@ -1808,7 +1821,7 @@ const DB = (() => {
         const cicloExistente = Array.isArray(cicloRows) && cicloRows.length ? cicloRows[0] : null;
         if (cicloExistente) {
           const mesmoCiclo = String(cicloExistente.frota || '').toUpperCase() === frota
-            && String(cicloExistente.matricula || '') === matricula
+            && canonMatricula(cicloExistente.matricula) === canonMatricula(matricula)
             && String(cicloExistente.status || '').toUpperCase() === 'EM_CURSO';
           if (!mesmoCiclo) {
             throw apiError('ID de viagem já utilizado em outro ciclo. Inicie uma nova viagem.', 'INVALID_INPUT');
@@ -1873,7 +1886,7 @@ const DB = (() => {
         if (String(ciclo.frota || '').toUpperCase() !== frota) {
           throw apiError('Esta viagem pertence a outra frota.', 'FORBIDDEN');
         }
-        if (String(ciclo.matricula || '') && String(ciclo.matricula) !== matricula) {
+        if (String(ciclo.matricula || '') && canonMatricula(ciclo.matricula) !== canonMatricula(matricula)) {
           throw apiError('Esta viagem pertence a outro motorista.', 'FORBIDDEN');
         }
         const current = await fetchFrotaAtual(frota);
