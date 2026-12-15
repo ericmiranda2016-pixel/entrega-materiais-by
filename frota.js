@@ -902,8 +902,10 @@ const Frota = (() => {
     });
     if (!pendencias.length) return '';
     const perfil = String(state.session?.Perfil || '').toUpperCase();
-    const podeConfirmar = ['LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(perfil);
-    const podeLancar = ['OPERADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(perfil);
+    // Correcao da fila somente Lideranca/Suporte/Admin Geral
+    // (Eric 15/12); operador nao corrige pendencia.
+    const podeConfirmar = window.Util.podeCorrigirConferencia(perfil);
+    const podeLancar = podeConfirmar;
     const lista = pendencias.map((pend) => {
       const acao = paraMotorista
         ? (pend.tipo === 'lancamento_sem_ciclo'
@@ -924,7 +926,7 @@ const Frota = (() => {
     container.querySelectorAll('[data-pendencia-frota-acao]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const pend = pendenciasViagensFrotaMap.get(btn.dataset.pendenciaChave);
-        if (!pend) return;
+        if (!pend || !window.Util.podeCorrigirConferencia(state.session?.Perfil)) return;
         if (btn.dataset.pendenciaFrotaAcao === 'lancar') {
           window.dispatchEvent(new CustomEvent('byd:lancar-pendencia', { detail: pend }));
           return;

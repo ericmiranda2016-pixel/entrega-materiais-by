@@ -3610,6 +3610,18 @@ const DB = (() => {
         const turno = assertTurnoDaSessao(
           session, sourceItems[0]?.Turno || payload.Turno
         );
+        // Lancamento a partir do ciclo (marcador [CICLO:...]) e
+        // correcao da fila: somente Lideranca/Suporte/Admin Geral
+        // (Eric 15/12). Operador segue com o lancamento normal,
+        // sem marcador; replay offline antigo de operador e
+        // recusado aqui em vez de gravar a correcao.
+        if (sourceItems.some((item) =>
+          /^\[CICLO:[A-Za-z0-9_-]+\]/.test(String(item?.Observacao_Auditoria || '')))) {
+          assertPermission(
+            session, () => isLeader || isSupport || isAdmin,
+            'Correção de viagem pendente é só para Liderança, Suporte ou Admin Geral.'
+          );
+        }
         await assertShiftOpenForOperator(session, turno, true);
 
         const idsVistos = new Set();

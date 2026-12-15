@@ -209,7 +209,7 @@
         fleet: el('fleetInput') ? el('fleetInput').value : '',
         tripItems: Array.isArray(tripItems) ? tripItems : [],
         duasEntregas: duasEntregas === true,
-        pendingLaunchContext: pendingLaunchContext || null,
+        pendingLaunchContext: canCorrectPendencias() ? (pendingLaunchContext || null) : null,
         lastSavedTrip: Array.isArray(lastSavedTrip) ? lastSavedTrip : []
       };
       localStorage.setItem(TRIP_DRAFT_KEY, JSON.stringify(draft));
@@ -244,7 +244,8 @@
         });
       }
       duasEntregas = draft.duasEntregas === true;
-      pendingLaunchContext = (draft.pendingLaunchContext && draft.pendingLaunchContext.cicloId)
+      pendingLaunchContext = (canCorrectPendencias()
+        && draft.pendingLaunchContext && draft.pendingLaunchContext.cicloId)
         ? draft.pendingLaunchContext : null;
       if (duasEntregas) normalizarOrdemEntregas();
       syncDuasEntregasToggle();
@@ -331,6 +332,13 @@
   // com form oculto, por exemplo).
   function canOperate() {
     return ['OPERADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(profile());
+  }
+  // Correcao da fila de viagens (Eric 15/12): somente Lideranca,
+  // Suporte e Admin Geral. Operador faz lancamento normal e ve o
+  // alerta informativo, mas nao lanca a partir do ciclo nem grava
+  // o marcador [CICLO:...] (a camada de dados tambem barra).
+  function canCorrectPendencias() {
+    return window.Util.podeCorrigirConferencia(profile());
   }
   function canRegisterAvaria() {
     return ['OPERADOR', 'ESTOQUISTA', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(profile());
@@ -1971,9 +1979,10 @@
   }
 
   // Fila de viagens pendentes (Eric 15/12): ciclo do motorista sem
-  // lancamento alerta o operador em tempo real na Operacao; tocar
-  // em Lancar agora preenche motorista/frota/horario/destino do
-  // ciclo e o operador so confirma material/paletes.
+  // lancamento alerta em tempo real na Operacao. A correcao
+  // (Lancar agora prefilled a partir do ciclo) e somente de
+  // Lideranca/Suporte/Admin Geral; o operador ve apenas o alerta
+  // informativo e segue com o lancamento normal.
   function pendenciasOperacao() {
     if (!session || isDriver() || isCoordinator() || currentShift() === 'Geral') return [];
     try {
@@ -1991,31 +2000,36 @@
     const contextoHost = el('viagemPendenteContexto');
     if (!host) return;
     const pendencias = canOperate() ? pendenciasOperacao() : [];
+    const podeCorrigir = canCorrectPendencias();
+    if (!podeCorrigir) pendingLaunchContext = null;
     pendenciasOperacaoMap.clear();
     pendencias.forEach((pend) => {
       pendenciasOperacaoMap.set(pend.chave, pend);
       const chaveAlerta = `${pend.chave}|${pend.dataRef}|${pend.turno}`;
       if (!pendenciasOperacaoAlertadas.has(chaveAlerta)) {
         pendenciasOperacaoAlertadas.add(chaveAlerta);
-        showToast(`Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Toque em Lançar agora para não perder.`, 7000);
+        showToast(podeCorrigir
+          ? `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Toque em Lançar agora para não perder.`
+          : `Viagem pendente: frota ${pend.frota} (${pend.motorista || 'motorista'}) sem lançamento. Avise a Liderança, Suporte ou Admin Geral para corrigir.`, 7000);
       }
     });
     host.innerHTML = pendencias.length ? `<article class="card" style="border:1px solid #F59E0B;background:rgba(245,158,11,.10)" role="alert">
       <strong>Viagens pendentes sem lançamento (${pendencias.length})</strong>
       <div style="margin-top:8px;display:grid;gap:8px">${pendencias.map((pend) => `
-        <div>${escapeHtml(pend.motivo)}
-          <button type="button" class="button button-primary" data-lancar-pendencia="${escapeHtml(pend.chave)}">Lançar agora</button>
+        <div>${escapeHtml(pend.motivo)}${podeCorrigir
+          ? ` <button type="button" class="button button-primary" data-lancar-pendencia="${escapeHtml(pend.chave)}">Lançar agora</button>`
+          : ' <strong>Correção: Liderança, Suporte ou Admin Geral.</strong>'}
         </div>`).join('')}</div>
     </article>` : '';
     if (contextoHost) {
-      contextoHost.innerHTML = pendingLaunchContext ? `<article class="card" style="border:1px solid #38BDF8;background:rgba(56,189,248,.10)" role="status">
+      contextoHost.innerHTML = (podeCorrigir && pendingLaunchContext) ? `<article class="card" style="border:1px solid #38BDF8;background:rgba(56,189,248,.10)" role="status">
         <strong>Lançamento a partir do ciclo do motorista</strong>
         <div style="margin-top:6px">Frota ${escapeHtml(pendingLaunchContext.frota)} · ${escapeHtml(pendingLaunchContext.motorista)} · início ${escapeHtml(pendingLaunchContext.horaTxt || '')}${pendingLaunchContext.destino ? ` · destino ${escapeHtml(pendingLaunchContext.destino)}` : ''}. Confirme só material e paletes e grave a viagem.</div>
       </article>` : '';
     }
   }
   function prefillLancamentoPendente(pend) {
-    if (!pend || !canOperate()) return;
+    if (!pend || !canOperate() || !canCorrectPendencias()) return;
     mudarAba('operation');
     renderOperationResources();
     const drivers = allowedResourcesForShift('MOTORISTA', currentShift());
@@ -2423,7 +2437,7 @@
       }
     }
     const now = nowParts();
-    const contextoCiclo = (!duasEntregas && pendingLaunchContext
+    const contextoCiclo = (!duasEntregas && canCorrectPendencias() && pendingLaunchContext
       && pendingLaunchContext.dataRef === dateRef()
       && pendingLaunchContext.turno === currentShift()
       && pendingLaunchContext.motorista === driver
