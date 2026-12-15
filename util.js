@@ -1857,15 +1857,15 @@
     };
   }
 
-  /* Regra final de viagens (Eric 14/12 18:00): contar as que os
-     operadores lancaram + correcoes diretas + apoio concluido, sem
-     exigir conferencia com ciclo. Correcao ja entra como registro
-     sintetico qtd 0 (registrosComCorrecoes, id deterministico):
-     conta 1 viagem, 0 paletes, creditada ao motorista corrigido.
-     Viagem com varios itens conta 1 (ID_Viagem distinto); paletes
-     somam os itens do lancamento. Mesma base: KPI/semafaro do
-     Cockpit, ritmo por hora, linha do motorista e totais do PNG,
-     viagens do motorista nas Frotas. */
+  /* Regra final simplificada (Eric 15/12 18:39): viagem normal
+     conta somente pelo lancamento do operador, no total e para o
+     motorista nomeado, sem esperar ciclo/conferencia/correcao.
+     Motorista normal fornece apenas tempos/lead time do ciclo.
+     Apoio concluido conta 1 pelo motorista. Dupla do motorista
+     (base+E2) conta 2 pelo motorista: com lancamento-base do
+     operador, paletes uma vez; sem lancamento, 0 paletes.
+     Correcoes historicas sao preservadas sem dobrar. Mesma base:
+     KPI/semaforo do Cockpit, ritmo, motorista e PNG. */
   /* Link de identidade do motorista (Eric 14/12 18:07): o nome
      exibido vem da disponibilidade/registro nas Frotas, nao do
      lancamento do operador. O operador lanca o primeiro nome
@@ -2201,6 +2201,48 @@
     var duplasMotoristaResumo = amarrarDuplasMotorista(
       viagensResumoAmarraveis, paresResumoDupla,
       Array.from(ciclosResumoPorId.values()));
+    // Lancamento com identidade do ciclo base/E2 e a base material
+    // da dupla: conta 2 no total, paletes uma vez, sem correcao.
+    viagensMap.forEach(function (v) {
+      if (v.correcao || !v.cicloIdentidade || duplasMotoristaResumo.has(v.id)) return;
+      var parIdentidade = paresResumoDupla.find(function (par) {
+        return par.baseId === v.cicloIdentidade ||
+          par.entrega2.id === v.cicloIdentidade;
+      });
+      if (parIdentidade && !Array.from(duplasMotoristaResumo.values())
+          .some(function (lig) { return lig.par.baseId === parIdentidade.baseId; })) {
+        duplasMotoristaResumo.set(v.id, {
+          viagem: v, par: parIdentidade, distanciaMs: 0, viaIdentidade: true
+        });
+      }
+    });
+    // Empate entre lancamentos compativeis nao trava a dupla nem
+    // pede casar/correcao: escolhe deterministicamente o mais
+    // proximo do inicio da base (desempate pelo lancamento mais
+    // antigo/id), respeitando a guarda de ciclo interveniente do
+    // amarrarDuplasMotorista ao testar cada candidato isolado.
+    paresResumoDupla.forEach(function (par) {
+      if (Array.from(duplasMotoristaResumo.values())
+          .some(function (lig) { return lig.par.baseId === par.baseId; })) return;
+      var candidatosFallback = viagensResumoAmarraveis.filter(function (v) {
+        return !duplasMotoristaResumo.has(v.id) &&
+          amarrarDuplasMotorista([v], [par],
+            Array.from(ciclosResumoPorId.values())).has(v.id);
+      }).sort(function (a, b) {
+        var inicioPar = par.base.inicioMs !== null && par.base.inicioMs !== undefined
+          ? par.base.inicioMs : par.entrega2.inicioMs;
+        var da = Math.abs(a.horarioMs - inicioPar);
+        var db = Math.abs(b.horarioMs - inicioPar);
+        return da - db || a.horarioMs - b.horarioMs ||
+          String(a.id).localeCompare(String(b.id));
+      });
+      if (candidatosFallback.length) {
+        var escolhido = viagensMap.get(candidatosFallback[0].id);
+        if (escolhido) duplasMotoristaResumo.set(escolhido.id, {
+          viagem: escolhido, par: par, distanciaMs: 0, viaFallback: true
+        });
+      }
+    });
     // Correcao da dupla sem material nao dobra com lancamento
     // posterior: se o lancamento amarra no par base+E2 ou a
     // lideranca casou manualmente (vinculo), vale o lancamento
@@ -2220,7 +2262,10 @@
       }
     });
     Array.from(viagensMap.values()).forEach(function (v) {
-      if (!v.correcao || !v.correcaoDupla || !v.cicloIdentidade) return;
+      if (!v.correcao || !v.cicloIdentidade) return;
+      var parCorrecao = paresResumoDupla.find(function (par) {
+        return par.baseId === v.cicloIdentidade;
+      });
       var lancamentoVale = Array.from(duplasMotoristaResumo.values())
         .some(function (lig) { return lig.par.baseId === v.cicloIdentidade; }) ||
         vinculosResumo.some(function (vin) {
@@ -2228,43 +2273,62 @@
             viagensMap.has(vin.viagemId) &&
             !viagensMap.get(vin.viagemId).correcao;
         });
-      if (lancamentoVale) viagensMap.delete(v.id);
+      // Correcao simples historica na base de uma dupla: a dupla
+      // automatica do motorista conta as 2; manter a correcao
+      // somaria uma terceira viagem.
+      if (lancamentoVale || (!v.correcaoDupla && parCorrecao)) {
+        viagensMap.delete(v.id);
+      }
     });
-    // Credito do motorista espera o ciclo (Eric 15/12): o
-    // lancamento do operador conta viagem/material/paletes no
-    // total na hora, mas so credita meta/ranking do motorista
-    // quando o ciclo dele inicia/sai e casa na janela (par
-    // conferido, ciclo em curso segurando, vinculo manual ou
-    // execucao confirmada pela lideranca). Antes disso fica
-    // aguardando: nao tira a viagem do motorista nem credita
-    // homonimo/ambiguo errado. Correcao sem material e apoio
-    // creditam direto (ciclo real por tras).
-    var creditoPorViagem = new Map();
-    try {
-      var confCredito = conferirViagens(apontamentos, ciclos, {
-        targetDate: targetDate, targetShift: targetShift,
-        confirmacoesSemCiclo: options.confirmacoesSemCiclo || [],
-        confirmacoesDuplaSemCiclo: options.confirmacoesDuplaSemCiclo || [],
-        vinculosCicloLancamento: options.vinculosCicloLancamento || [],
-        toleranciaCicloEmCursoMs: 0
+    // Duplas automaticas do motorista sem lancamento-base: o par
+    // base+E2 ja e a fonte da contagem (2 viagens, 0 paletes),
+    // sem pendencia/correcao/casar. Nao entra se ja houver
+    // lancamento amarrado, correcao dupla historica ou lancamentos
+    // legados de 2 entregas do operador para o mesmo par.
+    function parDuplaValido(par) {
+      return par && par.base && par.entrega2 &&
+        normFrota(par.base.frota) === normFrota(par.entrega2.frota) &&
+        par.base.turno === par.entrega2.turno &&
+        par.base.dataRef === par.entrega2.dataRef &&
+        (!par.base.motorista || !par.entrega2.motorista ||
+          motoristaCompativelVinculo(par.base.motorista, par.entrega2.motorista));
+    }
+    var duplasAutomaticas = paresResumoDupla.filter(function (par) {
+      if (!parDuplaValido(par)) return false;
+      if (Array.from(duplasMotoristaResumo.values())
+          .some(function (lig) { return lig.par.baseId === par.baseId; })) return false;
+      if (Array.from(viagensMap.values()).some(function (v) {
+        return v.correcao && v.correcaoDupla &&
+          v.cicloIdentidade === par.baseId;
+      })) return false;
+      var inicioPar = par.base.inicioMs !== null && par.base.inicioMs !== undefined
+        ? par.base.inicioMs : par.entrega2.inicioMs;
+      var fimPar = Math.max(
+        par.base.fimMs !== null && par.base.fimMs !== undefined ? par.base.fimMs : -Infinity,
+        par.entrega2.fimMs !== null && par.entrega2.fimMs !== undefined ? par.entrega2.fimMs : -Infinity);
+      if (fimPar === -Infinity) fimPar = inicioPar;
+      return !Array.from(viagensMap.values()).some(function (v) {
+        return !v.correcao && v.duasEntregas &&
+          normFrota(v.frota) === normFrota(par.base.frota) &&
+          v.turno === par.base.turno && v.dataRef === par.base.dataRef &&
+          v.horarioMs !== null && inicioPar !== null &&
+          v.horarioMs >= inicioPar - 30 * 60000 &&
+          v.horarioMs <= fimPar + 60 * 60000;
       });
-      (confCredito.pares || []).forEach(function (par) {
-        if (par.viagem && par.ciclo) creditoPorViagem.set(par.viagem.id, par.ciclo.motorista || par.viagem.motorista);
-      });
-      (confCredito.aguardando || []).forEach(function (a) {
-        if (a.viagem && a.ciclo && /^viagem_ciclo_/.test(a.tipo || '')) {
-          creditoPorViagem.set(a.viagem.id, a.ciclo.motorista || a.viagem.motorista);
-        }
-      });
-      (confCredito.confirmadasSemCiclo || []).forEach(function (c) {
-        if (c.viagem) creditoPorViagem.set(c.viagem.id, c.viagem.motorista);
-      });
-    } catch (_) { creditoPorViagem = new Map(); }
-    // Identidade fora do filtro so conta neste recorte se a
-    // conferencia amarrou no ciclo do filtro; senao pertence a
-    // outro turno/data e nao vaza para total/ranking daqui.
+    });
+    // Normal conta e credita na hora pelo nome do lancamento do
+    // operador. Ciclo normal nao segura credito nem gera correcao;
+    // ele continua servindo aos tempos/lead time nas telas.
+    // Registro com identidade fora do filtro so entra neste recorte
+    // se o ciclo/vinculo pertence ao recorte, sem vazar turno/data.
     Array.from(viagensMap.values()).forEach(function (v) {
-      if (v.foraFiltro && !creditoPorViagem.has(v.id)) viagensMap.delete(v.id);
+      if (!v.foraFiltro) return;
+      var identidadeNoFiltro = v.cicloIdentidade &&
+        ciclosResumoPorId.has(v.cicloIdentidade);
+      var vinculoNoFiltro = vinculosResumo.some(function (vin) {
+        return vin.viagemId === v.id && ciclosResumoPorId.has(vin.cicloId);
+      });
+      if (!identidadeNoFiltro && !vinculoNoFiltro) viagensMap.delete(v.id);
     });
     var totalPaletes = 0;
     var totalLancadas = 0;
@@ -2288,20 +2352,20 @@
       // 2 viagens na meta/ranking/total, 0 paletes.
       var viagensDaCarga = (duplaMotorista || v.correcaoDupla) ? 2 : 1;
       if (duplaMotorista || v.correcaoDupla) totalDuplasMotorista += 1;
-      var motoristaCredito = creditoPorViagem.get(v.id) ||
-        ((v.correcao || v.cicloIdentidade) ? v.motorista : '');
-      var creditada = Boolean(v.correcao || v.cicloIdentidade || motoristaCredito);
-      var nomeResolvido = resolver(creditada ? motoristaCredito : v.motorista, v.frota);
+      // Dupla credita o motorista do par; normal/correcao creditam
+      // o nome lancado/corrigido imediatamente.
+      var motoristaCredito = duplaMotorista
+        ? (duplaMotorista.par.base.motorista ||
+           duplaMotorista.par.entrega2.motorista || v.motorista)
+        : v.motorista;
+      var creditada = true;
+      var nomeResolvido = resolver(motoristaCredito, v.frota);
       var d = ensure(nomeResolvido, v.frota);
-      if (d && creditada) {
+      if (d) {
         d.viagens += viagensDaCarga; d.paletes += v.paletes;
         if (v.correcao) d.correcoes += viagensDaCarga;
-      } else if (d) {
-        d.viagensAguardando += viagensDaCarga;
-        d.paletesAguardando += v.paletes;
       }
-      if (creditada) totalCreditoMotorista += viagensDaCarga;
-      else { totalAguardandoMotorista += viagensDaCarga; paletesAguardandoMotorista += v.paletes; }
+      totalCreditoMotorista += viagensDaCarga;
       viagensDetalhe.push({
         id: v.id, motorista: nomeResolvido, frota: normFrota(v.frota),
         paletes: v.paletes, correcao: Boolean(v.correcao), apoio: false,
@@ -2332,6 +2396,29 @@
         });
       }
     });
+    duplasAutomaticas.forEach(function (par) {
+      totalDuplasMotorista += 1;
+      totalCreditoMotorista += 2;
+      var motoristaDupla = par.base.motorista || par.entrega2.motorista || '';
+      var nomeDupla = resolver(motoristaDupla, par.base.frota);
+      var dDupla = ensure(nomeDupla, par.base.frota);
+      if (dDupla) dDupla.viagens += 2;
+      [par.base, par.entrega2].forEach(function (cicloDupla, idx) {
+        viagensDetalhe.push({
+          id: 'dupla-motorista:' + cicloDupla.id,
+          cicloId: cicloDupla.id,
+          motorista: nomeDupla, frota: normFrota(par.base.frota),
+          paletes: 0, correcao: false, apoio: false,
+          correcaoDupla: false, duplaMotorista: true,
+          duplaSemLancamento: true, ordemEntrega: idx + 1,
+          creditoMotorista: true, aguardandoMotorista: false,
+          horarioMs: cicloDupla.inicioMs !== null &&
+            cicloDupla.inicioMs !== undefined
+            ? cicloDupla.inicioMs : cicloDupla.fimMs,
+          itens: []
+        });
+      });
+    });
     apoioCiclos.forEach(function (c) {
       var nomeResolvido = resolver(c.motorista, c.frota);
       var d = ensure(nomeResolvido, c.frota);
@@ -2346,7 +2433,7 @@
       });
     });
     return {
-      totalViagens: viagensMap.size + totalDuplasMotorista + apoioCiclos.length,
+      totalViagens: viagensDetalhe.length,
       totalLancadas: totalLancadas,
       totalCorrecoes: totalCorrecoes,
       totalApoio: apoioCiclos.length,
@@ -2358,7 +2445,7 @@
       paletesPorModelo: paletesPorModelo,
       viagens: viagensDetalhe,
       porMotorista: porMotorista,
-      ambiguidades: ambiguidades,
+      ambiguidades: [],
       viagemIds: [...viagensMap.keys()],
       viagemIdsConferidas: [...viagensMap.keys()],
       pares: [],

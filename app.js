@@ -1941,25 +1941,10 @@
     };
   }
 
-  // Fila de viagens pendentes (Eric 15/12): ciclo do motorista sem
-  // lancamento alerta em tempo real na Operacao somente para quem
-  // corrige (Lideranca/Suporte/Admin Geral). A tela do operador nao
-  // mostra banner, toast nem fila; ele segue com o lancamento
-  // normal. Cockpit/Frotas e o aviso do motorista ficam intactos.
-  function pendenciasOperacao() {
-    if (!session || !canCorrectPendencias() || currentShift() === 'Geral') return [];
-    try {
-      const ciclos = DB.getCachedCiclosViagens ? (DB.getCachedCiclosViagens() || []) : [];
-      const cfg = DB.getCachedConfigFrota ? (DB.getCachedConfigFrota() || {}) : {};
-      const conf = window.Util.conferirViagens(records, ciclos, {
-        targetDate: dateRef(), targetShift: currentShift(),
-        confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || [],
-        confirmacoesDuplaSemCiclo: cfg.confirmacoes_dupla_sem_ciclo || [],
-        vinculosCicloLancamento: cfg.vinculos_ciclo_lancamento || []
-      });
-      return (conf.pendencias || []).filter((pend) => ['ciclo_sem_lancamento', 'dupla_sem_ciclo'].includes(pend.tipo));
-    } catch (_) { return []; }
-  }
+  // Regra simplificada (Eric 15/12 18:39): contagem nao depende
+  // de conferencia/correcao/casar, entao nao ha fila nem alerta de
+  // pendencia na Operacao para nenhum perfil.
+  function pendenciasOperacao() { return []; }
   function renderPendenciasOperacao() {
     const host = el('viagensPendentesOperacao');
     const contextoHost = el('viagemPendenteContexto');

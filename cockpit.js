@@ -286,7 +286,8 @@ const Cockpit = (() => {
     });
   }
   function pendenciasViagens(dayRecords, targetDate, targetShift) {
-    return conferenciaViagens(dayRecords, targetDate, targetShift).pendencias || [];
+    // Contagem simplificada nao gera pendencia/correcao/casar.
+    return [];
   }
   async function handleConfirmarSemCiclo(pendencia) {
     if (!pendencia || confirmarSemCicloBusy || !canCloseShift()) return;
@@ -391,7 +392,7 @@ const Cockpit = (() => {
   function conferenciaCardHtml(dayRecords, reconciliacao, resumo) {
     const conf = conferenciaViagens(dayRecords);
     const ambiguidades = (resumo || resumoConferido(dayRecords)).ambiguidades || [];
-    const pendencias = conf.pendencias || [];
+    const pendencias = [];
     pendenciasViagensMap.clear();
     pendencias.forEach((pend) => pendenciasViagensMap.set(pend.chave, pend));
     const n = pendencias.length + ambiguidades.length;

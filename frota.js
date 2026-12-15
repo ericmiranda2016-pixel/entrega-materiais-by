@@ -895,18 +895,9 @@ const Frota = (() => {
   const pendenciasViagensFrotaMap = new Map();
   const pendenciasViagensAlertadas = new Set();
   function pendenciasViagensFrota(targetDate, targetShift) {
-    try {
-      const apontamentos = (typeof DB !== 'undefined' && DB.getCachedApontamentos)
-        ? DB.getCachedApontamentos() : [];
-      const cfg = state.configFrota || {};
-      const conf = window.Util.conferirViagens(apontamentos, state.ciclosViagens || [], {
-        targetDate, targetShift,
-        confirmacoesSemCiclo: cfg.confirmacoes_sem_ciclo || [],
-        confirmacoesDuplaSemCiclo: cfg.confirmacoes_dupla_sem_ciclo || [],
-        vinculosCicloLancamento: cfg.vinculos_ciclo_lancamento || []
-      });
-      return conf.pendencias || [];
-    } catch (_) { return []; }
+    // Contagem simplificada nao gera pendencia/correcao/casar nem
+    // alerta para gestao/motorista; ciclo normal e so tempos.
+    return [];
   }
   function pendenciasBannerHtml(pendencias, paraMotorista) {
     pendenciasViagensFrotaMap.clear();
