@@ -536,14 +536,14 @@ const DB = (() => {
     return window.Util.operationalDate(key === 'C' ? 'Turno C' : 'ALL', when, tipo === 'PASSAGEM' ? 12 : 9);
   }
 
-  function buildMotoristaEvento({ tipo, motorista, matricula, frota, turno, registradoEm }) {
+  function buildMotoristaEvento({ tipo, motorista, matricula, frota, turno, registradoEm, idEvento }) {
     const when = registradoEm ? new Date(registradoEm) : new Date();
     const validWhen = Number.isNaN(when.getTime()) ? new Date() : when;
     const turnoNorm = ['A', 'B', 'C'].includes(String(turno || '').replace(/^Turno\s+/i, '').trim().toUpperCase())
       ? `Turno ${String(turno).replace(/^Turno\s+/i, '').trim().toUpperCase()}`
       : 'Turno B';
     return {
-      id_evento: `EV-${validWhen.getTime()}-${Math.random().toString(36).slice(2, 9)}`,
+      id_evento: /^[A-Za-z0-9._-]{3,80}$/.test(String(idEvento || '')) ? String(idEvento) : `EV-${validWhen.getTime()}-${Math.random().toString(36).slice(2, 9)}`,
       data_operacional: operationalDateForDriverEvent(turnoNorm, tipo, validWhen),
       turno: turnoNorm,
       motorista: String(motorista || '').trim().toUpperCase(),
@@ -561,9 +561,9 @@ const DB = (() => {
     cacheMotoristaEvento(evento);
     try {
       if (!navigator.onLine || !hasValidSupabaseConfig()) return;
-      restRequest('motorista_turno_eventos', {
+      restRequest('motorista_turno_eventos?on_conflict=id_evento', {
         method: 'POST',
-        headers: { Prefer: 'return=minimal' },
+        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
         body: evento
       }).catch(() => {});
     } catch (_) {}
@@ -2211,6 +2211,15 @@ const DB = (() => {
       }
 
       if (payload.action === 'registrar_evento_motorista') {
+        // Pacote 3 permissoes: motorista registra SO o proprio evento
+        // (identidade da sessao); gestao (Admin/Lideranca/Suporte) so
+        // registra a PASSAGEM forcada do titular da frota, no proprio
+        // turno. Operador/Estoquista nao forjam INICIO/PASSAGEM.
+        assertPermission(
+          session,
+          () => isMotorista || isGestao,
+          'Apenas o motorista ou a gestão pode registrar evento do motorista.'
+        );
         const bruto = payload.evento || {};
         const tipo = String(bruto.tipo || '').toUpperCase();
         if (!['INICIO', 'PASSAGEM'].includes(tipo)) {
@@ -2220,27 +2229,51 @@ const DB = (() => {
         const registradoEm = assertTimestampEtapa(
           bruto.registrado_em || new Date().toISOString(), null, 'Horário do evento do motorista'
         );
-        // Motorista registra o próprio evento; gestão só registra a
-        // passagem que ela forçou (titular original vem do evento
-        // carimbado na fila). Identidade livre do payload, não.
+        let motoristaEvento; let matriculaEvento; let turnoEvento;
+        if (isMotorista) {
+          motoristaEvento = session.Nome;
+          matriculaEvento = session.Matricula;
+          turnoEvento = assertTurnoDaSessao(session, bruto.turno);
+        } else {
+          if (tipo !== 'PASSAGEM') {
+            throw apiError('Gestão só registra a passagem forçada do motorista; início é do próprio motorista.', 'FORBIDDEN');
+          }
+          motoristaEvento = String(bruto.motorista || '').trim();
+          matriculaEvento = String(bruto.matricula || '').trim();
+          if (!motoristaEvento || !matriculaEvento) {
+            throw apiError('Evento de passagem forçada sem identificação do motorista.', 'INVALID_INPUT');
+          }
+          const current = await fetchFrotaAtual(frotaEvento);
+          if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
+          turnoEvento = normalizeShiftForSql(bruto.turno || current.ultimo_turno || current.turno_atual || session.Turno_Vinculado);
+          assertGestaoDoTurno(turnoEvento);
+          const titularAtual = isSameDriverRecord(current, motoristaEvento, matriculaEvento);
+          const titularAnterior = Boolean(canonNomeMotorista(current.ultimo_motorista))
+            && canonNomeMotorista(current.ultimo_motorista) === canonNomeMotorista(motoristaEvento);
+          if (!titularAtual && !titularAnterior) {
+            throw apiError('Evento de passagem não corresponde ao titular da frota.', 'FORBIDDEN');
+          }
+        }
         const evento = buildMotoristaEvento({
           tipo,
-          motorista: isMotorista ? session.Nome : bruto.motorista,
-          matricula: isMotorista ? session.Matricula : bruto.matricula,
+          motorista: motoristaEvento,
+          matricula: matriculaEvento,
           frota: frotaEvento,
-          turno: isMotorista ? assertTurnoDaSessao(session, bruto.turno) : bruto.turno,
-          registradoEm
+          turno: turnoEvento,
+          registradoEm,
+          idEvento: bruto.id_evento
         });
         if (!evento.motorista || !evento.matricula) {
           throw apiError('Evento do motorista sem identificação.', 'INVALID_INPUT');
         }
         cacheMotoristaEvento(evento);
-        await restRequest('motorista_turno_eventos', {
+        // Idempotente: replay da fila com o mesmo id_evento nao duplica.
+        await restRequest('motorista_turno_eventos?on_conflict=id_evento', {
           method: 'POST',
-          headers: { Prefer: 'return=minimal' },
+          headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
           body: evento
         });
-        return { ok: true };
+        return { ok: true, id_evento: evento.id_evento };
       }
 
       if (payload.action === 'registrar_avaria') {
@@ -2968,45 +3001,45 @@ const DB = (() => {
         if (['COORDENADOR', 'ADMIN_GERAL'].includes(targetPerfil) && !isAdmin) {
           throw apiError('Somente ADMIN_GERAL pode cadastrar ou editar Coordenador.', 'FORBIDDEN');
         }
+        // Cadastro existente (original na edicao/troca, alvo no cadastro
+        // novo): e ele que manda na permissao, nao so o payload.
+        const existingMatricula = original || targetMatricula;
+        const existingRows = await restRequest(
+          `usuarios?select=matricula,perfil,turno_vinculado,ativo,pin&matricula=eq.${encodeURIComponent(existingMatricula)}&limit=1`
+        );
+        const existingUser = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
+        if (original && !existingUser) {
+          throw apiError('Cadastro original não encontrado.', 'NOT_FOUND');
+        }
         if (isLeader) {
           if (!['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA', 'ESTOQUISTA'].includes(targetPerfil) || turnKey(targetTurno) !== turnKey(session.Turno_Vinculado)) {
             throw apiError('Líder de turno só pode cadastrar ou editar OPERADOR, SUPORTE_TURNO, MOTORISTA ou ESTOQUISTA do seu próprio turno.', 'FORBIDDEN');
           }
-          // Não pode sequestrar cadastro existente de perfil de gestão
-          // (ex.: transformar um COORDENADOR em OPERADOR do seu turno).
-          const existingMatricula = original || targetMatricula;
-          const existingRows = await restRequest(`usuarios?select=matricula,perfil&matricula=eq.${encodeURIComponent(existingMatricula)}&limit=1`);
-          const existingUser = Array.isArray(existingRows) && existingRows.length ? existingRows[0] : null;
-          if (existingUser && !['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA', 'ESTOQUISTA'].includes(String(existingUser.perfil || '').toUpperCase())) {
-            throw apiError('Líder de turno não pode editar cadastro de Coordenador, Liderança ou Admin Geral.', 'FORBIDDEN');
+          // Nao edita nem MOVE cadastro de outro turno (nem sequestra
+          // perfil de gestao transformando em operador do seu turno).
+          if (existingUser && (!['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA', 'ESTOQUISTA'].includes(String(existingUser.perfil || '').toUpperCase())
+            || turnKey(existingUser.turno_vinculado) !== turnKey(session.Turno_Vinculado))) {
+            throw apiError('Líder de turno só pode editar cadastros do seu próprio turno.', 'FORBIDDEN');
+          }
+        }
+        // Ultimo ADMIN_GERAL ativo protegido: nao rebaixa nem desativa.
+        if (existingUser
+          && String(existingUser.perfil || '').toUpperCase() === 'ADMIN_GERAL'
+          && String(existingUser.ativo || 'SIM').toUpperCase() === 'SIM'
+          && (targetPerfil !== 'ADMIN_GERAL' || targetAtivo !== 'SIM')) {
+          const admins = await restRequest('usuarios?select=matricula&perfil=eq.ADMIN_GERAL&ativo=eq.SIM');
+          if (!Array.isArray(admins) || admins.length <= 1) {
+            throw apiError('Não é possível rebaixar ou desativar o último Admin Geral ativo.', 'LAST_ADMIN');
           }
         }
 
         let pinFinal = pinInformado;
         if (!pinFinal) {
-          const existingMatricula = original || targetMatricula;
-          const existingRows = await restRequest(
-            `usuarios?select=pin&matricula=eq.${encodeURIComponent(existingMatricula)}&limit=1`
-          );
-          const existingPin = Array.isArray(existingRows) && existingRows.length
-            ? String(existingRows[0].pin || '').trim()
-            : '';
+          const existingPin = existingUser ? String(existingUser.pin || '').trim() : '';
           if (!existingPin) {
             throw apiError('Informe um PIN de 4 dígitos para o novo cadastro.', 'INVALID_INPUT');
           }
           pinFinal = existingPin;
-        }
-
-        if (original && original !== targetMatricula) {
-          const conflicts = await restRequest(`usuarios?select=matricula&matricula=eq.${encodeURIComponent(targetMatricula)}&limit=1`);
-          if (Array.isArray(conflicts) && conflicts.length) {
-            throw apiError('Matrícula já cadastrada para outro funcionário.', 'DUPLICATE_MATRICULA');
-          }
-          const deleted = await restRequest(`usuarios?matricula=eq.${encodeURIComponent(original)}`, {
-            method: 'DELETE',
-            headers: { Prefer: 'return=representation' }
-          });
-          assertLinhasAfetadas(deleted, 'Cadastro original não encontrado.');
         }
 
         const row = {
@@ -3017,11 +3050,27 @@ const DB = (() => {
           turno_vinculado: targetTurno,
           ativo: targetAtivo
         };
-        await restRequest('usuarios?on_conflict=matricula', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: row
-        });
+        if (original && original !== targetMatricula) {
+          const conflicts = await restRequest(`usuarios?select=matricula&matricula=eq.${encodeURIComponent(targetMatricula)}&limit=1`);
+          if (Array.isArray(conflicts) && conflicts.length) {
+            throw apiError('Matrícula já cadastrada para outro funcionário.', 'DUPLICATE_MATRICULA');
+          }
+          // Troca de matricula segura: PATCH na linha original (sem
+          // DELETE antes do INSERT). Se o banco recusar, o cadastro
+          // original continua intacto — nada se perde no meio.
+          const updated = await restRequest(`usuarios?matricula=eq.${encodeURIComponent(original)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: row
+          });
+          assertLinhasAfetadas(updated, 'Cadastro original não encontrado.');
+        } else {
+          await restRequest('usuarios?on_conflict=matricula', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: row
+          });
+        }
 
         mirrorToSheets(payload);
         const allUsers = await restRequest(`usuarios?select=${USUARIO_SELECT_SEM_PIN}&order=nome.asc`);
@@ -3069,8 +3118,9 @@ const DB = (() => {
           );
         }
 
-        if (isLeader && turnKey(targetUser.turno_vinculado) !== turnKey(session.Turno_Vinculado)) {
-          throw apiError('Líder de turno só pode excluir cadastros do seu próprio turno.', 'FORBIDDEN');
+        if (isLeader && (!['OPERADOR', 'SUPORTE_TURNO', 'MOTORISTA', 'ESTOQUISTA'].includes(String(targetUser.perfil || '').toUpperCase())
+          || turnKey(targetUser.turno_vinculado) !== turnKey(session.Turno_Vinculado))) {
+          throw apiError('Líder de turno só pode excluir Operador, Suporte, Motorista ou Estoquista do seu próprio turno.', 'FORBIDDEN');
         }
 
         const deletedUser = await restRequest(`usuarios?matricula=eq.${encodeURIComponent(targetMatricula)}`, {
@@ -3093,14 +3143,15 @@ const DB = (() => {
         const rawTurno = isLeader ? session.Turno_Vinculado : String(payload.Turno_Vinculado || 'Turno B');
         const turno = turnKey(rawTurno) === 'TODOS' ? 'TODOS' : normalizeShiftForSql(rawTurno);
 
-        if (!nome || !['MOTORISTA', 'FROTA'].includes(tipo)) {
-          throw apiError('Informe um tipo e nome válidos.', 'INVALID_INPUT');
+        if (!nome || !['MOTORISTA', 'FROTA'].includes(tipo) || !['SIM', 'NAO'].includes(ativo)) {
+          throw apiError('Informe um tipo, nome e status válidos.', 'INVALID_INPUT');
         }
 
         if (payload.ID_Recurso && !String(payload.ID_Recurso).startsWith('seed-')) {
           if (isLeader) {
             const existing = await restRequest(`recursos_turno?select=turno_vinculado&id=eq.${encodeURIComponent(payload.ID_Recurso)}&limit=1`);
-            if (Array.isArray(existing) && existing[0] && turnKey(existing[0].turno_vinculado) !== turnKey(session.Turno_Vinculado)) {
+            if (!Array.isArray(existing) || !existing[0]
+              || turnKey(existing[0].turno_vinculado) !== turnKey(session.Turno_Vinculado)) {
               throw apiError('Você só pode editar motoristas e frotas do seu próprio turno.', 'FORBIDDEN');
             }
           }
@@ -3139,7 +3190,8 @@ const DB = (() => {
         assertPermission(session, () => isAdmin || isLeader);
         if (isLeader) {
           const existing = await restRequest(`recursos_turno?select=turno_vinculado&id=eq.${encodeURIComponent(payload.ID_Recurso)}&limit=1`);
-          if (Array.isArray(existing) && existing[0] && turnKey(existing[0].turno_vinculado) !== turnKey(session.Turno_Vinculado)) {
+          if (!Array.isArray(existing) || !existing[0]
+            || turnKey(existing[0].turno_vinculado) !== turnKey(session.Turno_Vinculado)) {
             throw apiError('Você só pode remover cadastros do seu próprio turno.', 'FORBIDDEN');
           }
         }
@@ -3338,7 +3390,7 @@ const DB = (() => {
     return String(
       item.ID_Apontamento || primeiroItem.ID_Apontamento || item.ID_Lote || item.ID_Viagem
       || primeiroItem.ID_Viagem || item.ID_Recurso || item.id_viagem
-      || item.ID_Entrada || item.ID_Avaria || item.Matricula || ''
+      || item.ID_Entrada || item.ID_Avaria || item.evento?.id_evento || item.Matricula || ''
     );
   }
 
@@ -3436,6 +3488,10 @@ const DB = (() => {
     if (!payload._eventoEm) payload._eventoEm = new Date().toISOString();
     const isGestaoForcando = payload.action === 'passar_turno_frota' && payload.forcar_gestao
       && String(session.Perfil || '').toUpperCase() !== 'MOTORISTA';
+    // Sem titular no payload, nao carimba a identidade da gestao como
+    // se fosse o motorista: a acao principal grava o evento certo
+    // (ultimoMotorista) ao executar/replay, com _eventoEm original.
+    if (isGestaoForcando && (!payload.motorista || !payload.matricula)) return null;
     return buildMotoristaEvento({
       tipo: payload.action === 'assumir_frota' ? 'INICIO' : 'PASSAGEM',
       motorista: isGestaoForcando ? (payload.motorista || session.Nome) : session.Nome,

@@ -263,6 +263,17 @@
     return isGeneralAdmin() || isLeader();
   }
 
+  // Trava de perfil nos handlers de escrita da UI (pacote 3): a
+  // camada de dados continua sendo a autoridade; aqui o handler nem
+  // monta payload para perfil sem permissao (motorista/coordenador
+  // com form oculto, por exemplo).
+  function canOperate() {
+    return ['OPERADOR', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(profile());
+  }
+  function canRegisterAvaria() {
+    return ['OPERADOR', 'ESTOQUISTA', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL'].includes(profile());
+  }
+
   function currentOperator() {
     return session ? session.Nome || (session.user && session.user.Nome) || '' : '';
   }
@@ -2052,6 +2063,7 @@
 
   async function submitAvaria(event) {
     event.preventDefault();
+    if (!canRegisterAvaria()) { showToast('Seu perfil não pode registrar avaria.', 4500); return; }
     const errBox = el('avariaError');
     errBox.textContent = '';
     const nomeLote = el('avariaLotInput').value.trim();
@@ -2316,6 +2328,7 @@
   }
 
   async function saveTrip() {
+    if (!canOperate()) { showToast('Seu perfil não pode lançar viagem.', 4500); return; }
     if (isCurrentShiftClosedForOperator()) {
       showToast('Turno encerrado pela liderança. Lançamentos bloqueados para operadores.', 5000);
       return;
@@ -2851,8 +2864,10 @@
   function openUserEdit(matricula) {
     const user = adminUsers.find((item) => String(item.Matricula) === String(matricula));
     if (!user) return;
-    if (isLeader() && !['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())) {
-      showToast('Líder de turno só pode editar Operador, Estoquista, Suporte ou Motorista.');
+    if (!canOpenAdminViews()) { showToast('Apenas Liderança e Admin Geral podem editar cadastros.'); return; }
+    if (isLeader() && (!['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())
+      || turnKey(user.Turno_Vinculado) !== turnKey(linkedShift()))) {
+      showToast('Líder de turno só pode editar Operador, Estoquista, Suporte ou Motorista do seu próprio turno.');
       return;
     }
     editingUserOriginal = String(user.Matricula);
@@ -2963,6 +2978,7 @@
 
   async function createUser(event) {
     event.preventDefault();
+    if (!canOpenAdminViews()) { showToast('Apenas Liderança e Admin Geral podem cadastrar funcionários.'); return; }
     const chosenRole = el('newUserRole').value;
     const payload = {
       action: 'salvar_usuario',
@@ -3016,6 +3032,11 @@
     }
     if (String(user.Perfil).toUpperCase() === 'COORDENADOR' && !isGeneralAdmin()) {
       showToast('Somente Admin Geral pode excluir cadastro de Coordenador.', 5000);
+      return;
+    }
+    if (isLeader() && (!['OPERADOR', 'ESTOQUISTA', 'SUPORTE_TURNO', 'MOTORISTA'].includes(String(user.Perfil).toUpperCase())
+      || turnKey(user.Turno_Vinculado) !== turnKey(linkedShift()))) {
+      showToast('Líder de turno só pode excluir cadastros do seu próprio turno.', 5000);
       return;
     }
     if (String(user.Matricula) === String(session.Matricula)) {
@@ -3146,8 +3167,13 @@
   }
 
   function openResourceEdit(id) {
+    if (!canOpenAdminViews()) { showToast('Apenas Liderança e Admin Geral podem editar cadastros.'); return; }
     const res = allResources.find((item) => String(item.ID_Recurso) === String(id));
     if (!res) return;
+    if (isLeader() && turnKey(res.Turno_Vinculado) !== turnKey(linkedShift())) {
+      showToast('Líder de turno só pode editar motoristas e frotas do seu próprio turno.');
+      return;
+    }
     el('resourceEditId').value = res.ID_Recurso;
     el('resourceType').value = res.Tipo;
     el('resourceName').value = res.Nome;
@@ -3161,6 +3187,14 @@
 
   async function saveResource(event) {
     event.preventDefault();
+    if (!canOpenAdminViews()) { showToast('Apenas Liderança e Admin Geral podem cadastrar motorista/frota.'); return; }
+    if (isLeader() && el('resourceEditId').value.trim()) {
+      const existing = allResources.find((item) => String(item.ID_Recurso) === el('resourceEditId').value.trim());
+      if (existing && turnKey(existing.Turno_Vinculado) !== turnKey(linkedShift())) {
+        showToast('Líder de turno só pode editar motoristas e frotas do seu próprio turno.');
+        return;
+      }
+    }
     const payload = {
       action: 'salvar_recurso',
       ID_Recurso: el('resourceEditId').value.trim(),
@@ -3212,6 +3246,10 @@
     }
     const res = allResources.find((item) => String(item.ID_Recurso) === String(id));
     if (!res) return;
+    if (isLeader() && turnKey(res.Turno_Vinculado) !== turnKey(linkedShift())) {
+      showToast('Líder de turno só pode excluir cadastros do seu próprio turno.');
+      return;
+    }
     if (String(res.ID_Recurso || '').startsWith('seed-')) {
       showToast('Cadastro padrão do sistema não pode ser excluído; edite para bloquear.');
       return;
@@ -3308,6 +3346,7 @@
 
   async function submitEdit(event) {
     event.preventDefault();
+    if (!canOperate()) { showToast('Seu perfil não pode editar lançamento.', 4500); return; }
     const record = records.find((item) => item.ID_Apontamento === el('editRecordId').value);
     if (!record) {
       showToast('Lançamento não encontrado no histórico.', 5000);
@@ -3396,6 +3435,7 @@
 
   async function submitReverse(event) {
     event.preventDefault();
+    if (!canOperate()) { showToast('Seu perfil não pode estornar lançamento.', 4500); return; }
     const record = records.find((item) => item.ID_Apontamento === el('reverseRecordId').value);
     const reason = el('reverseReasonInput').value.trim();
     if (!record || record.Status === 'ESTORNADO' || !reason) return;
@@ -3684,6 +3724,7 @@
 
   async function createLot(event) {
     event.preventDefault();
+    if (!canOperate()) { showToast('Seu perfil não pode criar lote.', 4500); return; }
     if (isCurrentShiftClosedForOperator()) {
       showToast('Turno encerrado pela liderança. Criação de lote bloqueada para operadores.', 5000);
       return;
@@ -3773,6 +3814,7 @@
   }
 
   async function deleteSelectedLot() {
+    if (!canOperate()) { showToast('Seu perfil não pode excluir lote.', 4500); return; }
     if (isCurrentShiftClosedForOperator()) {
       showToast('Turno encerrado pela liderança. Ação bloqueada para operadores.', 4500);
       return;

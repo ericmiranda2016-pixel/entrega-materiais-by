@@ -554,6 +554,10 @@ window.Estoque = (() => {
     return { totalEmEstoquePatio, totalFaltaReceber };
   }
 
+  function canWriteEstoque() {
+    const role = String(state.session?.Perfil || '').toUpperCase();
+    return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ESTOQUISTA', 'OPERADOR'].includes(role);
+  }
   function canConfirmHandover() {
     const role = String(state.session?.Perfil || '').toUpperCase();
     return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO'].includes(role);
@@ -659,6 +663,7 @@ window.Estoque = (() => {
   // Gera (ou atualiza) a passagem do fechamento. Offline: a fila do DB
   // guarda o envio e devolvemos queued=true com o texto do resumo.
   async function generateHandoverForClosing({ shift, note = '' } = {}) {
+    if (!canConfirmHandover()) throw new Error('Apenas Liderança, Suporte ou Admin Geral podem passar o turno.');
     const currentShift = normTurn(shift || getActiveShift());
     const dataOperacional = closingOperationalDate(currentShift);
     const destino = nextTurno(currentShift, dataOperacional);
@@ -727,6 +732,7 @@ window.Estoque = (() => {
   }
 
   async function confirmReceiptById(passagemId) {
+    if (!canConfirmHandover()) throw new Error('Apenas a liderança do turno destino pode confirmar o recebimento.');
     await DB.sendOrQueue({ action: 'confirmar_passagem_turno', ID_Passagem: passagemId });
     await refreshFromBackend();
   }
@@ -810,6 +816,7 @@ window.Estoque = (() => {
 
   async function handleSaveEntry() {
     if (state.submitting) return;
+    if (!canWriteEstoque()) { notify('Seu perfil não pode registrar entrada no estoque.', true); return; }
     const turno = getActiveShift();
     const isAvulso = state.mode === 'AVULSO';
     const lotObj = isAvulso ? null : getSelectedLotObj();
@@ -909,6 +916,7 @@ window.Estoque = (() => {
   }
 
   async function handleVoidEntry(idEntrada) {
+    if (!canWriteEstoque()) { notify('Seu perfil não pode estornar entrada de estoque.', true); return; }
     const motivo = window.prompt('Informe o motivo obrigatório do estorno desta entrada:');
     if (motivo === null) return;
     if (!String(motivo).trim()) {
@@ -959,6 +967,7 @@ window.Estoque = (() => {
 
   async function handleAllocateAvulso(avulsoItem) {
     if (state.allocatingItem) return;
+    if (!canWriteEstoque()) { notify('Seu perfil não pode alocar material avulso.', true); return; }
 
     const lots = getActiveLots().filter(
       (l) => mesmoModelo(l.Modelo_Base, avulsoItem.Modelo_Base)

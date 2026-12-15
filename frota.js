@@ -2394,6 +2394,7 @@ const Frota = (() => {
       render();
     });
     document.getElementById('btnSalvarMetaFrota')?.addEventListener('click', () => {
+      if (!['ADMIN_GERAL', 'LIDER_TURNO'].includes(String(state.session?.Perfil || '').toUpperCase())) { toast('Apenas Liderança ou Admin podem editar a meta de viagens.'); return; }
       const val = Number(document.getElementById('frotaMetaInput')?.value) || 6;
       runAction({
         action: 'salvar_config_frota',
@@ -2402,6 +2403,7 @@ const Frota = (() => {
       });
     });
     document.getElementById('btnSalvarMetaDiaFrota')?.addEventListener('click', () => {
+      if (!['ADMIN_GERAL', 'LIDER_TURNO'].includes(String(state.session?.Perfil || '').toUpperCase())) { toast('Apenas Liderança ou Admin podem editar a meta de viagens.'); return; }
       const val = Number(document.getElementById('frotaMetaDiaInput')?.value) || 56;
       runAction({
         action: 'salvar_config_frota',
@@ -2513,9 +2515,12 @@ const Frota = (() => {
       btn.addEventListener('click', () => {
         const frota = btn.getAttribute('data-forcar-passagem');
         const local = btn.getAttribute('data-frota-local') || 'Tenda 10';
+        const titular = (state.frotasPatio || []).find((f) => String(f.frota || '').trim().toUpperCase() === String(frota || '').trim().toUpperCase());
         runAction({
           action: 'passar_turno_frota',
           frota,
+          motorista: titular?.motorista_atual || '',
+          matricula: titular?.matricula_atual || '',
           local_atual: local,
           ponto_referencia: `Liberada pela gestão (${state.session?.Nome || 'Liderança'})`,
           turno: (lock.isLocked && lock.lockedTurn) ? lock.lockedTurn : (state.session?.Turno || 'Turno B'),

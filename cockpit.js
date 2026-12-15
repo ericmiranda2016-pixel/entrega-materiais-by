@@ -825,7 +825,7 @@ const Cockpit = (() => {
   }
 
   async function handleConfirmReceipt(passagemId) {
-    if (!passagemId || closingState.busy) return;
+    if (!passagemId || closingState.busy || !canCloseShift()) return;
     closingState.busy = true;
     renderClosingCard();
     try {
@@ -844,7 +844,7 @@ const Cockpit = (() => {
   }
 
   async function handleCloseShift() {
-    if (closingState.busy) return;
+    if (closingState.busy || !canCloseShift()) return;
     if (typeof DB === 'undefined' || typeof DB.sendOrQueue !== 'function' || typeof Estoque === 'undefined') {
       showToast('Banco indisponível no momento. Tente de novo.');
       return;
