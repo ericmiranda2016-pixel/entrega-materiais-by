@@ -931,18 +931,19 @@ const Frota = (() => {
     // Viagens do motorista = operador + correcoes + apoio (Eric
     // 14/12 18:00), mesma base do Cockpit/relatorio. Medias de
     // ciclo continuam sobre ciclos concluidos reais.
+    // Contagem unica (pacote 1): concluidas vem SO do resumo
+    // deduplicado, igual Cockpit/PNG. Se o resumo falhar, fica 0
+    // (falha visivel) em vez de trocar silenciosamente para a
+    // base de ciclos, que contava diferente. Ciclos concluidos
+    // seguem guardados para medias de ciclo/lead time.
     let totalOperador = null;
+    byDriver.forEach((d) => {
+      d.ciclosConcluidos = d.concluidas;
+      d.concluidas = 0;
+    });
     if (resumoOperador) {
       const resumo = resumoOperador;
       totalOperador = resumo.totalViagens;
-      // Ranking/meta: concluidas vem SO do resumo (operador +
-      // correcoes + apoio, ID_Viagem distinto); ciclo normal nao
-      // soma de novo. Zera antes e aplica pelo nome resolvido,
-      // para nome curto/completo cair numa linha so, sem dobrar.
-      byDriver.forEach((d) => {
-        d.ciclosConcluidos = d.concluidas;
-        d.concluidas = 0;
-      });
       Object.values(resumo.porMotorista).forEach((r) => {
         const nome = resolverNome(r.nome, r.frota);
         if (!byDriver.has(nome)) byDriver.set(nome, { motorista: nome, meta, concluidas: 0, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
@@ -974,7 +975,7 @@ const Frota = (() => {
     return {
       meta,
       valid,
-      completedCount: totalOperador !== null ? totalOperador : completedTrips.length,
+      completedCount: totalOperador !== null ? totalOperador : 0,
       inProgressCount: inProgressTrips.length,
       totalOccurrences,
       occurrenceLogs,

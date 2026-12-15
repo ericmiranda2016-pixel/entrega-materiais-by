@@ -221,11 +221,11 @@ const Cockpit = (() => {
       ? (DB.getCachedCiclosViagens() || []) : [];
   }
 
-  // Meta de viagens = lançadas pelo operador + apoio concluído
-  // (Modo Apoio, 14/12/2026). Ciclo normal não soma: sem duplicar.
-  function totalViagensMeta(dayRecords) {
-    const { targetDate, targetShift } = getFilters();
-    return window.Util.contarViagensMeta(dayRecords, cachedCiclos(), targetDate, targetShift).total;
+  // Contagem unica (pacote 1): KPI/semaforo usam o MESMO resumo
+  // deduplicado do PNG e dos motoristas (operador + correcoes +
+  // apoio, sem dobrar). Nada de somar viagem/palete por fora.
+  function totalViagensMeta(dayRecords, resumo) {
+    return (resumo || resumoConferido(dayRecords)).totalViagens;
   }
 
   // Regra final (Eric 14/12 18:00): viagens = lancamentos dos
@@ -239,9 +239,10 @@ const Cockpit = (() => {
     return window.Util.resumoViagensOperador(dayRecords, cachedCiclos(), { targetDate, targetShift, patio, eventos });
   }
 
-  function viagensReconciliacao(dayRecords) {
+  function viagensReconciliacao(dayRecords, resumo) {
     const { targetDate, targetShift } = getFilters();
-    const contagem = window.Util.contarViagensMeta(dayRecords, cachedCiclos(), targetDate, targetShift);
+    const base = resumo || resumoConferido(dayRecords);
+    const contagem = { total: base.totalViagens, apoio: base.totalApoio || 0 };
     const concluidos = cachedCiclos().filter((c) =>
       c.data_ref === targetDate &&
       (targetShift === 'ALL' || normTurn(c.turno) === targetShift) &&
@@ -258,12 +259,12 @@ const Cockpit = (() => {
   // como divergência. Só alerta (decisão Eric 14/12 18:46): botões de
   // corrigir viagem/frota retirados; correções já gravadas seguem
   // contando nas viagens.
-  function conferenciaCardHtml(dayRecords, reconciliacao) {
+  function conferenciaCardHtml(dayRecords, reconciliacao, resumo) {
     const { targetDate, targetShift } = getFilters();
     const conf = window.Util.conferirViagens(dayRecords, cachedCiclos(), { targetDate, targetShift });
     // Homônimo sem desempate por frota: sinaliza aqui, sem creditar
     // errado (viagens ficam no nome lançado até conferir).
-    const ambiguidades = resumoConferido(dayRecords).ambiguidades || [];
+    const ambiguidades = (resumo || resumoConferido(dayRecords)).ambiguidades || [];
     const n = conf.divergencias.length + ambiguidades.length;
     const cls = n ? 'warn' : 'ok';
     const titulo = n
@@ -1052,7 +1053,13 @@ const Cockpit = (() => {
         }
       });
     } else {
+      // Progresso acumulado do lote (fallback sem snapshot):
+      // item repetido em replay nao dobra o enviado acumulado.
+      const itensVistosLote = new Set();
       validRecords.forEach((r) => {
+        const itemId = String(r.ID_Apontamento || '');
+        if (itemId && itensVistosLote.has(itemId)) return;
+        if (itemId) itensVistosLote.add(itemId);
         const entry = ensureLot(r.Nome_Lote, r.Modelo_Base, r.Turno);
         if (!entry) return;
         const comp = entry.items.find((c) => c.name.toLocaleLowerCase('pt-BR') === String(r.Componente || '').trim().toLocaleLowerCase('pt-BR'));
@@ -1443,13 +1450,11 @@ const Cockpit = (() => {
     const pctStr = pctNum.toFixed(1).replace('.', ',');
 
     let activeHours = 1;
-    const idsConferidas = new Set(conferido.viagemIdsConferidas);
-    const registrosConferidos = dayRecords.filter((r) =>
-      idsConferidas.has(String(r.ID_Viagem || r.ID_Apontamento || '')));
-    if (registrosConferidos.length > 1) {
-      const times = registrosConferidos
-        .map((r) => new Date(r.DataHora || '').getTime())
-        .filter((t) => !Number.isNaN(t))
+    const viagensBase = conferido.viagens || [];
+    if (viagensBase.length > 1) {
+      const times = viagensBase
+        .map((v) => v.horarioMs)
+        .filter((t) => t !== null && t !== undefined && !Number.isNaN(t))
         .sort((a, b) => a - b);
       if (times.length >= 2) {
         const diffHours = (times[times.length - 1] - times[0]) / 3600000;
@@ -1747,8 +1752,10 @@ const Cockpit = (() => {
     Object.values(conferido.porMotorista).forEach((resumo) => {
       const d = byDriver.get(resolverNome(resumo.nome, resumo.frota));
       if (!d) return;
-      d.viagens = resumo.viagens;
-      d.paletes = resumo.paletes;
+      // Soma, nao sobrescreve: nome curto + completo resolvendo
+      // para a mesma linha nao podem apagar viagens/paletes.
+      d.viagens += resumo.viagens;
+      d.paletes += resumo.paletes;
     });
 
     // Disponível nas Frotas conta no relatório mesmo sem ciclo:
@@ -1928,30 +1935,25 @@ const Cockpit = (() => {
 
   function buildModelsAndHours(dayRecords, fechado, conferido) {
     const conf = conferido || resumoConferido(dayRecords);
-    const idsConferidas = new Set(conf.viagemIdsConferidas || []);
-    const registrosConferidos = dayRecords.filter((r) =>
-      idsConferidas.has(String(r.ID_Viagem || r.ID_Apontamento || '')));
+    // Modelos/horas da MESMA base deduplicada: item repetido em
+    // replay nao dobra paletes do modelo nem viagem da hora.
     const byModel = new Map();
-    registrosConferidos.forEach((r) => {
-      const model = normModel(r.Modelo_Base) || 'OUTROS';
-      byModel.set(model, (byModel.get(model) || 0) + (Number(r.Qtd_Enviada) || 0));
+    (conf.viagens || []).forEach((v) => {
+      (v.itens || []).forEach((item) => {
+        if (!String(item.modelo || '').trim()) return;
+        const model = normModel(item.modelo) || 'OUTROS';
+        byModel.set(model, (byModel.get(model) || 0) + (Number(item.paletes) || 0));
+      });
     });
     const models = [...byModel.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([nome, valor]) => ({ nome, valor }));
 
     const tripHour = new Map();
-    registrosConferidos.forEach((r) => {
-      const tripId = r.ID_Viagem || r.ID_Apontamento;
-      const d = new Date(r.DataHora || '');
-      if (!tripId || Number.isNaN(d.getTime())) return;
-      if (!tripHour.has(tripId) || d < tripHour.get(tripId)) tripHour.set(tripId, d);
-    });
-    // Apoio concluído também é viagem do turno: entra na hora em
-    // que o ciclo fechou (sem paletes/modelo).
-    (conf.apoioCiclos || []).forEach((ciclo, idx) => {
-      const ms = ciclo.fimMs || ciclo.inicioMs;
-      if (ms) tripHour.set(`apoio:${ciclo.id || idx}`, new Date(ms));
+    // Apoio ja entra como viagem do resumo (hora do fechamento).
+    (conf.viagens || []).forEach((v, idx) => {
+      if (v.horarioMs === null || v.horarioMs === undefined) return;
+      tripHour.set(v.id || `viagem:${idx}`, new Date(v.horarioMs));
     });
     const byHour = new Map();
     tripHour.forEach((d) => {
@@ -1989,7 +1991,9 @@ const Cockpit = (() => {
   function buildGeneralData(m, dayRecords, pal) {
     const proof = reportProof(m);
     const metaDia = metaDiaForShift(m.shiftDisplay);
-    const pctPaletes = m.totalMeta > 0 ? Math.min(1, m.totalSent / m.totalMeta) : 0;
+    // Paletes do TURNO deduplicados sobre o programado; o
+    // acumulado dos lotes fica so na tabela de lotes (rotulada).
+    const pctPaletes = m.totalMeta > 0 ? Math.min(1, m.todayPallets / m.totalMeta) : 0;
     const pctViagens = metaDia > 0 ? Math.min(1, m.totalTrips / metaDia) : 0;
     const pctGeral = (pctPaletes + pctViagens) / 2;
     const excecao = generalException(m, pal);
@@ -2035,7 +2039,7 @@ const Cockpit = (() => {
       pctGeralTxt: pctTxt(pctGeral),
       pctPaletesTxt: pctTxt(pctPaletes),
       pctViagensTxt: pctTxt(pctViagens),
-      paletesFrac: `${m.totalSent} / ${m.totalMeta}`,
+      paletesFrac: `${m.todayPallets} / ${m.totalMeta}`,
       viagensFrac: `${m.totalTrips} / ${metaDia}`,
       formula: `(${pctTxt(pctPaletes)} + ${pctTxt(pctViagens)}) ÷ 2`,
       saldo: m.balance,
@@ -2599,9 +2603,10 @@ const Cockpit = (() => {
     const grid = el('cockpitKpiGrid');
     if (!grid) return;
 
-    const totalPallets = dayRecords.reduce((s, r) => s + (Number(r.Qtd_Enviada) || 0), 0);
-    const totalTrips = totalViagensMeta(dayRecords);
-    const activeDrivers = Object.keys(resumoConferido(dayRecords).porMotorista).length;
+    const resumo = resumoConferido(dayRecords);
+    const totalPallets = resumo.totalPaletes;
+    const totalTrips = resumo.totalViagens;
+    const activeDrivers = Object.keys(resumo.porMotorista).length;
 
     let totalMeta = 0;
     let totalSent = 0;
@@ -2627,11 +2632,14 @@ const Cockpit = (() => {
         if (summary) conferenciaCardAberta = !summary.parentElement.open;
       });
     }
-    const reconciliacao = viagensReconciliacao(dayRecords);
+    const reconciliacao = viagensReconciliacao(dayRecords, resumo);
     const shiftSel = el('cockpitShiftFilter');
     const metaViagensDia = metaDiaForShift(shiftSel && shiftSel.value ? shiftSel.value : 'Geral');
 
-    const pctPaletes = totalMeta > 0 ? (totalSent / totalMeta) * 100 : 0;
+    // Semaforo: paletes do turno (deduplicados) x programado,
+    // igual ao KPI/PNG. totalSent e acumulado dos lotes e fica
+    // no cartao Saldo/tabela, rotulado como acumulado.
+    const pctPaletes = totalMeta > 0 ? (totalPallets / totalMeta) * 100 : 0;
     const pctViagens = metaViagensDia > 0 ? (totalTrips / metaViagensDia) * 100 : 0;
     const progressoGeral = Math.round((Math.min(100, pctPaletes) + Math.min(100, pctViagens)) / 2);
     const semaforo = stockPhysical < 0
@@ -2649,17 +2657,17 @@ const Cockpit = (() => {
         <span class="semaforo-text"><strong>${semaforo.titulo}</strong><small>${semaforo.detalhe}</small></span>
         <span class="semaforo-pct">${progressoGeral}%</span>
       </div>
-      ${conferenciaCardHtml(dayRecords, reconciliacao)}
+      ${conferenciaCardHtml(dayRecords, reconciliacao, resumo)}
       <article class="kpi-card kpi-hero">
         <div class="kpi-head"><div class="kpi-label">Paletes no Dia</div><span class="kpi-tile">${iconSvg('package', 16)}</span></div>
         <div class="kpi-value">${totalPallets}</div>
         <div class="kpi-sub">${totalTrips} viagem(ns) · ${activeDrivers} motorista(s)</div>
-        <span class="kpi-chip ${totalMeta > 0 && totalSent >= totalMeta ? 'ok' : 'warn'}">${totalMeta > 0 ? Math.round((totalSent / totalMeta) * 100) : 0}% da meta de paletes</span>
+        <span class="kpi-chip ${totalMeta > 0 && totalPallets >= totalMeta ? 'ok' : 'warn'}">${totalMeta > 0 ? Math.round((totalPallets / totalMeta) * 100) : 0}% da meta de paletes</span>
       </article>
       <article class="kpi-card">
         <div class="kpi-head"><div class="kpi-label">Saldo Restante Piso</div><span class="kpi-tile">${iconSvg('boxes', 16)}</span></div>
         <div class="kpi-value">${balance}</div>
-        <div class="kpi-sub">${totalSent} / ${totalMeta} enviados ao piso</div>
+        <div class="kpi-sub">${totalSent} / ${totalMeta} enviados ao piso (acumulado dos lotes)</div>
         <span class="kpi-chip ${balance <= 0 ? 'ok' : 'warn'}">${balance <= 0 ? 'Piso completo' : 'Falta enviar'}</span>
       </article>
       <article class="kpi-card">
@@ -2787,11 +2795,14 @@ const Cockpit = (() => {
 
     const byModel = new Map();
     let grandTotal = 0;
-    dayRecords.filter((r) => !window.Util.isCorrecaoConferencia(r)).forEach((r) => {
-      const model = normModel(r.Modelo_Base) || 'OUTROS';
-      const qty = Number(r.Qtd_Enviada) || 0;
-      byModel.set(model, (byModel.get(model) || 0) + qty);
-      grandTotal += qty;
+    (resumoConferido(dayRecords).viagens || []).forEach((v) => {
+      (v.itens || []).forEach((item) => {
+        if (!String(item.modelo || '').trim()) return;
+        const model = normModel(item.modelo) || 'OUTROS';
+        const qty = Number(item.paletes) || 0;
+        byModel.set(model, (byModel.get(model) || 0) + qty);
+        grandTotal += qty;
+      });
     });
 
     const sorted = [...byModel.entries()].sort((a, b) => b[1] - a[1]);
@@ -2855,14 +2866,18 @@ const Cockpit = (() => {
     const leadership = latestContext.leadership || '—';
     const responsible = latestContext.operator || '—';
 
-    const totalPallets = dayRecords.reduce((s, r) => s + (Number(r.Qtd_Enviada) || 0), 0);
-    const totalTrips = totalViagensMeta(dayRecords);
+    const resumo = resumoConferido(dayRecords);
+    const totalPallets = resumo.totalPaletes;
+    const totalTrips = resumo.totalViagens;
 
     const modelLines = [];
     const byModel = new Map();
-    dayRecords.filter((r) => !window.Util.isCorrecaoConferencia(r)).forEach((r) => {
-      const m = normModel(r.Modelo_Base) || 'OUTROS';
-      byModel.set(m, (byModel.get(m) || 0) + (Number(r.Qtd_Enviada) || 0));
+    (resumo.viagens || []).forEach((v) => {
+      (v.itens || []).forEach((item) => {
+        if (!String(item.modelo || '').trim()) return;
+        const m = normModel(item.modelo) || 'OUTROS';
+        byModel.set(m, (byModel.get(m) || 0) + (Number(item.paletes) || 0));
+      });
     });
     [...byModel.entries()].sort((a, b) => b[1] - a[1]).forEach(([m, q]) => {
       modelLines.push(`• ${m}: ${q} paletes (托盘)`);
@@ -2875,7 +2890,7 @@ const Cockpit = (() => {
       const { balance: saldo, missingReceive: cobrar } = shortfallsByComponent(l.items);
       return l.finalizado
         ? `• ${window.Util.rotuloLote(l.model, l.name)}: FINALIZADO (已结束) · Piso ${sent}/${meta} | Estoque ${recv}/${meta}`
-        : `• ${window.Util.rotuloLote(l.model, l.name)}: Piso ${sent}/${meta} (Falta/待发: ${saldo}) | Estoque ${recv}/${meta} (Cobrar/缺收: ${cobrar})`;
+        : `• ${window.Util.rotuloLote(l.model, l.name)}: Piso acumulado ${sent}/${meta} (Falta/待发: ${saldo}) | Estoque ${recv}/${meta} (Cobrar/缺收: ${cobrar})`;
     });
 
     const text = [

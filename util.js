@@ -256,64 +256,50 @@
       return true;
     });
   }
-  // Total de viagens da meta: lançadas pelo operador (ID_Viagem
-  // distinto nos apontamentos) + ciclos de apoio concluídos no
-  // filtro. Ciclo normal não soma aqui (quem lança é o operador),
-  // então não há duplicação.
+  // Contagem unica (revisao completa 14/12, pacote 1): KPI,
+  // semaforo, ritmo, PNG e motoristas derivam TODOS do mesmo
+  // resumo deduplicado (resumoViagensOperador): lancamento do
+  // operador + correcao direta + apoio concluido, sem dobrar
+  // correcao/apoio com lancamento posterior da mesma viagem e
+  // sem dobrar item repetido em replay. Antes contarViagensMeta
+  // e ritmoPorHora somavam por fora e contavam 1 a mais que o
+  // PNG/motoristas justamente nos casos corrigidos.
   function contarViagensMeta(dayRecords, ciclos, targetDate, targetShift) {
-    targetShift = targetShift ? normTurn(targetShift) : 'ALL';
-    var lancadas = new Set((dayRecords || [])
-      .filter(function (r) { return String(r.Status || '').toUpperCase() !== 'ESTORNADO'; })
-      .map(function (r) { return r.ID_Viagem || r.ID_Apontamento; })
-      .filter(Boolean)).size;
-    var apoio = ciclosApoioUnicos((ciclos || []).filter(function (c) {
-      return isCicloApoio(c)
-        && String(c.status || '').toUpperCase() === 'CONCLUIDA'
-        && c.data_ref === targetDate
-        && (targetShift === 'ALL' || normTurn(c.turno) === targetShift);
-    })).length;
-    return { lancadas: lancadas, apoio: apoio, total: lancadas + apoio };
+    var resumo = resumoViagensOperador(dayRecords, ciclos, {
+      targetDate: targetDate || '', targetShift: targetShift || 'ALL'
+    });
+    return {
+      lancadas: resumo.totalLancadas + resumo.totalCorrecoes,
+      correcoes: resumo.totalCorrecoes,
+      apoio: resumo.totalApoio,
+      total: resumo.totalViagens,
+      totalPaletes: resumo.totalPaletes
+    };
   }
 
-  // Ritmo por hora do Cockpit (pedido do Eric 14/12/2026): paletes
-  // enviados por hora (base atual do gráfico = apontamentos do
-  // filtro) + número de viagens feitas naquela hora em cima da
-  // barra. Viagem = ID_Viagem distinto (itens da mesma viagem não
-  // contam de novo; viagem com itens em horas diferentes conta na
-  // hora do primeiro item), mais apoio concluído na hora em que o
-  // ciclo fechou — mesma base de contarViagensMeta, sem duplicar
-  // operador x motorista. Correção de conferência é apontamento
-  // qtd 0: conta a viagem, não soma paletes. Ordem operacional:
-  // 23h vem antes de 00h (Turno C atravessa a meia-noite).
+  // Ritmo por hora do Cockpit: paletes do turno (itens
+  // deduplicados do resumo, na hora de cada item) + viagens na
+  // hora da viagem (primeiro item; apoio na hora em que o ciclo
+  // fechou; correcao na hora do registro sintetico). Mesma base
+  // do KPI/PNG/motoristas. Ordem operacional: 23h antes de 00h.
   function ritmoPorHora(dayRecords, ciclos, targetDate, targetShift) {
-    targetShift = targetShift ? normTurn(targetShift) : 'ALL';
+    var resumo = resumoViagensOperador(dayRecords, ciclos, {
+      targetDate: targetDate || '', targetShift: targetShift || 'ALL'
+    });
     var porHora = new Map();
     var ensure = function (h) {
       if (!porHora.has(h)) porHora.set(h, { hora: h, paletes: 0, viagens: 0 });
       return porHora.get(h);
     };
-    var primeiraHoraViagem = new Map();
-    var itensVistos = new Set();
-    (dayRecords || []).filter(function (r) { return String((r && r.Status) || '').toUpperCase() !== 'ESTORNADO'; }).forEach(function (r, idx) {
-      var itemId = String((r && r.ID_Apontamento) || '');
-      if (itemId && itensVistos.has(itemId)) return;
-      if (itemId) itensVistos.add(itemId);
-      var d = new Date((r && r.DataHora) || '');
-      if (Number.isNaN(d.getTime())) return;
-      ensure(d.getHours()).paletes += Number(r.Qtd_Enviada) || 0;
-      var id = String(r.ID_Viagem || r.ID_Apontamento || ('sem-id:' + idx));
-      if (!primeiraHoraViagem.has(id) || d < primeiraHoraViagem.get(id)) {
-        primeiraHoraViagem.set(id, d);
+    (resumo.viagens || []).forEach(function (v) {
+      (v.itens || []).forEach(function (item) {
+        if (item.horarioMs !== null && item.horarioMs !== undefined) {
+          ensure(new Date(item.horarioMs).getHours()).paletes += Number(item.paletes) || 0;
+        }
+      });
+      if (v.horarioMs !== null && v.horarioMs !== undefined) {
+        ensure(new Date(v.horarioMs).getHours()).viagens += 1;
       }
-    });
-    primeiraHoraViagem.forEach(function (d) { ensure(d.getHours()).viagens += 1; });
-    ciclosApoioUnicos(ciclos || []).forEach(function (c) {
-      if (!isCicloApoio(c)
-        || String(c.status || '').toUpperCase() !== 'CONCLUIDA'
-        || c.data_ref !== targetDate
-        || (targetShift !== 'ALL' && normTurn(c.turno) !== targetShift)) return;
-      var d = new Date(c.fim_entrega || c.fim_retorno || c.inicio_carregamento || '');
-      if (!Number.isNaN(d.getTime())) ensure(d.getHours()).viagens += 1;
     });
     return [...porHora.values()].sort(function (a, b) {
       var ka = a.hora < 12 ? a.hora + 24 : a.hora;
@@ -365,7 +351,10 @@
     }
 
     // Viagens do operador: itens agrupados por ID_Viagem.
+    // Item repetido em replay nao dobra paletes (mesma base do
+    // resumo deduplicado).
     var viagensMap = new Map();
+    var itensVistosConf = new Set();
     (apontamentos || []).forEach(function (r) {
       if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
       var ms = parseTimeMs(r.DataHora);
@@ -373,6 +362,9 @@
       if (!noFiltro(dataRef, r.Turno)) return;
       var id = String(r.ID_Viagem || r.ID_Apontamento || '');
       if (!id) return;
+      var itemIdConf = String(r.ID_Apontamento || '');
+      if (itemIdConf && itensVistosConf.has(itemIdConf)) return;
+      if (itemIdConf) itensVistosConf.add(itemIdConf);
       var v = viagensMap.get(id);
       if (!v) {
         v = {
@@ -394,7 +386,13 @@
     });
     var viagens = Array.from(viagensMap.values());
 
+    var ciclosVistosConf = new Set();
     var ciclosFiltro = (ciclos || []).filter(function (c) {
+      var chaveCiclo = String(c.id_viagem || c.id_ciclo || c.id || '') ||
+        [normFrota(c.frota), normNome(c.motorista), String(c.inicio_carregamento || ''),
+         String(c.fim_entrega || c.fim_retorno || ''), String(c.status || '')].join('|');
+      if (ciclosVistosConf.has(chaveCiclo)) return false;
+      ciclosVistosConf.add(chaveCiclo);
       var status = String(c.status || '').toUpperCase();
       if (status !== 'CONCLUIDA' && status !== 'EM_CURSO') return false;
       var inicioMs = parseTimeMs(c.inicio_carregamento);
@@ -703,7 +701,8 @@
       if (f.motorista_atual) registroMotoristas.push({ nome: f.motorista_atual, frota: f.frota });
     });
     (ciclos || []).forEach(function (c) {
-      if (c.motorista && noFiltro(c.data_ref, c.turno)) {
+      var dataCiclo = dataOperacionalRegistro(c.data_ref, c.turno, parseTimeMs(c.inicio_carregamento));
+      if (c.motorista && noFiltro(dataCiclo, c.turno)) {
         registroMotoristas.push({ nome: c.motorista, frota: c.frota });
       }
     });
@@ -743,6 +742,10 @@
       return porMotorista[key];
     }
     var viagensMap = new Map();
+    // Item repetido em replay (mesmo ID_Apontamento, mesmo sob
+    // outro ID_Viagem) nao dobra paletes nem cria viagem nova:
+    // a deduplicacao e global, nao so dentro da viagem.
+    var itensVistosGlobal = new Set();
     (apontamentos || []).forEach(function (r) {
       if (String(r.Status || '').toUpperCase() === 'ESTORNADO') return;
       var ms = parseTimeMs(r.DataHora);
@@ -750,11 +753,19 @@
       if (!noFiltro(dataRef, r.Turno)) return;
       var id = String(r.ID_Viagem || r.ID_Apontamento || '');
       if (!id) return;
-      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, paletes: 0, correcao: false, horarioMs: ms, itensVistos: new Set() });
-      var v = viagensMap.get(id);
       var itemId = String(r.ID_Apontamento || '');
-      if (itemId && v.itensVistos.has(itemId)) return;
-      if (itemId) v.itensVistos.add(itemId);
+      if (itemId && itensVistosGlobal.has(itemId)) return;
+      if (itemId) itensVistosGlobal.add(itemId);
+      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, paletes: 0, correcao: false, horarioMs: ms, itens: [] });
+      var v = viagensMap.get(id);
+      v.itens.push({
+        idApontamento: itemId,
+        modelo: String(r.Modelo_Base || ''),
+        lote: String(r.Nome_Lote || ''),
+        componente: String(r.Componente || ''),
+        paletes: Number(r.Qtd_Enviada) || 0,
+        horarioMs: ms
+      });
       v.paletes += Number(r.Qtd_Enviada) || 0;
       if (r.Correcao_Config || isCorrecaoConferencia(r)) v.correcao = true;
       if (!v.motorista && r.Motorista) v.motorista = r.Motorista;
@@ -762,9 +773,13 @@
       if (ms !== null && (v.horarioMs === null || ms < v.horarioMs)) v.horarioMs = ms;
     });
     var apoioCiclos = ciclosApoioUnicos((ciclos || []).filter(function (c) {
+      // Apoio sem data_ref nao some da contagem: a data
+      // operacional deriva do inicio (regra Turno C), igual ao
+      // apontamento sem Data_Ref.
+      var dataApoio = dataOperacionalRegistro(c.data_ref, c.turno, parseTimeMs(c.inicio_carregamento));
       return isCicloApoio(c)
         && String(c.status || '').toUpperCase() === 'CONCLUIDA'
-        && noFiltro(c.data_ref, c.turno);
+        && noFiltro(dataApoio, c.turno);
     })).map(function (c) {
       return Object.assign({}, c, { fimMs: parseTimeMs(c.fim_entrega || c.fim_retorno), inicioMs: parseTimeMs(c.inicio_carregamento) });
     });
@@ -814,22 +829,55 @@
         viagensMap.delete(v.id);
       }
     });
+    // Mesma janela da correcao (-30/+60 min): lancamento do
+    // operador logo apos o fim do apoio e a mesma viagem
+    // lancada com atraso, nao uma segunda viagem.
     apoioCiclos = apoioCiclos.filter(function (c) {
-      return !mesmaViagemLancada(c, c.inicioMs, c.fimMs);
+      return !mesmaViagemLancada(c,
+        c.inicioMs !== null ? c.inicioMs - 30 * 60000 : null,
+        c.fimMs !== null ? c.fimMs + 60 * 60000 : null);
     });
     var totalPaletes = 0;
+    var totalLancadas = 0;
+    var totalCorrecoes = 0;
+    var paletesPorModelo = {};
+    var viagensDetalhe = [];
     viagensMap.forEach(function (v) {
       totalPaletes += v.paletes;
-      var d = ensure(resolver(v.motorista, v.frota), v.frota);
+      if (v.correcao) totalCorrecoes += 1; else totalLancadas += 1;
+      (v.itens || []).forEach(function (item) {
+        var modelo = String(item.modelo || '').trim().toUpperCase();
+        if (modelo) paletesPorModelo[modelo] = (paletesPorModelo[modelo] || 0) + (Number(item.paletes) || 0);
+      });
+      var nomeResolvido = resolver(v.motorista, v.frota);
+      var d = ensure(nomeResolvido, v.frota);
       if (d) { d.viagens += 1; d.paletes += v.paletes; if (v.correcao) d.correcoes += 1; }
+      viagensDetalhe.push({
+        id: v.id, motorista: nomeResolvido, frota: normFrota(v.frota),
+        paletes: v.paletes, correcao: Boolean(v.correcao), apoio: false,
+        horarioMs: v.horarioMs, itens: v.itens || []
+      });
     });
     apoioCiclos.forEach(function (c) {
-      var d = ensure(resolver(c.motorista, c.frota), c.frota);
+      var nomeResolvido = resolver(c.motorista, c.frota);
+      var d = ensure(nomeResolvido, c.frota);
       if (d) { d.viagens += 1; d.apoio += 1; }
+      viagensDetalhe.push({
+        id: 'apoio:' + String(c.id_viagem || c.id_ciclo || c.id || ''),
+        motorista: nomeResolvido, frota: normFrota(c.frota),
+        paletes: 0, correcao: false, apoio: true,
+        horarioMs: c.fimMs !== null && c.fimMs !== undefined ? c.fimMs : c.inicioMs,
+        itens: []
+      });
     });
     return {
       totalViagens: viagensMap.size + apoioCiclos.length,
+      totalLancadas: totalLancadas,
+      totalCorrecoes: totalCorrecoes,
+      totalApoio: apoioCiclos.length,
       totalPaletes: totalPaletes,
+      paletesPorModelo: paletesPorModelo,
+      viagens: viagensDetalhe,
       porMotorista: porMotorista,
       ambiguidades: ambiguidades,
       viagemIds: [...viagensMap.keys()],
