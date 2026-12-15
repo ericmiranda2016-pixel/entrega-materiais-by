@@ -696,7 +696,7 @@
   // fim do par +60 min nao amarra. Empate real nao amarra (fila
   // sinaliza em vez de chutar/creditar errado).
   // Retorna Map viagemId -> { viagem, par, distanciaMs }.
-  function amarrarDuplasMotorista(viagens, paresCiclos) {
+  function amarrarDuplasMotorista(viagens, paresCiclos, ciclosTodos) {
     var JANELA_DEPOIS = 60 * 60000;
     var EMPATE = 10 * 60000;
     var candidatos = [];
@@ -724,6 +724,31 @@
         if (fimMs === -Infinity) fimMs = inicioMs;
         if (inicioMs === null || inicioMs === undefined || fimMs === null || fimMs === undefined) return;
         if (v.horarioMs > fimMs + JANELA_DEPOIS) return;
+        // Lancamento antecipado nao pula ciclo interveniente
+        // (Eric 15/12, Frota 17): o lancamento normal das 15:01
+        // pertencia ao ciclo concluido as 15:53, mas a dupla
+        // futura (base+E2 das 17:25) roubava esse lancamento por
+        // nao haver limite inferior no antecipado, deixando o
+        // ciclo das 15:53 pendente e contando a dupla sobre o
+        // material errado. Se houve ciclo da mesma frota/
+        // motorista/turno/data entre o lancamento e o par, para
+        // o qual o lancamento tambem e candidato, ele casa com
+        // esse ciclo primeiro — a dupla espera lancamento proprio
+        // ou correcao manual, sem duplicar viagem/material.
+        var temCicloInterveniente = (ciclosTodos || []).some(function (c) {
+          if (!c || c.apoio || c.id === base.id || c.id === e2.id) return false;
+          if (normFrota(c.frota) !== normFrota(v.frota)) return false;
+          if (v.turno && c.turno && normTurn(v.turno) !== normTurn(c.turno)) return false;
+          if (v.dataRef && c.dataRef && v.dataRef !== c.dataRef) return false;
+          if (v.motorista && c.motorista &&
+              !motoristaCompativelVinculo(c.motorista, v.motorista)) return false;
+          var cInicio = c.inicioMs !== null && c.inicioMs !== undefined ? c.inicioMs : c.fimMs;
+          var cFim = c.fimMs !== null && c.fimMs !== undefined ? c.fimMs : c.inicioMs;
+          if (cInicio === null || cInicio === undefined ||
+              cFim === null || cFim === undefined) return false;
+          return cInicio < inicioMs && v.horarioMs <= cFim + JANELA_DEPOIS;
+        });
+        if (temCicloInterveniente) return;
         candidatos.push({
           viagem: v, par: par,
           distanciaMs: v.horarioMs < inicioMs
@@ -1189,7 +1214,7 @@
     // operador e sem falso pendente do ciclo E2.
     var duplasMotorista = amarrarDuplasMotorista(
       viagensConferiveis.filter(function (v) { return !viagensPreAmarradas.has(v.id); }),
-      paresCiclosDupla);
+      paresCiclosDupla, ciclosFiltro);
     duplasMotorista.forEach(function (lig) {
       viagensPreAmarradas.add(lig.viagem.id);
       [lig.par.base, lig.par.entrega2].forEach(function (ciclo, idx) {
@@ -2002,7 +2027,8 @@
       };
     });
     var duplasMotoristaResumo = amarrarDuplasMotorista(
-      viagensResumoAmarraveis, paresResumoDupla);
+      viagensResumoAmarraveis, paresResumoDupla,
+      Array.from(ciclosResumoPorId.values()));
     // Credito do motorista espera o ciclo (Eric 15/12): o
     // lancamento do operador conta viagem/material/paletes no
     // total na hora, mas so credita meta/ranking do motorista
