@@ -5075,19 +5075,67 @@ const DB = (() => {
         };
       }
 
-      // Finalizar material REMOVIDO (Eric 15/12): dava erro no
-      // banco e a funcao saiu do Estoque; encerramento de pendencia
-      // e so pelo Finalizar lote (Cockpit/relatorio geral). A lista
-      // antiga materiais_finalizados continua sendo LIDA (compat),
-      // mas nenhuma escrita nova/reabertura e aceita — inclusive
-      // replay de fila antiga, que falha visivel sem gravar nada.
+      // Finalizar material do turno ANTERIOR (Eric 15/12): volta
+      // so para material/lote herdado de outro turno; material do
+      // turno atual nao finaliza aqui (segue Finalizar lote no
+      // Cockpit). CAS corrigido, sem apagar dado: grava na lista
+      // materiais_finalizados e a leitura completa a saida ate a
+      // meta, fora de cobranca/divergencia. Reabrir desfaz.
       if (['finalizar_material', 'reabrir_material'].includes(payload.action)) {
-        const errRemovido = apiError(
-          'Finalizar material foi removido. Use Finalizar lote no Cockpit.',
-          'INVALID_INPUT'
+        assertPermission(
+          session, () => isLeader || isSupport || isAdmin || isEstoquista,
+          'Finalizar material do turno anterior e so para Lideranca, Suporte, Admin Geral ou Estoquista.'
         );
-        errRemovido.status = 400;
-        throw errRemovido;
+        const canonicoMat = window.Util.normalizarLote(
+          payload.Modelo_Base, assertTextoObrigatorio(payload.Nome_Lote, 'O lote')
+        );
+        if (!canonicoMat) throw apiError('Informe o modelo e o codigo do lote.', 'INVALID_INPUT');
+        const componenteMat = assertTextoObrigatorio(payload.Componente, 'O material');
+        const turnoAtualMat = assertTurnoDaSessao(session, payload.Turno);
+        const turnoOrigemMat = normalizeShiftForSql(payload.Turno_Origem);
+        if (!turnoOrigemMat || turnKey(turnoOrigemMat) === turnKey(turnoAtualMat)) {
+          const errAtual = apiError(
+            'Finalizar material e so para material herdado do turno anterior, nao do turno atual.',
+            'INVALID_INPUT'
+          );
+          errAtual.status = 400;
+          throw errAtual;
+        }
+        const resultadoMat = await atualizarConfigFrota('materiais_finalizados', [], (atualBruto) => {
+          const listaMat = window.Util.normalizarMateriaisFinalizados(
+            Array.isArray(atualBruto) ? atualBruto : []);
+          const existenteMat = listaMat.find((f) =>
+            window.Util.chaveComponenteLote(f.modelo, f.nome, f.componente) ===
+            window.Util.chaveComponenteLote(canonicoMat.modeloBase, canonicoMat.nome, componenteMat));
+          if (existenteMat && existenteMat.turnoOrigem &&
+              turnKey(existenteMat.turnoOrigem) === turnKey(turnoAtualMat)) {
+            throw apiError('Material do turno atual nao pode ser finalizado/reaberto por aqui.', 'INVALID_INPUT');
+          }
+          const r = payload.action === 'finalizar_material'
+            ? window.Util.mesclarMaterialFinalizado(listaMat, {
+              modelo: canonicoMat.modeloBase,
+              nome: canonicoMat.nome,
+              componente: componenteMat,
+              turno: turnoAtualMat,
+              turnoOrigem: turnoOrigemMat,
+              finalizadoPor: String(session.Nome || ''),
+              matriculaFinalizadoPor: String(session.Matricula || ''),
+              finalizadoEm: new Date().toISOString(),
+              saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0),
+              emEstoque: Number(payload.Em_Estoque) || 0
+            })
+            : window.Util.removerMaterialFinalizado(
+              listaMat, canonicoMat.modeloBase, canonicoMat.nome, componenteMat);
+          const mudou = payload.action === 'finalizar_material' ? r.adicionado : r.removido;
+          return { valor: r.lista.slice(-1000), gravar: Boolean(mudou), resultado: r };
+        });
+        return {
+          ok: true,
+          materiais_finalizados: resultadoMat.lista,
+          mensagem: payload.action === 'finalizar_material'
+            ? `Material do ${turnoOrigemMat} finalizado: ${canonicoMat.nome} · ${componenteMat}. Nao gera viagem nem cobranca.`
+            : `Material reaberto: ${canonicoMat.nome} · ${componenteMat}.`
+        };
       }
 
       if (['salvar_lote', 'criar_lote'].includes(payload.action)) {

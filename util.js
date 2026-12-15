@@ -2234,7 +2234,7 @@
     return { lista: filtrada, removido: filtrada.length !== atual.length };
   }
 
-  /* Material finalizado legado — leitura compativel (Eric 15/12; funcao removida do Estoque):
+  /* Material finalizado do turno anterior (Eric 15/12; so herdado, nunca do turno atual):
      igual finalizar lote, mas por lote+componente. Material que
      acabou de verdade nao fica cobrando recebimento, nao aparece
      como pendente/divergencia e nao aceita lancamento novo — e
@@ -2259,6 +2259,7 @@
         nome: canonico.nome,
         componente: componente,
         turno: String(f.turno || ''),
+        turnoOrigem: String(f.turnoOrigem || f.Turno_Origem || ''),
         finalizadoPor: String(f.finalizadoPor || ''),
         matriculaFinalizadoPor: String(f.matriculaFinalizadoPor || ''),
         finalizadoEm: String(f.finalizadoEm || ''),
