@@ -1239,12 +1239,8 @@
       <!-- ABA 4: CONFIGURAÇÕES E CADASTROS -->
       <section id="settingsView" class="screen admin-only" hidden>
         <article class="card admin-general-only" hidden>
-          <h2 class="card-title">Governança &amp; Espelho Planilha</h2>
+          <h2 class="card-title">Governança</h2>
           <form id="governanceForm" class="stack">
-            <label>
-              <span class="field-label">URL do Google Apps Script (Espelho)</span>
-              <input id="settingsApiUrl" class="control" type="url" placeholder="https://script.google.com/macros/s/.../exec">
-            </label>
             <label>
               <span class="field-label">Coordenador do Setor</span>
               <input id="settingsCoordinator" class="control" type="text" maxlength="80">
@@ -1570,7 +1566,7 @@
       });
     })();
   </script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous"></script>
   <script src="./db.js"></script>
   <script src="./dicionario-zh.js"></script>
   <script src="./relatorio-png.js"></script>

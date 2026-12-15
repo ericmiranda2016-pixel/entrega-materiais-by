@@ -2854,7 +2854,6 @@
   }
 
   function fillGovernanceForm(targetShift = null) {
-    el('settingsApiUrl').value = DB.getApiUrl();
     const shiftSelect = ensureGovernanceShiftSelector();
     const activeShiftKey = normalizeShiftLabel(
       targetShift || (shiftSelect && shiftSelect.value) || currentShift()
@@ -2891,8 +2890,6 @@
     const submitButton = event.submitter || null;
     if (submitButton) submitButton.disabled = true;
     try {
-      const currentUrl = DB.getApiUrl();
-      const requestedUrl = el('settingsApiUrl').value.trim();
       const shiftSelect = ensureGovernanceShiftSelector();
       const targetShift = normalizeShiftLabel(shiftSelect ? shiftSelect.value : currentShift());
 
@@ -2935,26 +2932,9 @@
       uiConfig.shifts = nextShifts;
       persistUiConfig();
 
-      if (requestedUrl !== currentUrl) {
-        try {
-          DB.setApiUrl(requestedUrl);
-        } catch (error) {
-          showToast(`Governança do ${targetShift} ${naFilaOffline ? 'na fila offline' : 'salva'}, mas a URL não foi atualizada: ${error.message}`, 6000);
-          refreshViews();
-          return;
-        }
-        showToast(requestedUrl
-          ? (naFilaOffline
-            ? `Governança do ${targetShift} na fila offline e URL atualizada.`
-            : `Governança do ${targetShift} e URL atualizadas.`)
-          : (naFilaOffline
-            ? `Governança do ${targetShift} na fila offline e espelho removido.`
-            : `Governança do ${targetShift} salva e espelho removido.`));
-      } else {
-        showToast(naFilaOffline
-          ? `Liderança do ${targetShift} salva na fila offline — envia ao reconectar.`
-          : `Liderança do ${targetShift} salva com sucesso.`);
-      }
+      showToast(naFilaOffline
+        ? `Liderança do ${targetShift} salva na fila offline — envia ao reconectar.`
+        : `Liderança do ${targetShift} salva com sucesso.`);
       refreshViews();
     } finally {
       if (submitButton) submitButton.disabled = false;

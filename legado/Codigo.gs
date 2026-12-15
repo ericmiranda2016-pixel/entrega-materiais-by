@@ -18,10 +18,13 @@ const MODEL_HEADERS = [
 const LOT_SHEET_NAME = 'Cadastro_Lista_Lotes';
 const LOT_HEADERS = ['ID_Lote','Nome_Lote','Modelo_Base','Turno_Vinculado','Ativo','Data_Criacao'];
 const SESSION_TTL_SECONDS = 21600;
+// Seed historico SEM credenciais reais: substitua os placeholders
+// localmente ao recriar a planilha. Se algum valor antigo ja foi
+// usado de verdade, rotacione o PIN (historico do Git nao apaga).
 const INITIAL_USERS = [
-  { Matricula: '1001', Nome: 'Eric Miranda', PIN: '1234', Perfil: 'ADMIN_GERAL', Turno_Vinculado: 'TODOS', Ativo: 'SIM' },
-  { Matricula: '1002', Nome: 'Daniela Menezes', PIN: '2026', Perfil: 'LIDER_TURNO', Turno_Vinculado: 'Turno B', Ativo: 'SIM' },
-  { Matricula: '1003', Nome: 'Operador Pátio', PIN: '0000', Perfil: 'OPERADOR', Turno_Vinculado: 'Turno B', Ativo: 'SIM' }
+  { Matricula: 'TROCAR_MATRICULA_1', Nome: 'Usuario inicial 1', PIN: 'TROCAR_PIN_1', Perfil: 'ADMIN_GERAL', Turno_Vinculado: 'Turno B', Ativo: 'NAO' },
+  { Matricula: 'TROCAR_MATRICULA_2', Nome: 'Usuario inicial 2', PIN: 'TROCAR_PIN_2', Perfil: 'LIDER_TURNO', Turno_Vinculado: 'Turno B', Ativo: 'NAO' },
+  { Matricula: 'TROCAR_MATRICULA_3', Nome: 'Usuario inicial 3', PIN: 'TROCAR_PIN_3', Perfil: 'OPERADOR', Turno_Vinculado: 'Turno B', Ativo: 'NAO' }
 ];
 const INITIAL_MODELS = [
   ['EQE','Aramados baixos',60,'Aramados altos',38,'Caixarias',135,233],

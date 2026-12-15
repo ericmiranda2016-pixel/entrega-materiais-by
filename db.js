@@ -11,8 +11,6 @@ const DB = (() => {
   // =========================================================================
   const SUPABASE_URL = 'https://nsyrvgmdkdhznexbsqwz.supabase.co';
   const SUPABASE_ANON_KEY = 'sb_publishable_5RdyvbPoKKpDgBMJEiNgcQ_bGxQ7yIz';
-  const DEFAULT_API_URL = '';
-  const LEGACY_DEAD_SCRIPT_ID = 'AKfycbxhdG44T6jX-f7_iH1xH28Q0lT-q0y8P1B-3l2gR9s2wK60';
 
   // Economia de Egress (Plano Free 5GB/mês): janela de leitura operacional em dias
   const DATA_WINDOW_DAYS_GESTAO = 3;
@@ -251,22 +249,21 @@ const DB = (() => {
     return realtimeConnected;
   }
 
+  // Espelho Apps Script REMOVIDO (pacote 7 auditoria): a URL era
+  // livre e o login enviava matricula+PIN para ela trocar por token
+  // -- qualquer deployment colheria a credencial. getApiUrl limpa
+  // a URL salva de versoes antigas; setApiUrl recusa reativar.
   function getApiUrl() {
-    const savedUrl = String(localStorage.getItem(CONFIG_KEY) || '').trim();
-    if (savedUrl && savedUrl.includes(LEGACY_DEAD_SCRIPT_ID)) {
-      localStorage.removeItem(CONFIG_KEY);
-      return DEFAULT_API_URL;
-    }
-    return savedUrl || DEFAULT_API_URL;
+    try { localStorage.removeItem(CONFIG_KEY); } catch (_) {}
+    return '';
   }
 
   function setApiUrl(url) {
     const value = String(url || '').trim();
-    if (!value) {
-      localStorage.removeItem(CONFIG_KEY);
-      return;
+    try { localStorage.removeItem(CONFIG_KEY); } catch (_) {}
+    if (value) {
+      throw apiError('Espelho Apps Script removido por seguranca: o PIN nao e enviado para URL externa.', 'FORBIDDEN');
     }
-    localStorage.setItem(CONFIG_KEY, value);
   }
 
   function readArray(key, fallback = []) {
@@ -968,7 +965,7 @@ const DB = (() => {
       ? 'TODOS'
       : normalizeTurn(source.Turno_Vinculado || user.Turno_Vinculado || source.Turno);
     const turn = normalizeTurn(source.Turno || (perfil === 'ADMIN_GERAL' ? 'Turno B' : perfil === 'COORDENADOR' ? 'Geral' : linkedTurn));
-    const { PIN: _pinSessao, pin: _pinSessao2, ...sourceSemPin } = source;
+    const { PIN: _pinSessao, pin: _pinSessao2, gasToken: _gasSessao, ...sourceSemPin } = source;
     const { PIN: _pinUser, pin: _pinUser2, ...userSemPin } = user;
     return {
       ...sourceSemPin,
@@ -1097,34 +1094,15 @@ const DB = (() => {
     return source.map(mapResourceRow);
   }
 
-  async function refreshGasTokenSilently(matricula, pin, turno) {
-    const url = getApiUrl();
-    if (!url || !navigator.onLine) return '';
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'login', Matricula: matricula, PIN: pin, Turno: turno }),
-        redirect: 'follow'
-      });
-      if (!response.ok) return '';
-      const result = await response.json();
-      if (result && result.token) {
-        const current = getSession();
-        if (current && current.Matricula === matricula) {
-          setSession({ ...current, gasToken: result.token });
-        }
-        return result.token;
-      }
-    } catch (_) {}
-    return '';
-  }
+  // Verificador de login offline (pacote 7 auditoria): guarda SO o
+  // usuario que logou online neste aparelho, sem PIN em texto claro.
+  // v2 = PBKDF2-HMAC-SHA256 (WebCrypto) com salt aleatorio de 16
+  // bytes e 120 mil iteracoes; PIN curto continua fraco por
+  // natureza, mas forca bruta no aparelho fica cara. Verificador
+  // v1 (cyrb53 iterado) ainda entra e e migrado para v2 no login.
+  // Correcao definitiva segue sendo autenticacao no servidor.
+  const OFFLINE_PIN_ITERATIONS = 120000;
 
-  // Verificador de login offline (item 7): guarda SÓ o usuário que
-  // logou online neste aparelho, sem PIN em texto claro. É um hash
-  // com salt (cyrb53 iterado) — PIN de 4 dígitos é fraco por natureza;
-  // o ganho é não expor PIN de todos nem o próprio em claro. A
-  // correção definitiva é autenticação no servidor (Supabase Auth/RLS).
   function offlinePinHash(salt, matricula, pin) {
     let h1 = 0xdeadbeef;
     let h2 = 0x41c6ce57;
@@ -1141,20 +1119,75 @@ const DB = (() => {
     return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
   }
 
-  function saveOfflineLoginVerifier(user, pin) {
+  function bytesToBase64(bytes) {
+    let bin = '';
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    return btoa(bin);
+  }
+
+  function base64ToBytes(text) {
+    const bin = atob(String(text || ''));
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  }
+
+  function constantTimeEqual(a, b) {
+    const x = String(a || '');
+    const y = String(b || '');
+    let diff = x.length ^ y.length;
+    const len = Math.max(x.length, y.length);
+    for (let i = 0; i < len; i++) {
+      diff |= (x.charCodeAt(i % Math.max(1, x.length)) || 0)
+        ^ (y.charCodeAt(i % Math.max(1, y.length)) || 0);
+    }
+    return diff === 0;
+  }
+
+  async function offlinePinHashV2(saltBase64, matricula, pin, iterations) {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw', enc.encode(`${matricula}|${pin}`), 'PBKDF2', false, ['deriveBits']
+    );
+    const bits = await crypto.subtle.deriveBits({
+      name: 'PBKDF2',
+      salt: base64ToBytes(saltBase64),
+      iterations: Math.max(10000, Number(iterations) || OFFLINE_PIN_ITERATIONS),
+      hash: 'SHA-256'
+    }, key, 256);
+    return bytesToBase64(new Uint8Array(bits));
+  }
+
+  async function saveOfflineLoginVerifier(user, pin) {
     try {
-      const salt = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-      localStorage.setItem(OFFLINE_LOGIN_KEY, JSON.stringify({
+      const base = {
         Matricula: user.Matricula,
         Nome: user.Nome,
         Perfil: user.Perfil,
         Turno_Vinculado: user.Turno_Vinculado,
         Ativo: user.Ativo,
-        salt,
-        pinHash: offlinePinHash(salt, user.Matricula, pin),
         atualizadoEm: new Date().toISOString()
-      }));
-    } catch (_) {}
+      };
+      if (window.crypto && crypto.subtle && crypto.getRandomValues) {
+        const salt = bytesToBase64(crypto.getRandomValues(new Uint8Array(16)));
+        localStorage.setItem(OFFLINE_LOGIN_KEY, JSON.stringify({
+          ...base,
+          v: 2,
+          algo: 'PBKDF2-HMAC-SHA256',
+          iterations: OFFLINE_PIN_ITERATIONS,
+          salt,
+          pinHash: await offlinePinHashV2(salt, user.Matricula, pin, OFFLINE_PIN_ITERATIONS)
+        }));
+      } else {
+        // Sem WebCrypto (contexto nao seguro): mantem v1 em vez de
+        // quebrar o login offline; migra sozinho no proximo login.
+        const salt = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+        localStorage.setItem(OFFLINE_LOGIN_KEY, JSON.stringify({
+          ...base, v: 1, salt,
+          pinHash: offlinePinHash(salt, user.Matricula, pin)
+        }));
+      }
+    } catch (err) {
+      try { console.warn('Verificador offline nao gravado:', err && err.message); } catch (_) {}
+    }
   }
 
   function readOfflineLoginVerifier() {
@@ -1164,19 +1197,34 @@ const DB = (() => {
     } catch (_) { return null; }
   }
 
-  function authenticateLocal(matricula, pin, turno) {
+  async function authenticateLocal(matricula, pin, turno) {
     const verifier = readOfflineLoginVerifier();
-    const matches = verifier
+    const identityOk = verifier
       && String(verifier.Ativo || 'SIM').toUpperCase() === 'SIM'
       && (!matricula
         ? String(verifier.Perfil || '').toUpperCase() === 'MOTORISTA'
-        : String(verifier.Matricula) === String(matricula))
-      && offlinePinHash(verifier.salt, verifier.Matricula, pin) === verifier.pinHash;
-    if (!matches) {
+        : String(verifier.Matricula) === String(matricula));
+    let pinOk = false;
+    if (identityOk) {
+      try {
+        pinOk = Number(verifier.v) >= 2
+          ? constantTimeEqual(
+              await offlinePinHashV2(verifier.salt, verifier.Matricula, pin, verifier.iterations),
+              verifier.pinHash)
+          : constantTimeEqual(
+              offlinePinHash(verifier.salt, verifier.Matricula, pin),
+              verifier.pinHash);
+      } catch (_) { pinOk = false; }
+    }
+    if (!identityOk || !pinOk) {
       throw apiError(
         'Sem internet e sem login anterior neste aparelho. Conecte-se para entrar a primeira vez.',
         'INVALID_CREDENTIALS'
       );
+    }
+    // Migra verificador v1 para PBKDF2 sem exigir novo login online.
+    if (!(Number(verifier.v) >= 2)) {
+      await saveOfflineLoginVerifier(mapUserRow(verifier), pin);
     }
     const local = mapUserRow(verifier);
     if (!ALLOWED_ROLES.includes(local.Perfil)) {
@@ -1262,10 +1310,7 @@ const DB = (() => {
       }
       const user = mapUserRow(data);
       const selectedTurn = ['ADMIN_GERAL', 'COORDENADOR'].includes(user.Perfil) ? turno : user.Turno_Vinculado;
-      saveOfflineLoginVerifier(user, pin);
-      if (getApiUrl()) {
-        refreshGasTokenSilently(user.Matricula, pin, selectedTurn);
-      }
+      await saveOfflineLoginVerifier(user, pin);
 
       return {
         token: `sb-${user.Matricula}-${Date.now()}`,
@@ -1287,35 +1332,9 @@ const DB = (() => {
     }
   }
 
-  // =========================================================================
-  // 4. ESPELHO OPCIONAL PARA GOOGLE SHEETS (SOMENTE SE CONFIGURADO)
-  // =========================================================================
-  async function mirrorToSheets(payload) {
-    const url = getApiUrl();
-    if (!url || !navigator.onLine) return false;
-    const session = getSession();
-    if (!session) return false;
-
-    // Sem PIN cacheado (item 7): o token do espelho só vem do login.
-    // Se expirar, o espelho pausa até o próximo login — nunca relê PIN.
-    const gasToken = session.gasToken || '';
-    if (!gasToken) return false;
-
-    const { PIN: _pinMirror, pin: _pinMirror2, ...payloadSemPin } = payload || {};
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ ...payloadSemPin, _sessionToken: gasToken, _queuedBy: session.Matricula }),
-        redirect: 'follow'
-      });
-      if (!response.ok) return false;
-      const result = await response.json();
-      if (result && result.ok !== false && result.status !== 'error') {
-        markSheetsSyncedInSupabase(payload);
-        return true;
-      }
-    } catch (_) {}
+  // Espelho Apps Script removido (pacote 7): chamadas antigas viram
+  // no-op para nao espalhar remocao por todos os fluxos de escrita.
+  async function mirrorToSheets() {
     return false;
   }
 
@@ -1895,12 +1914,9 @@ const DB = (() => {
     try {
       if (payload.action === 'test_connection') {
         await restRequest('usuarios?select=matricula&limit=1');
-        const mirrored = await mirrorToSheets({ action: 'test_connection' });
         return {
           ok: true,
-          message: mirrored
-            ? 'Supabase + Espelho Google Sheets conectados com sucesso!'
-            : 'Supabase conectado e sincronizado com sucesso!'
+          message: 'Supabase conectado e sincronizado com sucesso!'
         };
       }
 
