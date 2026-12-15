@@ -14,6 +14,8 @@ const RelatorioPng = (() => {
   const W = 1240;
   const MX = 28;
   const CW = W - 2 * MX;
+  const GAP = 14; // respiro único entre cartões/seções do Modelo B
+  const PAD = 18; // padding interno único dos cartões
   const SANS = '"IBM Plex Sans", "Microsoft YaHei", "Segoe UI", Arial, sans-serif';
   const MONO = '"IBM Plex Mono", "Microsoft YaHei", Consolas, monospace';
 
@@ -213,7 +215,7 @@ const RelatorioPng = (() => {
   // o miolo desses dois não muda.
   function header(c, data) {
     const p = c.p;
-    let y = 22;
+    let y = MX;
     c.rrect(MX, y, 74, 40, 11, p.orange);
     c.text(MX + 37, y + 8, 'BYD', fSans(24, 700), p.onOrange, 'ma');
     const x = MX + 88;
@@ -245,32 +247,31 @@ const RelatorioPng = (() => {
     const titleFont = fSans(titleSize, 700);
     const titleTxt = c.truncate(titulo, titleFont,
       turnoBadge ? titleMax - 14 - turnoW : titleMax);
-    c.text(x, y - 2 + (30 - titleSize) / 2, titleTxt, titleFont);
+    c.text(x, y + 3 + (30 - titleSize) / 2, titleTxt, titleFont);
     if (turnoBadge) {
       const bx = x + c.tw(titleTxt, titleFont) + 14;
-      c.rrect(bx, y + 1, turnoW, 34, 17, p.hierBg, p.hierBorder, 1);
-      c.text(bx + turnoW / 2, y + 9, turnoBadge, turnoFont, p.orangeText, 'ma');
+      c.rrect(bx, y + 3, turnoW, 34, 17, p.hierBg, p.hierBorder, 1);
+      c.text(bx + turnoW / 2, y + 11, turnoBadge, turnoFont, p.orangeText, 'ma');
     }
     const sub = `${tituloZh} · ${data.dataLinha || ''}`;
-    c.text(x, y + 36, c.truncate(sub, fSans(15), titleMax), fSans(15), p.muted);
+    c.text(x, y + 42, c.truncate(sub, fSans(15), titleMax), fSans(15), p.muted);
     const stampColor = data.carimboCor || p.orange;
-    c.rrect(sx, y + 3, bw, 36, 18, p.hierBg, stampColor, 1);
-    c.text(sx + bw / 2, y + 12, stampTxt, stampFont, stampColor, 'ma');
-    y += 66;
+    c.rrect(sx, y + 2, bw, 36, 18, p.hierBg, stampColor, 1);
+    c.text(sx + bw / 2, y + 11, stampTxt, stampFont, stampColor, 'ma');
+    y += 72;
     const papeis = Array.isArray(data.responsaveis) ? data.responsaveis : [];
     if (papeis.length) {
-      const h = 68;
+      const h = 66;
       c.rrect(MX, y, CW, h, 12, p.hierBg, p.hierBorder, 1);
       c.rrect(MX + 8, y + 10, 5, h - 20, 3, p.orange);
       const col = CW / papeis.length;
       papeis.forEach(([papel, papelZh, nome], i) => {
-        const cx = MX + 26 + i * col;
-        if (i) c.vline(cx - 18, y + 12, y + h - 12, p.hierBorder);
-        c.text(cx, y + 10, `${papel} /`, fSans(13, 700), p.orangeText);
-        c.text(cx + c.tw(`${papel} / `, fSans(13, 700)), y + 9, papelZh, fSans(13, 700), p.orangeText);
-        c.text(cx, y + 30, c.truncate(nome || '—', fSans(24, 700), col - 48), fSans(24, 700));
+        const cx = MX + i * col + 26;
+        if (i) c.vline(MX + i * col, y + 12, y + h - 12, p.hierBorder);
+        c.text(cx, y + 10, `${papel} / ${papelZh}`, fSans(13, 700), p.orangeText);
+        c.text(cx, y + 30, c.truncate(nome || '—', fSans(24, 700), col - 52), fSans(24, 700));
       });
-      y += h + 14;
+      y += h + GAP;
     }
     return y;
   }
@@ -308,7 +309,7 @@ const RelatorioPng = (() => {
   // Feito em laranja, meta/programado em azul.
   function kpiCards(c, y, d) {
     const p = c.p;
-    const gap = 12;
+    const gap = GAP;
     const colW = (CW - gap * 3) / 4;
     const h = 92;
     const frac = (i, label, feito, meta, pct) => {
@@ -322,7 +323,7 @@ const RelatorioPng = (() => {
       c.text(tx, y + 32, a, f1, p.orangeText); tx += c.tw(a, f1);
       c.text(tx, y + 32, ' / ', f1, p.faint); tx += c.tw(' / ', f1);
       c.text(tx, y + 32, b, f1, p.metaBlue);
-      c.bar(x + 18, y + h - 15, colW - 36, 7, pct, p.orange);
+      c.bar(x + PAD, y + h - 18, colW - 2 * PAD, 7, pct, p.orange);
     };
     frac(0, 'VIAGENS / META · 车次/目标', d.viagensFeitas, d.viagensMeta, d.pctViagens);
     frac(1, 'PALETES / PROGRAMADO · 托盘/计划', d.paletesEntregues, d.paletesProgramado, d.pctPaletesEntregues);
@@ -330,24 +331,24 @@ const RelatorioPng = (() => {
     c.rrect(x2, y, colW, h, 12, p.surface, p.border, 1);
     c.text(x2 + colW / 2, y + 12, 'VIAGENS / HORA · 车次/小时', fSans(13, 700), p.muted, 'ma');
     c.text(x2 + colW / 2, y + 32, d.viagensHoraTxt, fSans(36, 700), p.green, 'ma');
-    c.bar(x2 + 18, y + h - 15, colW - 36, 7, d.viagensHoraPct, p.green);
+    c.bar(x2 + PAD, y + h - 18, colW - 2 * PAD, 7, d.viagensHoraPct, p.green);
     const x3 = MX + 3 * (colW + gap);
     c.rrect(x3, y, colW, h, 12, p.surface, p.border, 1);
     c.text(x3 + colW / 2, y + 12, 'LOTES / 批次', fSans(13, 700), p.muted, 'ma');
     const half = colW / 2;
-    c.vline(x3 + half, y + 38, y + h - 12, p.border);
-    c.text(x3 + half / 2, y + 32, String(d.lotesConcluidos), fSans(34, 700), p.green, 'ma');
-    c.text(x3 + half / 2, y + h - 22, 'CONCLUÍDOS / 已完成', fSans(11, 700), p.green, 'ma');
-    c.text(x3 + half + half / 2, y + 32, String(d.lotesAFazer), fSans(34, 700), p.orangeText, 'ma');
-    c.text(x3 + half + half / 2, y + h - 22, 'A FAZER / 待完成', fSans(11, 700), p.orangeText, 'ma');
-    return y + h + 14;
+    c.vline(x3 + half, y + 36, y + h - 14, p.border);
+    c.text(x3 + half / 2, y + 32, String(d.lotesConcluidos), fSans(36, 700), p.green, 'ma');
+    c.text(x3 + half / 2, y + h - 24, 'CONCLUÍDOS / 已完成', fSans(10.5, 700), p.green, 'ma');
+    c.text(x3 + half + half / 2, y + 32, String(d.lotesAFazer), fSans(36, 700), p.orangeText, 'ma');
+    c.text(x3 + half + half / 2, y + h - 24, 'A FAZER / 待完成', fSans(10.5, 700), p.orangeText, 'ma');
+    return y + h + GAP;
   }
 
   // Meio em 3 colunas simétricas: motoristas (barra), viagens por
   // hora (barras + acumulado) e anel da meta de viagens.
   function middleSection(c, y, d) {
     const p = c.p;
-    const gap = 12;
+    const gap = GAP;
     const wDrivers = 388;
     const wRing = 292;
     const wHours = CW - wDrivers - wRing - gap * 2;
@@ -355,48 +356,62 @@ const RelatorioPng = (() => {
     const xH = MX + wDrivers + gap;
     const xR = MX + wDrivers + gap + wHours + gap;
     const drivers = d.drivers || [];
-    const rowH = 46;
-    const hDrivers = 52 + Math.max(1, drivers.length) * rowH + 12;
+    const rowH = 54;
+    const hDrivers = 48 + Math.max(1, drivers.length) * rowH - 8 + PAD;
     const h = Math.max(374, hDrivers);
     [ [xD, wDrivers], [xH, wHours], [xR, wRing] ].forEach(([x, w]) =>
       c.rrect(x, y, w, h, 12, p.surface, p.border, 1));
 
-    cardTitle(c, xD + 18, y + 14, 'MOTORISTAS', '/ 司机');
+    cardTitle(c, xD + PAD, y + 16, 'MOTORISTAS', '/ 司机');
     if (!drivers.length) {
-      c.text(xD + 18, y + 52, 'Nenhum motorista assumiu frota.', fSans(15), p.muted);
-      c.text(xD + 18, y + 76, '本班暂无司机接车。', fSans(14), p.faint);
+      c.text(xD + PAD, y + 52, 'Nenhum motorista assumiu frota.', fSans(15), p.muted);
+      c.text(xD + PAD, y + 76, '本班暂无司机接车。', fSans(14), p.faint);
     }
     const maxViagens = Math.max(1, ...drivers.map((r) => r.viagensNum || 0));
     drivers.forEach((r, i) => {
       const ry = y + 48 + i * rowH;
-      const info = `${r.viagensNum} viagens · ${r.paletes} pal. · ${r.horas}`;
-      const infoW = c.tw(info, fSans(11.5));
-      const nome = c.truncate(r.nome, fSans(12.5, 700), wDrivers - 36 - infoW - 14);
-      c.text(xD + 18, ry, nome, fSans(12.5, 700));
-      if (r.cicloAlerta) {
-        c.text(xD + 18 + c.tw(nome, fSans(12.5, 700)) + 8, ry, `ciclo ${r.ciclo}`,
-          fSans(12, 700), p.red);
+      // Viagens em destaque (Eric 14/12): número laranja à direita +
+      // barra mais grossa; paletes por motorista fora (o total segue
+      // no KPI). Abaixo do nome, horas no turno discretas e tempo de
+      // ciclo um pouco em destaque (negrito; vermelho só no alerta),
+      // para a leitura do motorista ficar clara sem competir.
+      const rightX = xD + wDrivers - PAD;
+      const label = 'viagens';
+      const labelW = c.tw(label, fSans(12, 700));
+      const num = String(r.viagensNum || 0);
+      const numW = c.tw(num, fSans(25, 700));
+      const nomeMax = wDrivers - 2 * PAD - numW - labelW - 26;
+      const nome = c.truncate(r.nome, fSans(14, 700), nomeMax);
+      c.text(xD + PAD, ry, nome, fSans(14, 700));
+      let infoX = xD + PAD;
+      if (r.horas) {
+        const horasTxt = `${r.horas} no turno · `;
+        c.text(infoX, ry + 20, horasTxt, fSans(12.5), p.muted);
+        infoX += c.tw(horasTxt, fSans(12.5));
       }
-      c.text(xD + wDrivers - 18, ry + 1, info, fSans(11.5), p.muted, 'ra');
-      c.bar(xD + 18, ry + 22, wDrivers - 36, 7, (r.viagensNum || 0) / maxViagens, p.orange);
+      c.text(infoX, ry + 19, `ciclo ${r.ciclo || '—'}`,
+        fSans(13, 700), r.cicloAlerta ? p.red : p.text);
+      c.text(rightX - labelW - 8, ry - 2, num, fSans(25, 700), p.orangeText, 'ra');
+      c.text(rightX, ry + 12, label, fSans(12, 700), p.muted, 'ra');
+      c.bar(xD + PAD, ry + 38, wDrivers - 2 * PAD, 8, (r.viagensNum || 0) / maxViagens, p.orange);
     });
 
-    cardTitle(c, xH + 18, y + 14, 'VIAGENS POR HORA', '/ 按小时车次');
+    cardTitle(c, xH + PAD, y + 16, 'VIAGENS POR HORA', '/ 按小时车次');
     const hours = d.hours || [];
     if (hours.length) {
       const last = hours[hours.length - 1];
-      c.text(xH + wHours - 18, y + 16, `últ. hora: ${last.label} · ${last.valor}/h`,
+      c.text(xH + wHours - PAD, y + 18, `últ. hora: ${last.label} · ${last.valor}/h`,
         fSans(12), p.muted, 'ra');
     }
-    c.rrect(xH + 18, y + 44, 14, 14, 4, p.orange);
-    c.text(xH + 40, y + 43, 'quantidade/hora', fSans(13), p.muted);
+    c.rrect(xH + PAD, y + 46, 14, 14, 4, p.orange);
+    c.text(xH + PAD + 22, y + 45, 'quantidade/hora', fSans(13), p.muted);
     const legW = c.tw('quantidade/hora', fSans(13));
-    c.dot(xH + 58 + legW, y + 51, 7, p.amber);
-    c.text(xH + 72 + legW, y + 43, 'acumulado', fSans(13), p.muted);
+    c.dot(xH + PAD + 40 + legW, y + 53, 7, p.amber);
+    c.text(xH + PAD + 54 + legW, y + 45, 'acumulado', fSans(13), p.muted);
     const chartX = xH + 34;
     const chartW = wHours - 68;
-    const base = y + h - 44;
-    const top = y + 96;
+    const base = y + h - 42;
+    const top = y + 84;
     if (!hours.length) {
       c.text(chartX, top + 24, 'Sem viagens registradas.', fSans(15), p.muted);
       c.text(chartX, top + 48, '暂无车次记录。', fSans(14), p.faint);
@@ -425,52 +440,52 @@ const RelatorioPng = (() => {
       });
     }
 
-    c.text(xR + wRing / 2, y + 14, 'CUMPRIMENTO DA META', fSans(16, 700), p.text, 'ma');
-    c.text(xR + wRing / 2, y + 38, '目标完成情况', fSans(13), p.muted, 'ma');
+    c.text(xR + wRing / 2, y + 16, 'CUMPRIMENTO DA META', fSans(16, 700), p.text, 'ma');
+    c.text(xR + wRing / 2, y + 40, '目标完成情况', fSans(13), p.muted, 'ma');
     const cx = xR + wRing / 2;
-    const cy = y + 66 + (h - 150) / 2;
-    const r = Math.min(92, (h - 180) / 2);
+    const cy = y + 68 + (h - 152) / 2;
+    const r = Math.min(100, (h - 184) / 2);
     c.ring(cx, cy, r, d.pctViagens, p.orange, 26);
     c.text(cx, cy - 26, `${Math.round((d.pctViagens || 0) * 100)}%`, fSans(44, 700), p.text, 'ma');
-    c.text(cx, y + h - 62, `${d.viagensFeitas} / ${d.viagensMeta} viagens`, fSans(16, 700), p.text, 'ma');
-    c.text(cx, y + h - 38, `paletes enviados: ${d.paletesEntregues}`, fSans(13), p.muted, 'ma');
-    return y + h + 14;
+    c.text(cx, y + h - 58, `${d.viagensFeitas} / ${d.viagensMeta} viagens`, fSans(16, 700), p.text, 'ma');
+    c.text(cx, y + h - 34, `paletes enviados: ${d.paletesEntregues}`, fSans(13), p.muted, 'ma');
+    return y + h + GAP;
   }
 
   // Lotes em tabela: status por lote, sem repetir a contagem
   // concluídos/a fazer acima da tabela (já está no KPI).
   function lotsTable(c, y, rows) {
     const p = c.p;
-    const rowH = 37;
-    const h = 80 + Math.max(1, rows.length) * rowH + 10;
+    const rowH = 38;
+    const h = 78 + Math.max(1, rows.length) * rowH - 5 + PAD;
     c.rrect(MX, y, CW, h, 12, p.surface, p.border, 1);
-    cardTitle(c, MX + 18, y + 14, 'LOTES DO TURNO', '/ 批次明细');
+    cardTitle(c, MX + PAD, y + 16, 'LOTES DO TURNO', '/ 批次明细');
     const cols = [
-      ['LOTE', MX + 18, 'la'], ['MODELO', MX + 248, 'la'],
+      ['LOTE', MX + PAD, 'la'], ['MODELO', MX + 248, 'la'],
       ['PISO / META', MX + 392, 'la'], ['FALTA', MX + 532, 'la'],
       ['STATUS', MX + 650, 'ma'], ['PROGRESSO', MX + 828, 'la']
     ];
-    cols.forEach(([label, x, anch]) => c.text(x, y + 46, label, fSans(12, 700), p.faint, anch));
-    c.line(MX + 18, y + 68, W - MX - 18, p.border);
+    cols.forEach(([label, x, anch]) => c.text(x, y + 48, label, fSans(12, 700), p.faint, anch));
+    c.line(MX + PAD, y + 70, W - MX - PAD, p.border);
     if (!rows.length) {
-      c.text(MX + 18, y + 82, 'Nenhum lote no filtro selecionado. · 所选条件下暂无批次。',
+      c.text(MX + PAD, y + 86, 'Nenhum lote no filtro selecionado. · 所选条件下暂无批次。',
         fSans(15), p.muted);
     }
     rows.forEach((r, i) => {
-      const ry = y + 76 + i * rowH;
+      const ry = y + 78 + i * rowH;
       const done = r.isDone || r.finalizado;
-      c.text(MX + 18, ry + 6, c.truncate(r.label, fSans(16, 700), 216), fSans(16, 700));
-      c.text(MX + 248, ry + 7, r.model, fSans(15), p.muted);
-      c.text(MX + 392, ry + 7, `${r.enviado}/${r.meta}`, fSans(15), p.text);
-      c.text(MX + 532, ry + 7, String(r.saldo), fSans(15, 700), r.saldo ? p.orangeText : p.green);
+      c.text(MX + PAD, ry + 8, c.truncate(r.label, fSans(16, 700), 216), fSans(16, 700));
+      c.text(MX + 248, ry + 8, r.model, fSans(15), p.muted);
+      c.text(MX + 392, ry + 8, `${r.enviado}/${r.meta}`, fSans(15), p.text);
+      c.text(MX + 532, ry + 8, String(r.saldo), fSans(15, 700), r.saldo ? p.orangeText : p.green);
       const status = done ? 'FINALIZADO' : (r.enviado > 0 ? 'ANDAMENTO' : 'PENDENTE');
-      c.rrect(MX + 574, ry + 3, 152, 27, 14, done ? p.doneBg : p.doingBg);
-      c.text(MX + 650, ry + 9, status, fSans(12, 700), done ? p.green : p.orangeText, 'ma');
-      c.text(MX + 828, ry + 7, r.pctTxt, fSans(15, 700), done ? p.green : p.orangeText);
-      c.bar(MX + 892, ry + 13, W - MX - 18 - (MX + 892), 8, r.pct, done ? p.green : p.orange);
-      if (i < rows.length - 1) c.line(MX + 18, ry + rowH - 3, W - MX - 18, p.border);
+      c.rrect(MX + 574, ry + 5, 152, 28, 14, done ? p.doneBg : p.doingBg);
+      c.text(MX + 650, ry + 12, status, fSans(12, 700), done ? p.green : p.orangeText, 'ma');
+      c.text(MX + 828, ry + 8, r.pctTxt, fSans(15, 700), done ? p.green : p.orangeText);
+      c.bar(MX + 892, ry + 15, W - MX - PAD - (MX + 892), 8, r.pct, done ? p.green : p.orange);
+      if (i < rows.length - 1) c.line(MX + PAD, ry + rowH - 1, W - MX - PAD, p.border);
     });
-    return y + h + 14;
+    return y + h + GAP;
   }
 
   function avariasCard(c, y, rows) {
@@ -485,7 +500,7 @@ const RelatorioPng = (() => {
     });
     const h = 64 + blocks.reduce((s, b) => s + b.h, 0) + 12;
     c.rrect(MX, y, CW, h, 12, p.surface, p.border, 1);
-    cardTitle(c, MX + 18, y + 14, 'AVARIAS DO TURNO', '/ 本班损坏记录');
+    cardTitle(c, MX + PAD, y + 16, 'AVARIAS DO TURNO', '/ 本班损坏记录');
     let ty = y + 58;
     blocks.forEach((b) => {
       c.text(MX + 22, ty, c.truncate(b.titulo, fSans(17, 700), CW - 44), fSans(17, 700), p.red);
@@ -494,47 +509,47 @@ const RelatorioPng = (() => {
       b.zhLines.forEach((ln) => { c.text(MX + 22, ty, ln, fSans(15), p.muted); ty += 22; });
       ty += 2;
     });
-    return y + h + 18;
+    return y + h + GAP;
   }
 
   // Observações curtas + complemento em metades iguais. Atraso cita
   // frota/tempo, nunca o motorista (privacidade, Eric 14/12).
   function bottomCards(c, y, items, editable) {
     const p = c.p;
-    const gap = 12;
+    const gap = GAP;
     const half = (CW - gap) / 2;
-    const innerW = half - 36;
+    const innerW = half - 2 * PAD;
     const obsBlocks = (items || []).slice(0, 5).map((it) => ({
       lines: c.wrap(`• ${it.texto}`, fSans(14), innerW),
       zhLines: it.textoZh ? c.wrap(it.textoZh, fSans(12), innerW) : []
     }));
-    const obsH = 50 + (obsBlocks.length
+    const obsH = 48 + (obsBlocks.length
       ? obsBlocks.reduce((s, b) => s + b.lines.length * 20 + b.zhLines.length * 17 + 6, 0)
-      : 42) + 10;
+      : 42) + PAD;
     const texto = (editable && editable.texto) || '';
     const compLines = texto ? c.wrap(texto, fSans(14), innerW) : [];
     const compZh = texto && editable.textoZh ? c.wrap(editable.textoZh, fSans(12), innerW) : [];
-    const compH = 50 + (texto
+    const compH = 48 + (texto
       ? compLines.length * 21 + (compZh.length ? 5 + compZh.length * 18 : 0) +
         (editable.autor ? 22 : 0)
-      : 42) + 10;
-    const h = Math.max(122, obsH, compH);
+      : 42) + PAD;
+    const h = Math.max(128, obsH, compH);
     c.rrect(MX, y, half, h, 12, p.surface, p.border, 1);
     c.rrect(MX + half + gap, y, half, h, 12, p.surface, p.border, 1);
-    cardTitle(c, MX + 18, y + 14, 'OBSERVAÇÕES', '/ 备注');
-    cardTitle(c, MX + half + gap + 18, y + 14, 'COMPLEMENTO DA LIDERANÇA', '/ 补充');
-    let ty = y + 46;
+    cardTitle(c, MX + PAD, y + 16, 'OBSERVAÇÕES', '/ 备注');
+    cardTitle(c, MX + half + gap + PAD, y + 16, 'COMPLEMENTO DA LIDERANÇA', '/ 补充');
+    let ty = y + 48;
     if (!obsBlocks.length) {
-      c.text(MX + 18, ty, 'Sem observações automáticas neste turno.', fSans(14), p.muted);
-      c.text(MX + 18, ty + 21, '本班暂无自动记录的备注。', fSans(13), p.faint);
+      c.text(MX + PAD, ty, 'Sem observações automáticas neste turno.', fSans(14), p.muted);
+      c.text(MX + PAD, ty + 21, '本班暂无自动记录的备注。', fSans(13), p.faint);
     }
     obsBlocks.forEach((b) => {
-      b.lines.forEach((ln) => { c.text(MX + 18, ty, ln, fSans(14)); ty += 20; });
-      b.zhLines.forEach((ln) => { c.text(MX + 18, ty, ln, fSans(12), p.muted); ty += 17; });
+      b.lines.forEach((ln) => { c.text(MX + PAD, ty, ln, fSans(14)); ty += 20; });
+      b.zhLines.forEach((ln) => { c.text(MX + PAD, ty, ln, fSans(12), p.muted); ty += 17; });
       ty += 6;
     });
-    const cx = MX + half + gap + 18;
-    let cy = y + 46;
+    const cx = MX + half + gap + PAD;
+    let cy = y + 48;
     if (!texto) {
       c.text(cx, cy, 'Sem complemento registrado neste turno.', fSans(14), p.faint);
       c.text(cx, cy + 21, '本班暂未填写补充备注。', fSans(13), p.faint);
@@ -548,7 +563,7 @@ const RelatorioPng = (() => {
         c.text(cx, y + h - 28, c.truncate(editable.autor, fSans(12), innerW), fSans(12), p.faint);
       }
     }
-    return y + h + 14;
+    return y + h + GAP;
   }
 
   function footer(c, y, lines) {
@@ -558,7 +573,7 @@ const RelatorioPng = (() => {
       c.text(W - MX, y, zh, fSans(12), p.faint, 'ra');
       y += 20;
     });
-    return y + 14;
+    return y + 8; // margem inferior = MX, igual à do topo
   }
 
   function drawGeneral(c, d) {
