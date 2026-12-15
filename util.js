@@ -663,6 +663,18 @@
         inicioMs: inicioMs, fimMs: fimMs, bruto: c
       };
     });
+    // Replay/cache pode trazer o mesmo ciclo com IDs diferentes.
+    // Identidade semantica completa evita pendencia duplicada sem
+    // juntar viagens reais em horarios diferentes.
+    var ciclosSemanticosVistos = new Set();
+    ciclosFiltro = ciclosFiltro.filter(function (c) {
+      var chave = [c.frota, normNomeChave(c.motorista), c.turno, c.dataRef,
+        c.status, c.inicioMs, c.fimMs, normNomeChave(c.origem),
+        normNomeChave(c.destino), c.apoio ? 'APOIO' : ''].join('|');
+      if (ciclosSemanticosVistos.has(chave)) return false;
+      ciclosSemanticosVistos.add(chave);
+      return true;
+    });
 
     var pares = [];
     var divergencias = [];
@@ -1152,6 +1164,17 @@
         return;
       }
       pendencias.push(pendenciaCiclo(c));
+    });
+    var pendenciasVistas = new Set();
+    pendencias = pendencias.filter(function (pend) {
+      var chave = pend.tipo === 'ciclo_sem_lancamento'
+        ? [pend.tipo, pend.frota, normNomeChave(pend.motorista), pend.turno,
+           pend.dataRef, pend.statusCiclo, pend.inicioMs, pend.fimMs,
+           normNomeChave(pend.origem), normNomeChave(pend.destino)].join('|')
+        : pend.chave;
+      if (pendenciasVistas.has(chave)) return false;
+      pendenciasVistas.add(chave);
+      return true;
     });
     pendencias.sort(function (a, b) { return (a.horarioMs || 0) - (b.horarioMs || 0); });
 

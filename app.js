@@ -890,20 +890,21 @@
     const drivers = allowedResourcesForShift('MOTORISTA', shift);
     const fleets = allowedResourcesForShift('FROTA', shift);
 
-    const prevDriver = el('driverInput').value;
-    const prevFleet = el('fleetInput').value;
+    const driverSelect = el('driverInput');
+    const fleetSelect = el('fleetInput');
+    if (!driverSelect || !fleetSelect) return;
+    const prevDriver = driverSelect.value;
+    const prevFleet = fleetSelect.value;
 
     const formatOptionLabel = (item) =>
       shift === 'Geral' ? `${item.Nome} (${item.Turno_Vinculado})` : item.Nome;
 
-    const driverSelect = el('driverInput');
     driverSelect.replaceChildren(
       new Option(drivers.length ? 'Selecione o motorista...' : `Nenhum motorista ativo no ${shift}`, ''),
       ...drivers.map((item) => new Option(formatOptionLabel(item), item.Nome))
     );
     if (drivers.some((d) => d.Nome === prevDriver)) driverSelect.value = prevDriver;
 
-    const fleetSelect = el('fleetInput');
     fleetSelect.replaceChildren(
       new Option(fleets.length ? 'Selecione a frota...' : `Nenhuma frota ativa no ${shift}`, ''),
       ...fleets.map((item) => new Option(formatOptionLabel(item), item.Nome))
@@ -922,20 +923,21 @@
   }
 
   function renderResourceChips(containerId, items, selectId) {
-    const container = el(containerId);
+    const chipsHost = el(containerId);
     const select = el(selectId);
-    container.innerHTML = items.map((item) =>
+    if (!chipsHost || !select) return;
+    chipsHost.innerHTML = items.map((item) =>
       `<button class="chip${select.value === item.Nome ? ' selected' : ''}" type="button" data-choice="${escapeHtml(item.Nome)}">${escapeHtml(item.Nome)}</button>`
     ).join('');
-    container.onclick = (event) => {
+    chipsHost.onclick = (event) => {
       const button = event.target.closest('[data-choice]');
       if (!button) return;
       select.value = button.dataset.choice;
-      container.querySelectorAll('.chip').forEach((chip) => chip.classList.toggle('selected', chip === button));
+      chipsHost.querySelectorAll('.chip').forEach((chip) => chip.classList.toggle('selected', chip === button));
       persistTripDraft();
     };
     select.onchange = () => {
-      container.querySelectorAll('.chip').forEach((chip) =>
+      chipsHost.querySelectorAll('.chip').forEach((chip) =>
         chip.classList.toggle('selected', chip.dataset.choice === select.value)
       );
       persistTripDraft();
