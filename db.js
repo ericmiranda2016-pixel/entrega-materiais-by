@@ -1259,6 +1259,45 @@ const DB = (() => {
     return false;
   }
 
+  // Caso Angelo Jose (14/12 21:52): sessao com nome curto
+  // ("Angelo Jose"), frota travada para ele, mas o ciclo gravado
+  // com nome completo e matricula que nao bate com a da sessao
+  // (ausente ou de cadastro duplicado) — avancar_etapa_frota so
+  // olhava a matricula do ciclo e respondia "pertence a outro
+  // motorista". Sem afrouxar: matricula igual libera direto;
+  // sem ela, so libera se o nome da sessao for o comeco exato
+  // (token a token) do nome completo do ciclo/frota E esse
+  // nome completo for o UNICO do registro do turno com esse
+  // comeco (homonimo completo diferente bloqueia). Quem chama
+  // ainda exige a frota travada para o motorista da sessao.
+  function nomeEhComecoDe(nomeCurto, nomeCompleto) {
+    const curto = canonNomeMotorista(nomeCurto).split(' ').filter(Boolean);
+    const completo = canonNomeMotorista(nomeCompleto).split(' ').filter(Boolean);
+    if (!curto.length || curto.length > completo.length) return false;
+    return curto.every((token, i) => token === completo[i]);
+  }
+  function nomeCurtoLinkadoUnico(motoristaNome, nomeCompletoAlvo, registroNomes) {
+    const alvo = canonNomeMotorista(nomeCompletoAlvo);
+    if (!alvo || !nomeEhComecoDe(motoristaNome, alvo)) return false;
+    const candidatos = [...new Set((registroNomes || [])
+      .map((n) => canonNomeMotorista(n))
+      .filter((n) => n && nomeEhComecoDe(motoristaNome, n)))];
+    // Variantes curtas do mesmo nome ("ANGELO", "ANGELO JOSE")
+    // nao sao homonimos: so contam os nomes maximais, que nao
+    // sao comeco de outro candidato.
+    const maximais = candidatos.filter((n) =>
+      !candidatos.some((outro) => outro !== n && nomeEhComecoDe(n, outro)));
+    return maximais.length === 1 && maximais[0] === alvo;
+  }
+  function isSameCycleDriver(ciclo, frotaRow, motoristaNome, matricula, registroNomes) {
+    if (!ciclo) return false;
+    const cicloMat = canonMatricula(ciclo.matricula);
+    const mat = canonMatricula(matricula);
+    if (cicloMat && mat && cicloMat === mat) return true;
+    const registro = [...(registroNomes || []), ciclo.motorista, frotaRow?.motorista_atual];
+    return nomeCurtoLinkadoUnico(motoristaNome, ciclo.motorista, registro);
+  }
+
   function isFrotaOccupiedByOther(frotaRow, motoristaNome, matricula) {
     if (!frotaRow) return false;
     const status = String(frotaRow.status || 'AGUARDANDO_TURNO').trim().toUpperCase();
@@ -1886,12 +1925,40 @@ const DB = (() => {
         if (String(ciclo.frota || '').toUpperCase() !== frota) {
           throw apiError('Esta viagem pertence a outra frota.', 'FORBIDDEN');
         }
-        if (String(ciclo.matricula || '') && canonMatricula(ciclo.matricula) !== canonMatricula(matricula)) {
-          throw apiError('Esta viagem pertence a outro motorista.', 'FORBIDDEN');
-        }
         const current = await fetchFrotaAtual(frota);
         if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
-        if (!isSameDriverRecord(current, motorista, matricula)) {
+        // Matricula do ciclo igual libera direto. Sem ela (ausente
+        // ou divergente da sessao de nome curto, caso Angelo Jose
+        // 21:52), so o link unico nome curto -> nome completo do
+        // ciclo/frota libera, conferido contra o registro de
+        // motoristas do turno (patio + recursos + ciclos em
+        // curso): homonimo completo diferente bloqueia.
+        let registroNomes = [];
+        const matriculaBate = Boolean(canonMatricula(ciclo.matricula))
+          && canonMatricula(ciclo.matricula) === canonMatricula(matricula);
+        if (!matriculaBate) {
+          const [patioRows, recursoRows, cicloCursoRows] = await Promise.all([
+            restRequest('frotas_patio?select=motorista_atual,turno_atual').catch(() => []),
+            restRequest('recursos_turno?select=nome,turno_vinculado&tipo=eq.MOTORISTA&ativo=eq.SIM').catch(() => []),
+            restRequest('ciclos_viagens?select=motorista,turno&status=eq.EM_CURSO').catch(() => [])
+          ]);
+          const mesmoTurno = (t) => !t || ['ALL', 'TODOS', 'GERAL'].includes(turnKey(t)) || turnKey(t) === turnKey(turno);
+          registroNomes = [
+            ...(Array.isArray(patioRows) ? patioRows : [])
+              .filter((r) => mesmoTurno(r.turno_atual)).map((r) => r.motorista_atual),
+            ...(Array.isArray(recursoRows) ? recursoRows : [])
+              .filter((r) => mesmoTurno(r.turno_vinculado)).map((r) => r.nome),
+            ...(Array.isArray(cicloCursoRows) ? cicloCursoRows : [])
+              .filter((r) => mesmoTurno(r.turno)).map((r) => r.motorista)
+          ];
+        }
+        if (!isSameCycleDriver(ciclo, current, motorista, matricula, registroNomes)) {
+          throw apiError('Esta viagem pertence a outro motorista.', 'FORBIDDEN');
+        }
+        const souTitularFrota = isSameDriverRecord(current, motorista, matricula)
+          || nomeCurtoLinkadoUnico(motorista, current.motorista_atual,
+            [...registroNomes, ciclo.motorista, current.motorista_atual]);
+        if (!souTitularFrota) {
           throw apiError(
             `Frota bloqueada! Em condução por ${current.motorista_atual || 'outro motorista'}.`,
             'FORBIDDEN'
