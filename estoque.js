@@ -136,15 +136,45 @@ window.Estoque = (() => {
     return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ESTOQUISTA'].includes(role);
   }
   // Herdado = origem conhecida diferente do turno ativo: vinculo
-  // do lote ou ultima movimentacao (entrada/lancamento) de outro
-  // turno. Lote do turno atual nao mostra o botao.
+  // do lote ou PRIMEIRA movimentacao (entrada/lancamento) de
+  // outro turno. Olhar a ultima movimentacao fazia o botao sumir
+  // assim que o turno atual movimentava o lote herdado (Eric
+  // 15/12 18:21). Lote nascido no turno atual nao mostra o botao.
   function turnoOrigemHerdado(lot) {
     if (!lot) return '';
-    const atual = normTurn(getActiveShift());
-    const vinculado = normTurn(lot.Turno_Vinculado);
-    if (vinculado !== 'ALL' && vinculado !== atual) return vinculado;
-    const ultimo = detectLastTurnForLot(lot);
-    return ultimo !== 'ALL' && ultimo !== atual && ultimo !== 'Turno Anterior' ? ultimo : '';
+    const chave = window.Util.chaveLote(lot.Modelo_Base, lot.Nome_Lote);
+    const movimentos = []
+      .concat(getEntradas().filter((e) =>
+        String(e.Status || '').toUpperCase() !== 'ESTORNADO'
+        && window.Util.chaveLote(e.Modelo_Base, e.Nome_Lote) === chave)
+        .map((e) => ({ turno: e.Turno, dataHora: e.DataHora })))
+      .concat(getRecords().filter((r) =>
+        String(r.Status || '').toUpperCase() !== 'ESTORNADO'
+        && window.Util.chaveLote(r.Modelo_Base, r.Nome_Lote) === chave)
+        .map((r) => ({ turno: r.Turno, dataHora: r.DataHora })));
+    return window.Util.turnoOrigemHerdadoLote(lot, movimentos, getActiveShift());
+  }
+  // Todos os lotes herdados em aberto (nao so o selecionado no
+  // passo 1): o card de finalizar material tem que aparecer
+  // mesmo se o lote selecionado for do turno atual.
+  function lotesHerdadosParaMaterial() {
+    if (!canFinalizarMaterialAnterior()) return [];
+    const models = getModels();
+    return getActiveLots()
+      .filter((lot) => !loteFinalizado(lot.Modelo_Base, lot.Nome_Lote))
+      .map((lot) => {
+        const origem = turnoOrigemHerdado(lot);
+        if (!origem) return null;
+        const model = models.find((m) => mesmoModelo(m.Modelo_Base, lot.Modelo_Base));
+        if (!model || !Array.isArray(model.Componentes) || !model.Componentes.length) return null;
+        return {
+          lot,
+          origem,
+          componentes: model.Componentes.map((c) =>
+            getComponentMetrics(lot.Modelo_Base, lot.Nome_Lote, c))
+        };
+      })
+      .filter(Boolean);
   }
   let finalizarMaterialBusy = false;
   async function handleFinalizarMaterialAnterior(btn) {
@@ -240,7 +270,10 @@ window.Estoque = (() => {
   function getComponentMetrics(modelo, lote, compCatalog) {
     const saldo = findSaldo(modelo, lote, compCatalog.Nome);
     const meta = Number(compCatalog.Meta) || 0;
-    const finalizado = materialFinalizado(modelo, lote, compCatalog.Nome);
+    // Lote finalizado completa o progresso de todos os
+    // componentes ate a meta (100%), igual material finalizado.
+    const finalizado = materialFinalizado(modelo, lote, compCatalog.Nome)
+      || loteFinalizado(modelo, lote);
     // Finalizado completa saida ate a meta na leitura (sem viagem/
     // lancamento); recebido acompanha, em estoque/falta nao
     // negativam. Reabrir volta aos numeros reais abaixo.
@@ -1425,7 +1458,7 @@ window.Estoque = (() => {
     const avulsoPool = getAvulsoPool();
     const handoverLots = getHandoverSummary();
     const currentShift = getActiveShift();
-    const turnoOrigemSelecionado = !isAvulso && selectedLot ? turnoOrigemHerdado(selectedLot) : '';
+    const lotesHerdados = lotesHerdadosParaMaterial();
     const materiaisAnterioresFinalizados = materiaisFinalizados().filter((f) => f.turnoOrigem && normTurn(f.turnoOrigem) !== normTurn(currentShift));
     const lock = getLockedShiftInfo();
     const todayStr = operationalDateStr(currentShift);
@@ -1593,25 +1626,27 @@ window.Estoque = (() => {
         </div>
       </article>
 
-      ${!isAvulso && selectedLot && compList.length && turnoOrigemSelecionado && canFinalizarMaterialAnterior() ? `
+      ${lotesHerdados.length ? `
         <article class="card">
           <div class="card-header u-642634d5">
-            <h3 class="card-title">Finalizar material do turno anterior · ${esc(window.Util.rotuloLote(selectedLot.Modelo_Base, selectedLot.Nome_Lote))} (${esc(turnoOrigemSelecionado)})</h3>
+            <h3 class="card-title">Finalizar material do turno anterior</h3>
+            <span class="meta-badge">${lotesHerdados.length} lote(s) herdado(s)</span>
           </div>
-          <p class="muted-small u-6ecbc86b">Só material herdado do ${esc(turnoOrigemSelecionado)}: sai de cobrança e divergência e completa a saída até a meta, sem viagem fantasma e sem apagar dado. Reabrir desfaz.</p>
+          <p class="muted-small u-6ecbc86b">Só material herdado de outro turno: sai de cobrança e divergência e completa a saída até a meta, sem viagem fantasma e sem apagar dado. Reabrir desfaz.</p>
           <div class="stack">
-            ${compList.map((c) => `
+            ${lotesHerdados.map((h) => h.componentes.map((c) => `
               <div class="trip-item u-21f78854">
                 <div class="u-3f9f96c6">
-                  <p class="trip-item-title">${esc(c.nome)}${c.finalizado ? ' <span class="status-tag ok">Finalizado</span>' : ''}</p>
+                  <p class="trip-item-title">${esc(window.Util.rotuloLote(h.lot.Modelo_Base, h.lot.Nome_Lote))} (${esc(h.origem)}) · ${esc(c.nome)}${c.finalizado ? ' <span class="status-tag ok">Finalizado</span>' : ''}</p>
                   <p class="trip-item-meta">Falta enviar: <strong>${c.faltaEnviar}</strong> · Em estoque: <strong>${c.emEstoque}</strong> · Falta receber: <strong>${c.faltaReceber}</strong></p>
                 </div>
-                <button type="button" class="button ${c.finalizado ? 'button-ghost' : ''} u-6d567387" data-mat-acao="${c.finalizado ? 'reabrir' : 'finalizar'}" data-mat-model="${esc(selectedLot.Modelo_Base)}" data-mat-lot="${esc(selectedLot.Nome_Lote)}" data-mat-comp="${esc(c.nome)}" data-mat-origem="${esc(turnoOrigemSelecionado)}" data-mat-saldo="${c.faltaEnviar}" data-mat-estoque="${c.emEstoque}">${c.finalizado ? 'Reabrir material' : 'Finalizar material do turno anterior'}</button>
+                <button type="button" class="button ${c.finalizado ? 'button-ghost' : ''} u-6d567387" data-mat-acao="${c.finalizado ? 'reabrir' : 'finalizar'}" data-mat-model="${esc(h.lot.Modelo_Base)}" data-mat-lot="${esc(h.lot.Nome_Lote)}" data-mat-comp="${esc(c.nome)}" data-mat-origem="${esc(h.origem)}" data-mat-saldo="${c.faltaEnviar}" data-mat-estoque="${c.emEstoque}">${c.finalizado ? 'Reabrir material' : 'Finalizar material do turno anterior'}</button>
               </div>
-            `).join('')}
+            `).join('')).join('')}
           </div>
         </article>
-      ` : materiaisAnterioresFinalizados.length && canFinalizarMaterialAnterior() ? `
+      ` : ''}
+      ${materiaisAnterioresFinalizados.length && canFinalizarMaterialAnterior() ? `
         <article class="card">
           <div class="card-header u-642634d5">
             <h3 class="card-title">Materiais do turno anterior finalizados</h3>

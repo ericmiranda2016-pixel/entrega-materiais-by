@@ -2774,6 +2774,57 @@
     return { lista: filtrada, removido: filtrada.length !== atual.length };
   }
 
+  /* Origem herdada do lote (Eric 15/12 18:21): vale a ORIGEM, nao
+     a ultima movimentacao. Lote do turno anterior que o turno
+     atual ja movimentou continua herdado — olhar so a ultima
+     movimentacao fazia o botao "Finalizar material do turno
+     anterior" sumir assim que o turno atual lancava algo nele.
+     Origem = turno vinculado diferente do atual ou turno da
+     PRIMEIRA movimentacao (entrada/lancamento) diferente. */
+  function turnoOrigemHerdadoLote(lot, movimentos, turnoAtual) {
+    var atual = normTurn(turnoAtual);
+    if (!lot || atual === 'ALL') return '';
+    var vinculado = normTurn(lot.Turno_Vinculado || lot.turno_vinculado || lot.shift);
+    if (vinculado !== 'ALL' && vinculado !== atual) return vinculado;
+    var ordenados = (Array.isArray(movimentos) ? movimentos : [])
+      .filter(function (m) { return m && normTurn(m.turno || m.Turno) !== 'ALL'; })
+      .slice()
+      .sort(function (a, b) {
+        return String(a.dataHora || a.DataHora || '').localeCompare(String(b.dataHora || b.DataHora || ''));
+      });
+    if (!ordenados.length) return '';
+    var primeiro = normTurn(ordenados[0].turno || ordenados[0].Turno);
+    return primeiro !== atual ? primeiro : '';
+  }
+
+  /* Progresso efetivo do lote (Eric 15/12 18:21): finalizar o
+     LOTE completa o progresso de todos os componentes ate a meta
+     na leitura — igual material finalizado — para o cartao e o
+     relatorio mostrarem 100%. Nao cria viagem nem palete no KPI
+     (paletes seguem vindo dos lancamentos do operador); sentReal
+     guarda o lancado de verdade e reabrir volta ao real. */
+  function progressoEfetivoLote(items, loteFinalizado) {
+    var meta = 0, sent = 0, received = 0, sentReal = 0, balance = 0, missingReceive = 0;
+    (Array.isArray(items) ? items : []).forEach(function (c) {
+      var saldo = saldoSaidaComponente({
+        meta: c.meta, sent: c.sent, received: c.received,
+        finalizado: Boolean(c.finalizado || loteFinalizado)
+      });
+      meta += saldo.meta;
+      sent += saldo.sent;
+      received += saldo.received;
+      sentReal += saldo.sentReal;
+      balance += saldo.balance;
+      missingReceive += saldo.missingReceive;
+    });
+    return {
+      meta: meta, sent: sent, received: received, sentReal: sentReal,
+      balance: balance, missingReceive: missingReceive,
+      pctSent: meta > 0 ? Math.min(100, Math.round((sent / meta) * 100)) : 0,
+      pctReceived: meta > 0 ? Math.min(100, Math.round((received / meta) * 100)) : 0
+    };
+  }
+
   /* Cadastro de modelos aberto (Eric 14/12 17:12): criar modelo novo
      e editar componentes/metas. Validação única tela + camada de
      dados. Nome normalizado maiúsculo sem espaços; modelo que começa
@@ -2908,6 +2959,8 @@
     materialEstaFinalizado: materialEstaFinalizado,
     mesclarMaterialFinalizado: mesclarMaterialFinalizado,
     removerMaterialFinalizado: removerMaterialFinalizado,
-    saldoSaidaComponente: saldoSaidaComponente
+    saldoSaidaComponente: saldoSaidaComponente,
+    turnoOrigemHerdadoLote: turnoOrigemHerdadoLote,
+    progressoEfetivoLote: progressoEfetivoLote
   };
 })();

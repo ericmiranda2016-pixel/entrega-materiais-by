@@ -1251,7 +1251,11 @@ const Cockpit = (() => {
     map.forEach((lot) => {
       lot.finalizado = window.Util.loteEstaFinalizado(finalizados, lot.model, lot.name);
       lot.items.forEach((it) => {
-        it.finalizado = window.Util.materialEstaFinalizado(matsFinalizados, lot.model, lot.name, it.name);
+        it.materialFinalizado = window.Util.materialEstaFinalizado(matsFinalizados, lot.model, lot.name, it.name);
+        // Finalizar o LOTE completa o progresso de todos os
+        // componentes ate a meta (100% no cartao/relatorio, Eric
+        // 15/12 18:21), sem viagem/palete novo no KPI.
+        it.finalizado = it.materialFinalizado || lot.finalizado;
       });
     });
 
@@ -2997,9 +3001,10 @@ const Cockpit = (() => {
         <small>Faltam ${gargalo.falta} paletes (${gargalo.sent}/${gargalo.meta} enviados) — priorizar este material</small>
       </article>` : '';
     setContainerHtml(container, gargaloHtml + lotsOrdenados.map((lot) => {
-      const sentTotal = lot.items.reduce((s, c) => s + c.sent, 0);
-      const recvTotal = lot.items.reduce((s, c) => s + c.received, 0);
-      const metaTotal = lot.totalMeta || lot.items.reduce((s, c) => s + c.meta, 0);
+      const progLote = window.Util.progressoEfetivoLote(lot.items, lot.finalizado);
+      const sentTotal = progLote.sent;
+      const recvTotal = progLote.received;
+      const metaTotal = lot.totalMeta || progLote.meta;
       const pctSent = metaTotal > 0 ? Math.min(100, Math.round((sentTotal / metaTotal) * 100)) : 0;
       const pctRecv = metaTotal > 0 ? Math.min(100, Math.round((recvTotal / metaTotal) * 100)) : 0;
       const done = lotSentComplete(lot.items) || lot.finalizado;
