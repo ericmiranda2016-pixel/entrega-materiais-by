@@ -881,8 +881,20 @@ const DB = (() => {
     if (versao === null || versao === undefined) return null;
     const texto = String(versao).trim();
     if (!texto) return null;
+    // Token legado ISO#aleatório: o Postgres lê o sufixo como
+    // timezone e rejeita (time zone "..." not recognized). Só a
+    // base ISO válida vai ao filtro, normalizada; versão ilegível
+    // devolve '' e a escrita repara a linha sem filtro de versão
+    // em vez de travar a operação para sempre.
     const base = texto.split('#')[0].trim();
-    return base || null;
+    const t = new Date(base).getTime();
+    if (!base || Number.isNaN(t)
+      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:?\d{2})?$/.test(base)) {
+      return '';
+    }
+    // Preserva microssegundos do token/banco: normalizar via Date
+    // (milissegundos) quebraria o CAS de versão com micros.
+    return base;
   }
   async function lerConfigFrotaChave(chave) {
     const rows = await restRequest(
@@ -955,10 +967,12 @@ const DB = (() => {
       } else {
         const versao = versaoConfigParaFiltro(leitura.atualizadoEm);
         const filtroVersao = versao === null
-          ? 'atualizado_em=is.null'
-          : `atualizado_em=eq.${encodeURIComponent(versao)}`;
+          ? '&atualizado_em=is.null'
+          : versao === ''
+            ? '' // versão legada ilegível: repara gravando token válido
+            : `&atualizado_em=eq.${encodeURIComponent(versao)}`;
         gravadas = await restRequest(
-          `config_frota?chave=eq.${encodeURIComponent(chave)}&${filtroVersao}`,
+          `config_frota?chave=eq.${encodeURIComponent(chave)}${filtroVersao}`,
           {
             method: 'PATCH',
             headers: { Prefer: 'return=representation' },
@@ -1476,11 +1490,28 @@ const DB = (() => {
   function assertTimestampValido(valor, rotulo) {
     const texto = String(valor === null || valor === undefined ? '' : valor).trim();
     const prefixo = texto.slice(0, 10);
-    if ((/^\d{4}-\d{2}-\d{2}$/.test(prefixo) && !window.Util.isDataIsoValida(prefixo))
-      || Number.isNaN(new Date(texto).getTime())) {
+    // Só ISO estrito vai ao banco: sufixo livre (ISO#aleatório,
+    // "2026-12-15 apj2er...") é lido pelo Postgres como timezone
+    // e rejeitado com time zone "..." not recognized. Sem offset,
+    // a hora é de parede de America/Bahia — nunca do aparelho.
+    const m = texto.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/);
+    if (!m || !window.Util.isDataIsoValida(prefixo)) {
       throw apiError(`${rotulo} inválido.`, 'INVALID_INPUT');
     }
-    return texto;
+    if (m[4] === undefined) return texto; // data pura AAAA-MM-DD
+    if (Number(m[4]) > 23 || Number(m[5]) > 59 || Number(m[6] || 0) > 59) {
+      throw apiError(`${rotulo} inválido.`, 'INVALID_INPUT');
+    }
+    if (!m[8]) {
+      const instante = window.Util.instanteHoraBahia(
+        Number(m[1]), Number(m[2]), Number(m[3]),
+        Number(m[4]), Number(m[5]));
+      const ms = Number(String(m[7] || '0').padEnd(3, '0').slice(0, 3));
+      return new Date(instante.getTime() + Number(m[6] || 0) * 1000 + ms).toISOString();
+    }
+    const t = new Date(texto).getTime();
+    if (Number.isNaN(t)) throw apiError(`${rotulo} inválido.`, 'INVALID_INPUT');
+    return new Date(t).toISOString();
   }
 
   // Catálogo oficial (modelos) + componente + meta, como registrar_entrada.
@@ -1780,8 +1811,10 @@ const DB = (() => {
   // não velho demais para ser desta operação (fila offline longa).
   // Sem isso o SLA era falsificável com um timestamp qualquer.
   function assertTimestampEtapa(iso, anteriorIso, rotulo = 'Horário da etapa') {
-    assertTimestampValido(iso, rotulo);
-    const t = new Date(iso || '').getTime();
+    // Usa o ISO normalizado (sem offset = parede da Bahia), nunca
+    // o texto cru no fuso do aparelho.
+    const normalizado = assertTimestampValido(iso, rotulo);
+    const t = new Date(normalizado || '').getTime();
     if (Number.isNaN(t)) {
       throw apiError(`${rotulo} inválido.`, 'INVALID_INPUT');
     }
@@ -1793,7 +1826,7 @@ const DB = (() => {
       throw apiError(`${rotulo} é antigo demais para esta operação.`, 'INVALID_INPUT');
     }
     if (anteriorIso) {
-      const anterior = new Date(anteriorIso).getTime();
+      const anterior = new Date(String(anteriorIso).split('#')[0]).getTime();
       if (!Number.isNaN(anterior) && t < anterior) {
         throw apiError(`${rotulo} é anterior à etapa anterior do ciclo.`, 'INVALID_INPUT');
       }
@@ -2190,7 +2223,7 @@ const DB = (() => {
         if (ehAvulso) {
           await assertEstornoFonteAvulsoPermitido(idEntrada, payload._alocacaoGrupo);
         }
-        const horaAgora = new Date().toLocaleTimeString('pt-BR');
+        const horaAgora = window.Util.formatarDataHora(new Date());
         const auditoria = `Estornado por ${session.Nome} (${session.Matricula}) às ${horaAgora}: ${motivo}`;
 
         // PATCH atômico: só estorna se ainda não estiver estornada
@@ -2321,15 +2354,24 @@ const DB = (() => {
           const v = String(valor ?? '').trim();
           return v ? `${campo}=eq.${encodeURIComponent(v)}` : null;
         };
-        const versao = String(base.atualizado_em ?? '').trim();
+        // Timestamp legado com sufixo livre no filtro CAS faz o
+        // Postgres rejeitar a etapa inteira (time zone "..." not
+        // recognized). Filtro só com ISO válido; ilegível fica fora
+        // (status+viagem continuam o CAS) e o body grava ISO novo.
+        const filtroTimestampEq = (campo, valor) => {
+          const v = String(valor ?? '').trim().split('#')[0].trim();
+          if (!v || Number.isNaN(new Date(v).getTime())
+            || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:?\d{2})?$/.test(v)) {
+            return null;
+          }
+          return `${campo}=eq.${encodeURIComponent(v)}`;
+        };
         const filtros = [
           `frota=eq.${encodeURIComponent(frota)}`,
-          versao
-            ? `atualizado_em=eq.${encodeURIComponent(versao)}`
-            : 'or=(atualizado_em.is.null,atualizado_em.eq.)',
+          filtroTimestampEq('atualizado_em', base.atualizado_em),
           filtroEq('status', base.status),
           filtroEq('viagem_atual_id', base.viagem_atual_id),
-          filtroEq('etapa_inicio', base.etapa_inicio)
+          filtroTimestampEq('etapa_inicio', base.etapa_inicio)
         ].filter(Boolean);
         const updated = await restRequest(`frotas_patio?${filtros.join('&')}`, {
           method: 'PATCH',
@@ -2822,7 +2864,7 @@ const DB = (() => {
           const titular = String(row.motorista_atual || ciclo?.motorista || '').trim().toUpperCase();
           const matriculaTitular = String(row.matricula_atual || ciclo?.matricula || '').trim();
           const auditoria = `[PASSAGEM AUTOMÁTICA ${janela.dataOperacional} ${turnoAtual}] `
-            + `fim do turno às ${janela.fim.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}; `
+            + `fim do turno às ${window.Util.formatarDataHora(janela.fim, { hour: '2-digit', minute: '2-digit' })}; `
             + `disparada via ${role}`;
           let carregada = false;
           let aguardavaSaida = false;
@@ -3245,7 +3287,20 @@ const DB = (() => {
           });
           return { ok: true, id_viagem: idViagem, jaIniciada: true, reconciliada: true };
         }
-        if (statusAtual !== 'DISPONIVEL') {
+        // Frota CARREGANDO órfã (caso Frota 12/Andre 15/12): carga
+        // herdada de passagem automática cujo ciclo foi apagado na
+        // limpeza — status CARREGANDO com viagem antiga sem ciclo
+        // travava o motorista: sem botão de iniciar e o sair
+        // morria em "viagem não encontrada". Titular iniciando
+        // carregamento novo substitui a viagem órfã; ciclo ativo
+        // existente continua bloqueando (viagem real em curso).
+        let orfaSemCiclo = false;
+        if (statusAtual === 'CARREGANDO' && String(current.viagem_atual_id || '')
+          && String(current.viagem_atual_id) !== idViagem) {
+          const cicloOrfao = await fetchCicloViagem(String(current.viagem_atual_id));
+          orfaSemCiclo = !cicloOrfao;
+        }
+        if (statusAtual !== 'DISPONIVEL' && !orfaSemCiclo) {
           throw apiError(
             `A frota ${frota} não está disponível para carregar (status ${statusAtual}).`,
             'FORBIDDEN'
@@ -3298,13 +3353,58 @@ const DB = (() => {
         const cicloRows = await restRequest(
           `ciclos_viagens?select=*&id_viagem=eq.${encodeURIComponent(idViagem)}&limit=1`
         );
-        const ciclo = Array.isArray(cicloRows) && cicloRows.length ? cicloRows[0] : null;
-        if (!ciclo) throw apiError('Viagem não encontrada. Inicie o carregamento antes de avançar.', 'NOT_FOUND');
+        let ciclo = Array.isArray(cicloRows) && cicloRows.length ? cicloRows[0] : null;
+        const current = await fetchFrotaAtual(frota);
+        if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
+        if (!ciclo) {
+          // Reconciliação da frota CARREGANDO órfã (Frota 12/Andre
+          // 15/12): passagem automática preservou viagem/carga,
+          // mas o ciclo foi apagado na limpeza do banco. O titular
+          // tocando SAIR PARA ENTREGA recria o ciclo que falta —
+          // início = etapa_inicio gravada (quando assumiu
+          // carregada), identidade do titular atual — e a etapa
+          // segue, em vez de travar em "viagem não encontrada"
+          // com o lançamento do operador pendente sem ciclo.
+          const statusOrfa = String(current.status || '').toUpperCase();
+          if (etapa !== 'SAIDA_ROTA' || statusOrfa !== 'CARREGANDO'
+            || String(current.viagem_atual_id || '') !== idViagem
+            || !await souTitularFrota(current, motorista, matricula, turno)) {
+            throw apiError('Viagem não encontrada. Inicie o carregamento antes de avançar.', 'NOT_FOUND');
+          }
+          let inicioOrfao;
+          try {
+            inicioOrfao = assertTimestampEtapa(
+              current.etapa_inicio || payload.timestamp || new Date().toISOString(),
+              null, 'Horário de início do carregamento');
+          } catch (_) {
+            inicioOrfao = new Date().toISOString();
+          }
+          await restRequest('ciclos_viagens?on_conflict=id_viagem', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+            body: {
+              id_viagem: idViagem,
+              data_ref: window.Util.operationalDate(
+                current.turno_atual || turno, new Date(inicioOrfao), 9),
+              turno: current.turno_atual || turno,
+              matricula: String(current.matricula_atual || matricula || '').trim(),
+              motorista: String(current.motorista_atual || motorista || '').trim().toUpperCase(),
+              frota,
+              origem: String(current.local_atual || payload.origem || 'Tenda 10').trim(),
+              destino: String(payload.destino || current.destino || '').trim(),
+              inicio_carregamento: inicioOrfao,
+              status: 'EM_CURSO',
+              atualizado_em: new Date().toISOString()
+            }
+          });
+          ciclo = await fetchCicloViagem(idViagem);
+          if (!ciclo) {
+            throw apiError('Não foi possível recriar o ciclo da viagem. Tente de novo.', 'NETWORK_ERROR');
+          }
+        }
         if (String(ciclo.frota || '').toUpperCase() !== frota) {
           throw apiError('Esta viagem pertence a outra frota.', 'FORBIDDEN');
         }
-        const current = await fetchFrotaAtual(frota);
-        if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
         // Matricula do ciclo igual libera direto. Sem ela (ausente
         // ou divergente da sessao de nome curto, caso Angelo Jose
         // 21:52), so o link unico nome curto -> nome completo do
@@ -3336,10 +3436,10 @@ const DB = (() => {
           && !isSameCycleDriver(ciclo, current, motorista, matricula, registroNomes)) {
           throw apiError('Esta viagem pertence a outro motorista.', 'FORBIDDEN');
         }
-        const souTitularFrota = isSameDriverRecord(current, motorista, matricula)
+        const souTitularAtual = isSameDriverRecord(current, motorista, matricula)
           || nomeCurtoLinkadoUnico(motorista, current.motorista_atual,
             [...registroNomes, ciclo.motorista, current.motorista_atual]);
-        if (!souTitularFrota) {
+        if (!souTitularAtual) {
           throw apiError(
             `Frota bloqueada! Em condução por ${current.motorista_atual || 'outro motorista'}.`,
             'FORBIDDEN'
@@ -4140,7 +4240,7 @@ const DB = (() => {
           status: 'ENTREGUE',
           corrigidoPor: String(session.Nome || '').trim(),
           matriculaCorrigidoPor: String(session.Matricula || ''),
-          corrigidoEm: new Date().toLocaleString('pt-BR')
+          corrigidoEm: window.Util.formatarDataHora(new Date())
         };
         const resultadoCorrecao = await atualizarCorrecoesConfig((atual) => {
           const { lista, existente, adicionada } = window.Util.mesclarCorrecao(atual, correcao);
@@ -4619,7 +4719,7 @@ const DB = (() => {
               qtd_enviada: qtd,
               motorista,
               frota,
-              observacao_auditoria: window.Util.preservarMarcadoresAuditoria(existente.observacao_auditoria, `Editado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`)
+              observacao_auditoria: window.Util.preservarMarcadoresAuditoria(existente.observacao_auditoria, `Editado por ${session.Nome} (${session.Matricula}) em ${window.Util.formatarDataHora(new Date())}`)
             }
           }
         );
@@ -4660,7 +4760,7 @@ const DB = (() => {
               status: 'ESTORNADO',
               motivoEstorno: motivo,
               estornadoPor: String(session.Nome || '').trim(),
-              estornadoEm: new Date().toLocaleString('pt-BR')
+              estornadoEm: window.Util.formatarDataHora(new Date())
             } : c));
             return { valor: lista, resultado: { mensagem: 'Correção estornada.' } };
           });
@@ -4680,7 +4780,7 @@ const DB = (() => {
             body: {
               status: 'ESTORNADO',
               motivo_estorno: motivo,
-              observacao_auditoria: window.Util.preservarMarcadoresAuditoria(existente.observacao_auditoria, `Estornado por ${session.Nome} (${session.Matricula}) em ${new Date().toLocaleString('pt-BR')}`)
+              observacao_auditoria: window.Util.preservarMarcadoresAuditoria(existente.observacao_auditoria, `Estornado por ${session.Nome} (${session.Matricula}) em ${window.Util.formatarDataHora(new Date())}`)
             }
           }
         );
@@ -5684,6 +5784,15 @@ const DB = (() => {
       }
       const comUid = item._queueUid ? item : { ...item, _queueUid: newQueueUid() };
       if (comUid.action === 'corrigir_viagem_conferencia' && comUid._queueError) {
+        const { _queueError, _queueErrorCode, _queueErrorEm, ...limpo } = comUid;
+        return limpo;
+      }
+      // Item marcado definitivo pelo token CAS antigo em cache
+      // (time zone "..." not recognized): a versão nova grava
+      // token válido, então desmarca e tenta de novo em vez de
+      // deixar a ação morta na fila do aparelho.
+      if (comUid._queueError
+        && /time zone .* not recognized|invalid input syntax for type timestamp/i.test(String(comUid._queueError))) {
         const { _queueError, _queueErrorCode, _queueErrorEm, ...limpo } = comUid;
         return limpo;
       }

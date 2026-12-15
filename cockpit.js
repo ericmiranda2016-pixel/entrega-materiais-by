@@ -1735,7 +1735,7 @@ const Cockpit = (() => {
       carimboCor,
       // Turno já vai no selo ao lado do título; aqui ficam data e
       // horário do turno, sem repetir o nome do turno.
-      dataLinha: `${(() => { const d = new Date(`${m.targetDate}T12:00:00`); return Number.isNaN(d.getTime()) ? formatBrDate(m.targetDate) : d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); })()}${letra !== '—' ? ` · ${shiftHoursLabel(m.shiftDisplay)}` : ''}`,
+      dataLinha: `${(() => { const p = String(m.targetDate || '').split('-').map(Number); const d = p.length === 3 ? window.Util.instanteHoraBahia(p[0], p[1], p[2], 12, 0) : new Date(NaN); return Number.isNaN(d.getTime()) ? formatBrDate(m.targetDate) : window.Util.formatarDataHora(d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); })()}${letra !== '—' ? ` · ${shiftHoursLabel(m.shiftDisplay)}` : ''}`,
       ...(seloCurto ? {
         selo: 'PREENCHIMENTO AUTOMÁTICO · FONTE: DASHBOARD',
         seloZh: '自动填写 · 数据来源：看板'

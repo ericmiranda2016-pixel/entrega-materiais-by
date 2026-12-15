@@ -2016,7 +2016,7 @@
       turno: pend.turno || currentShift(),
       dataRef: pend.dataRef || dateRef(),
       horarioIso: horario.toISOString(),
-      horaTxt: horario.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      horaTxt: window.Util.formatarDataHora(horario, { hour: '2-digit', minute: '2-digit' })
     };
     persistTripDraft();
     renderPendenciasOperacao();

@@ -76,10 +76,106 @@
     return m ? m[3] + '/' + m[2] + '/' + m[1] : fallback;
   }
 
+  /* Fuso da operação: Camaçari/BA. Todo Intl/toLocale de data e
+     hora passa por aqui — timezone inválido (aparelho, cache ou
+     valor legado) nunca pode estourar RangeError nem travar uma
+     etapa; cai para America/Bahia. O erro de 15/12
+     (time zone "apj2er2vmxp2auug" not recognized) era do Postgres:
+     token CAS antigo ISO#aleatório em coluna timestamptz, gravado
+     por versão velha em cache — validação de timestamp na camada
+     de dados (db.js) impede o sufixo de voltar ao banco. */
+  var TIME_ZONE_OPERACAO = 'America/Bahia';
+  function validarTimeZone(value, fallback) {
+    var candidato = String(value || '').trim();
+    var reserva = String(fallback || TIME_ZONE_OPERACAO).trim() || TIME_ZONE_OPERACAO;
+    if (!candidato) return reserva;
+    try {
+      new Intl.DateTimeFormat('pt-BR', { timeZone: candidato });
+      return candidato;
+    } catch (_) {
+      try {
+        new Intl.DateTimeFormat('pt-BR', { timeZone: reserva });
+        return reserva;
+      } catch (_) {
+        return TIME_ZONE_OPERACAO;
+      }
+    }
+  }
+  function partesDataHora(date, timeZone) {
+    var d = date instanceof Date ? date : new Date(date || Date.now());
+    if (Number.isNaN(d.getTime())) d = new Date();
+    var tz = validarTimeZone(timeZone);
+    try {
+      var partes = {};
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+      }).formatToParts(d).forEach(function (parte) {
+        if (parte.type !== 'literal') partes[parte.type] = Number(parte.value);
+      });
+      if (partes.year && partes.month && partes.day) {
+        partes.hour = partes.hour % 24;
+        partes.weekday = new Date(Date.UTC(partes.year, partes.month - 1, partes.day)).getUTCDay();
+        return partes;
+      }
+    } catch (_) {}
+    // Sem Intl utilizável: Bahia é UTC-3 sem horário de verão.
+    var bahia = new Date(d.getTime() - 3 * 3600000);
+    return {
+      year: bahia.getUTCFullYear(), month: bahia.getUTCMonth() + 1,
+      day: bahia.getUTCDate(), hour: bahia.getUTCHours(),
+      minute: bahia.getUTCMinutes(), second: bahia.getUTCSeconds(),
+      weekday: bahia.getUTCDay()
+    };
+  }
+  function formatarDataHora(date, options, timeZone) {
+    var d = date instanceof Date ? date : new Date(date || Date.now());
+    if (Number.isNaN(d.getTime())) return '';
+    var opts = Object.assign({}, options || {}, {
+      timeZone: validarTimeZone(timeZone || (options && options.timeZone))
+    });
+    try {
+      return new Intl.DateTimeFormat('pt-BR', opts).format(d);
+    } catch (_) {
+      try {
+        return new Intl.DateTimeFormat('pt-BR',
+          Object.assign({}, opts, { timeZone: TIME_ZONE_OPERACAO })).format(d);
+      } catch (_) {
+        var p = partesDataHora(d, TIME_ZONE_OPERACAO);
+        var pad = function (n) { return String(n).padStart(2, '0'); };
+        return pad(p.day) + '/' + pad(p.month) + '/' + p.year + ' ' +
+          pad(p.hour) + ':' + pad(p.minute) + ':' + pad(p.second);
+      }
+    }
+  }
+  // Instante (Date) de uma hora de parede em America/Bahia, sem
+  // depender do fuso do aparelho: tenta o offset real via Intl e
+  // cai para UTC-3 fixo se o Intl falhar.
+  function instanteHoraBahia(year, month, day, hour, minute) {
+    var alvoUtc = Date.UTC(year, month - 1, day, hour || 0, minute || 0, 0);
+    try {
+      var p = partesDataHora(new Date(alvoUtc), TIME_ZONE_OPERACAO);
+      var paredeComoUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+      return new Date(alvoUtc + (alvoUtc - paredeComoUtc));
+    } catch (_) {
+      return new Date(alvoUtc + 3 * 3600000);
+    }
+  }
+  function dataStrDePartes(p) {
+    var pad = function (n) { return String(n).padStart(2, '0'); };
+    return p.year + '-' + pad(p.month) + '-' + pad(p.day);
+  }
+  function somarDiasDataStr(dataStr, dias) {
+    var m = String(dataStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return dataStr;
+    var d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + (dias || 0)));
+    return dataStrDePartes({
+      year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate()
+    });
+  }
+
   function todayStr(date) {
-    var d = date || new Date();
-    var p = function (n) { return String(n).padStart(2, '0'); };
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+    return dataStrDePartes(partesDataHora(date || new Date(), TIME_ZONE_OPERACAO));
   }
 
   // Chave de turno estrita: só 'A'/'B'/'C', 'Turno A' (com ou sem
@@ -164,12 +260,13 @@
   // anterior. cutoffHour 9 = regra geral; 12 = passagem do
   // motorista (margem intencional, sábado sai 08:35).
   function operationalDate(shiftValue, date, cutoffHour) {
-    var d = new Date((date || new Date()).getTime());
-    var mins = d.getHours() * 60 + d.getMinutes();
+    var p = partesDataHora(date || new Date(), TIME_ZONE_OPERACAO);
+    var mins = p.hour * 60 + p.minute;
+    var data = dataStrDePartes(p);
     if (normTurn(shiftValue) === 'Turno C' && mins < (cutoffHour || 9) * 60) {
-      d.setDate(d.getDate() - 1);
+      data = somarDiasDataStr(data, -1);
     }
-    return todayStr(d);
+    return data;
   }
 
   /* ---- Escala e passagem automática do motorista (Eric 15/12) ----
@@ -183,31 +280,37 @@
     if (key !== 'A' && key !== 'B' && key !== 'C') return null;
     var base = dataInicio instanceof Date ? new Date(dataInicio.getTime()) : new Date(dataInicio || Date.now());
     if (Number.isNaN(base.getTime())) return null;
-    var diaSemana = base.getDay(); // 0 domingo ... 6 sábado
-    var inicio = new Date(base.getFullYear(), base.getMonth(), base.getDate());
-    var fim = new Date(inicio.getTime());
+    // Escala é hora de parede de Camaçari: partes e instantes em
+    // America/Bahia, nunca no fuso (certo ou errado) do aparelho.
+    var bp = partesDataHora(base, TIME_ZONE_OPERACAO);
+    var diaSemana = bp.weekday; // 0 domingo ... 6 sábado
+    var dataBase = dataStrDePartes(bp);
+    var instante = function (dataStr, hora, minuto) {
+      var m = dataStr.split('-').map(Number);
+      return instanteHoraBahia(m[0], m[1], m[2], hora, minuto);
+    };
+    var inicio = null;
+    var fim = null;
     if (key === 'A') {
       if (diaSemana === 0) return null;
-      inicio.setHours(6, 0, 0, 0);
-      if (diaSemana === 6) fim.setHours(15, 0, 0, 0);
-      else fim.setHours(14, 40, 0, 0);
+      inicio = instante(dataBase, 6, 0);
+      fim = diaSemana === 6 ? instante(dataBase, 15, 0) : instante(dataBase, 14, 40);
     } else if (key === 'B') {
       if (diaSemana === 0) return null;
       if (diaSemana === 6) {
-        inicio.setHours(15, 0, 0, 0);
-        fim.setHours(23, 0, 0, 0);
+        inicio = instante(dataBase, 15, 0);
+        fim = instante(dataBase, 23, 0);
       } else {
-        inicio.setHours(14, 35, 0, 0);
-        fim.setHours(23, 15, 0, 0);
+        inicio = instante(dataBase, 14, 35);
+        fim = instante(dataBase, 23, 15);
       }
     } else {
       // C começa seg-sex 23:15. Seg-qui termina 06:00 do dia
       // seguinte; sexta termina sábado 08:35.
       if (diaSemana === 0 || diaSemana === 6) return null;
-      inicio.setHours(23, 15, 0, 0);
-      fim.setDate(fim.getDate() + 1);
-      if (diaSemana === 5) fim.setHours(8, 35, 0, 0);
-      else fim.setHours(6, 0, 0, 0);
+      inicio = instante(dataBase, 23, 15);
+      var diaSeguinte = somarDiasDataStr(dataBase, 1);
+      fim = diaSemana === 5 ? instante(diaSeguinte, 8, 35) : instante(diaSeguinte, 6, 0);
     }
     return {
       turno: 'Turno ' + key,
@@ -227,9 +330,7 @@
   function proximoInicioTurnoMotorista(janela) {
     if (!janela) return null;
     for (var offset = 1; offset <= 8; offset++) {
-      var base = new Date(
-        janela.inicio.getFullYear(), janela.inicio.getMonth(), janela.inicio.getDate() + offset
-      );
+      var base = new Date(janela.inicio.getTime() + offset * 24 * 3600000);
       var proxima = janelaTurnoMotorista(janela.chave, base);
       if (proxima && proxima.inicio > janela.inicio) return proxima.inicio;
     }
@@ -246,7 +347,7 @@
     if (Number.isNaN(now.getTime())) return null;
     var melhor = null;
     for (var offset = -2; offset <= 1; offset++) {
-      var base = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+      var base = new Date(now.getTime() + offset * 24 * 3600000);
       var janela = janelaTurnoMotorista(shiftValue, base);
       if (!janela) continue;
       janela.proximoInicio = proximoInicioTurnoMotorista(janela);
@@ -406,11 +507,11 @@
     (resumo.viagens || []).forEach(function (v) {
       (v.itens || []).forEach(function (item) {
         if (item.horarioMs !== null && item.horarioMs !== undefined) {
-          ensure(new Date(item.horarioMs).getHours()).paletes += Number(item.paletes) || 0;
+          ensure(partesDataHora(new Date(item.horarioMs), TIME_ZONE_OPERACAO).hour).paletes += Number(item.paletes) || 0;
         }
       });
       if (v.horarioMs !== null && v.horarioMs !== undefined) {
-        ensure(new Date(v.horarioMs).getHours()).viagens += 1;
+        ensure(partesDataHora(new Date(v.horarioMs), TIME_ZONE_OPERACAO).hour).viagens += 1;
       }
     });
     return [...porHora.values()].sort(function (a, b) {
@@ -430,9 +531,9 @@
   }
   function horaHM(ms) {
     if (ms === null || ms === undefined) return '--:--';
-    var d = new Date(ms);
-    var p = function (n) { return String(n).padStart(2, '0'); };
-    return p(d.getHours()) + ':' + p(d.getMinutes());
+    var p = partesDataHora(new Date(ms), TIME_ZONE_OPERACAO);
+    var pad = function (n) { return String(n).padStart(2, '0'); };
+    return pad(p.hour) + ':' + pad(p.minute);
   }
   function normFrota(value) {
     return String(value || '').trim().toUpperCase();
@@ -2166,6 +2267,11 @@
     fallbackCopy: fallbackCopy,
     toast: toast,
     formatBrDate: formatBrDate,
+    TIME_ZONE_OPERACAO: TIME_ZONE_OPERACAO,
+    validarTimeZone: validarTimeZone,
+    partesDataHora: partesDataHora,
+    formatarDataHora: formatarDataHora,
+    instanteHoraBahia: instanteHoraBahia,
     todayStr: todayStr,
     turnKey: turnKey,
     isDataIsoValida: isDataIsoValida,

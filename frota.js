@@ -873,7 +873,7 @@ const Frota = (() => {
     if (!pendencias.length) return '';
     const vencidas = pendencias.filter((p) => p.janela.estado === 'VENCIDA');
     const lista = pendencias.map(({ frota: f, janela }) => {
-      const fim = janela.fim.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      const fim = window.Util.formatarDataHora(janela.fim, { hour: '2-digit', minute: '2-digit' });
       return janela.estado === 'VENCIDA'
         ? `<div><strong>${esc(f.frota)}</strong> · ${esc(f.motorista_atual || 'Motorista')} (${esc(janela.turno)}) — fim às ${fim}: passagem automática ${isReadOnlyCoordinator() ? 'pendente de disparo por motorista/gestão' : 'sendo registrada'}.</div>`
         : `<div><strong>${esc(f.frota)}</strong> · ${esc(f.motorista_atual || 'Motorista')} (${esc(janela.turno)}) — finalize a viagem e passe o turno até <strong>${fim}</strong> (faltam ${janela.minutosParaFim} min).</div>`;
@@ -988,7 +988,7 @@ const Frota = (() => {
       if (passagemAlertasEmitidos.has(key)) return;
       passagemAlertasEmitidos.add(key);
       playBottleneckBeep();
-      const fim = janela.fim.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      const fim = window.Util.formatarDataHora(janela.fim, { hour: '2-digit', minute: '2-digit' });
       toast(janela.estado === 'VENCIDA'
         ? `Passagem automática: ${f.frota} (${f.motorista_atual || 'motorista'}) passou do fim do ${janela.turno} (${fim}).`
         : `Passagem de turno: ${f.frota} finalize a viagem e passe o turno até ${fim}.`, 7000);
