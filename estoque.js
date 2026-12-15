@@ -1202,15 +1202,27 @@ window.Estoque = (() => {
     // seguimos enfileirando os passos seguintes NA ORDEM, para a fila
     // sincronizar a alocação completa (antes o estorno ia sozinho para
     // a fila e o pool sumia sem chegar ao lote).
+    // Grupo com dependências na fila offline (pacote 3 auditoria):
+    // estornos só executam se o destino gravou; sobra só se os
+    // estornos gravaram. Destino recusado no sync bloqueia os
+    // dependentes em vez de estornar o pool e perder palete.
+    const grupoAlocacao = `avulso-${stamp}-${Math.floor(Math.random() * 9000 + 1000)}`;
+    const uidDestino = `q-${grupoAlocacao}-destino`;
+    const uidsEstorno = consumo.map((c, i) => `q-${grupoAlocacao}-estorno-${i}`);
+    destinoPayload._queueUid = uidDestino;
+    destinoPayload._queueGroup = grupoAlocacao;
     const steps = [
       { kind: 'destino', payload: destinoPayload },
-      ...consumo.map((c) => ({
+      ...consumo.map((c, i) => ({
         kind: 'estorno',
         consumo: c,
         payload: {
           action: 'estornar_entrada',
           ID_Entrada: c.entry.ID_Entrada,
-          Motivo_Estorno: `Alocado para o lote ${targetLot.Nome_Lote} (${c.usado} de ${Number(c.entry.Qtd_Recebida) || 0} paletes)`
+          Motivo_Estorno: `Alocado para o lote ${targetLot.Nome_Lote} (${c.usado} de ${Number(c.entry.Qtd_Recebida) || 0} paletes)`,
+          _queueUid: uidsEstorno[i],
+          _queueGroup: grupoAlocacao,
+          _queueDependsOn: [uidDestino]
         }
       })),
       ...(parcial
@@ -1221,7 +1233,10 @@ window.Estoque = (() => {
               ID_Entrada: novoId('SB'),
               Nome_Lote: 'AVULSO',
               Qtd_Recebida: parcial.sobra,
-              Origem: `Saldo remanescente de ${parcial.entry.ID_Entrada} após alocação para ${targetLot.Nome_Lote}`
+              Origem: `Saldo remanescente de ${parcial.entry.ID_Entrada} após alocação para ${targetLot.Nome_Lote}`,
+              _queueUid: `q-${grupoAlocacao}-sobra`,
+              _queueGroup: grupoAlocacao,
+              _queueDependsOn: uidsEstorno
             }
           }]
         : [])
