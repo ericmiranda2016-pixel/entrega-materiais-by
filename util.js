@@ -82,8 +82,34 @@
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
   }
 
+  // Chave de turno estrita: só 'A'/'B'/'C', 'Turno A' (com ou sem
+  // hífen/espaço) e os rótulos de visão geral. Texto qualquer
+  // terminado em A/B/C ('Equipe C', 'Setor B') NÃO vira turno: a
+  // chave devolve o texto normalizado, que não casa com turno
+  // nenhum — leitura legada não é reatribuída ao turno errado.
   function turnKey(value) {
-    return String(value || '').replace(/^Turno\s+/i, '').trim().toUpperCase();
+    var s = String(value || '').trim().replace(/\s+/g, ' ').toUpperCase();
+    if (s === 'ALL' || s === 'TODOS' || s === 'GERAL') return s;
+    var geral = s.match(/^TURNO\s+(ALL|TODOS|GERAL)$/);
+    if (geral) return geral[1];
+    var m = s.match(/^(?:TURNO\s*-?\s*)?([ABC])$/);
+    return m ? m[1] : s;
+  }
+
+  // Data ISO de calendário real: '2026-02-31' e '2026-04-31' têm
+  // formato certo mas não existem (o Date do JS rola para março/
+  // maio em silêncio). Validação de escrita usa esta; leitura
+  // legada continua mostrando o que está gravado.
+  function isDataIsoValida(value) {
+    var m = String(value || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return false;
+    var ano = Number(m[1]);
+    var mes = Number(m[2]);
+    var dia = Number(m[3]);
+    if (ano < 1 || mes < 1 || mes > 12 || dia < 1) return false;
+    var bissexto = (ano % 4 === 0 && ano % 100 !== 0) || ano % 400 === 0;
+    var diasNoMes = [31, bissexto ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    return dia <= diasNoMes[mes - 1];
   }
 
   /* ---- Regras de negócio compartilhadas (Pacote 2, 14/12/2026) ----
@@ -111,10 +137,12 @@
   };
 
   function normTurn(value) {
-    var s = String(value || '').trim();
-    if (!s || /^todos/i.test(s) || /^geral$/i.test(s)) return 'ALL';
-    var m = s.match(/([ABC])$/i);
-    return m ? 'Turno ' + m[1].toUpperCase() : s;
+    var s = String(value || '').trim().replace(/\s+/g, ' ');
+    if (!s || /^todos os turnos$/i.test(s)) return 'ALL';
+    var key = turnKey(s);
+    if (key === 'ALL' || key === 'TODOS' || key === 'GERAL') return 'ALL';
+    if (key === 'A' || key === 'B' || key === 'C') return 'Turno ' + key;
+    return s;
   }
 
   // Trava de turno. opts: profile, turn, forceLock.
@@ -207,7 +235,10 @@
             if (!elm.children.length && elm.textContent !== next.textContent) elm.textContent = next.textContent;
             var w = next.style && next.style.width;
             if (w && elm.style.width !== w) elm.style.width = w;
-            ['data-progress-index', 'data-component', 'disabled'].forEach(function (attr) {
+            // data-id: sem atualizar, o Histórico reusava o botão
+            // com o ID do registro anterior (editar/estornar/
+            // compartilhar agiam no lançamento errado).
+            ['data-progress-index', 'data-component', 'data-id', 'disabled'].forEach(function (attr) {
               var v = next.getAttribute(attr);
               if (v === null) elm.removeAttribute(attr); else elm.setAttribute(attr, v);
             });
@@ -246,7 +277,7 @@
     return (ciclos || []).filter(function (c) {
       var id = String((c && (c.id_viagem || c.id_ciclo || c.id)) || '').trim();
       var chave = id ? 'id:' + id : [
-        normFrota(c && c.frota), normNome(c && c.motorista),
+        normFrota(c && c.frota), normNomeChave(c && c.motorista),
         String((c && c.data_ref) || ''), normTurn(c && c.turno),
         String((c && c.inicio_carregamento) || ''),
         String((c && (c.fim_entrega || c.fim_retorno)) || '')
@@ -261,21 +292,7 @@
   // resumo deduplicado (resumoViagensOperador): lancamento do
   // operador + correcao direta + apoio concluido, sem dobrar
   // correcao/apoio com lancamento posterior da mesma viagem e
-  // sem dobrar item repetido em replay. Antes contarViagensMeta
-  // e ritmoPorHora somavam por fora e contavam 1 a mais que o
-  // PNG/motoristas justamente nos casos corrigidos.
-  function contarViagensMeta(dayRecords, ciclos, targetDate, targetShift) {
-    var resumo = resumoViagensOperador(dayRecords, ciclos, {
-      targetDate: targetDate || '', targetShift: targetShift || 'ALL'
-    });
-    return {
-      lancadas: resumo.totalLancadas + resumo.totalCorrecoes,
-      correcoes: resumo.totalCorrecoes,
-      apoio: resumo.totalApoio,
-      total: resumo.totalViagens,
-      totalPaletes: resumo.totalPaletes
-    };
-  }
+  // sem dobrar item repetido em replay.
 
   // Ritmo por hora do Cockpit: paletes do turno (itens
   // deduplicados do resumo, na hora de cada item) + viagens na
@@ -326,7 +343,7 @@
     return String(value || '').trim().toUpperCase();
   }
   function normNome(value) {
-    return String(value || '').trim().toUpperCase();
+    return String(value || '').normalize('NFC').trim().toUpperCase().replace(/\s+/g, ' ');
   }
   // Data operacional do registro: Data_Ref/data_ref manda; sem ela,
   // deriva do horário com a regra do Turno C (corte 09:00).
@@ -389,7 +406,7 @@
     var ciclosVistosConf = new Set();
     var ciclosFiltro = (ciclos || []).filter(function (c) {
       var chaveCiclo = String(c.id_viagem || c.id_ciclo || c.id || '') ||
-        [normFrota(c.frota), normNome(c.motorista), String(c.inicio_carregamento || ''),
+        [normFrota(c.frota), normNomeChave(c.motorista), String(c.inicio_carregamento || ''),
          String(c.fim_entrega || c.fim_retorno || ''), String(c.status || '')].join('|');
       if (ciclosVistosConf.has(chaveCiclo)) return false;
       ciclosVistosConf.add(chaveCiclo);
@@ -483,7 +500,7 @@
       pares.push({
         ciclo: p.ciclo, viagem: p.viagem, distanciaMs: p.distanciaMs,
         confianca: (p.ciclo.motorista && p.viagem.motorista &&
-          p.ciclo.motorista === p.viagem.motorista) ? 'alta' : 'media'
+          normNomeChave(p.ciclo.motorista) === normNomeChave(p.viagem.motorista)) ? 'alta' : 'media'
       });
     });
 
@@ -547,50 +564,6 @@
     };
   }
 
-  /* ---- Base conferida do relatório (14/12/2026) ----
-     Correção urgente pedida pelo Eric: o PNG duplicava a mesma
-     pessoa/viagem porque a tabela de motoristas nascia do nome do
-     apontamento do operador E do nome do ciclo das Frotas, e as
-     viagens por motorista eram max(lançadas, ciclos). Agora o
-     relatório conta SÓ o que bate no confronto: par ciclo
-     concluído x apontamento (conferirViagens) + apoio concluído
-     (viagem sem paletes). Apontamento sem ciclo e ciclo sem
-     lançamento não entram nos números do relatório — continuam
-     visíveis no cartão de conferência do Cockpit. Nome/frota do
-     motorista vêm sempre do ciclo (Frotas), nunca do apontamento. */
-  function resumoViagensConferidas(apontamentos, ciclos, opts) {
-    var conf = conferirViagens(apontamentos, ciclos, opts);
-    var porMotorista = {};
-    function ensure(nome) {
-      var key = normNome(nome);
-      if (!key) return null;
-      if (!porMotorista[key]) {
-        porMotorista[key] = { nome: key, viagens: 0, paletes: 0, apoio: 0 };
-      }
-      return porMotorista[key];
-    }
-    var totalPaletes = 0;
-    conf.pares.forEach(function (par) {
-      totalPaletes += par.viagem.paletes;
-      var d = ensure(par.ciclo.motorista);
-      if (d) { d.viagens += 1; d.paletes += par.viagem.paletes; }
-    });
-    conf.apoioCiclos.forEach(function (ciclo) {
-      var d = ensure(ciclo.motorista);
-      if (d) { d.viagens += 1; d.apoio += 1; }
-    });
-    return {
-      totalViagens: conf.pares.length + conf.apoioCiclos.length,
-      totalPaletes: totalPaletes,
-      porMotorista: porMotorista,
-      viagemIdsConferidas: conf.pares.map(function (par) { return par.viagem.id; }),
-      pares: conf.pares,
-      apoioCiclos: conf.apoioCiclos,
-      conferencia: conf
-    };
-  }
-
-
   /* Regra final de viagens (Eric 14/12 18:00): contar as que os
      operadores lancaram + correcoes diretas + apoio concluido, sem
      exigir conferencia com ciclo. Correcao ja entra como registro
@@ -621,6 +594,17 @@
     var chave = normNomeChave(value);
     return chave ? chave.split(' ')[0] : '';
   }
+  // Mesma pessoa grafada com/sem acento ('JOÃO SILVA' x
+  // 'JOAO SILVA') é UM candidato, não homônimo: a identidade é a
+  // chave sem acento/espaço duplo; a exibição prefere a grafia
+  // acentuada quando ela aparece.
+  function nomePreferido(atual, novo) {
+    var a = normNome(atual);
+    var b = normNome(novo);
+    if (!a) return b;
+    if (!b || normNomeChave(a) !== normNomeChave(b)) return a;
+    return (a === normNomeChave(a) && b !== normNomeChave(b)) ? b : a;
+  }
   function resolverNomeMotorista(nomeLancado, frotaLancada, registro) {
     var lancado = normNome(nomeLancado);
     if (!lancado) return { nome: '', linkado: false, ambiguo: false, candidatos: [] };
@@ -631,9 +615,11 @@
     (registro || []).forEach(function (r) {
       var nome = normNome(r && r.nome);
       if (!nome) return;
-      if (!vistos[nome]) { vistos[nome] = { nome: nome, frotas: [] }; candidatos.push(vistos[nome]); }
+      var chave = normNomeChave(nome);
+      if (!vistos[chave]) { vistos[chave] = { nome: nome, frotas: [] }; candidatos.push(vistos[chave]); }
+      else vistos[chave].nome = nomePreferido(vistos[chave].nome, nome);
       var frota = normFrota(r.frota);
-      if (frota && vistos[nome].frotas.indexOf(frota) === -1) vistos[nome].frotas.push(frota);
+      if (frota && vistos[chave].frotas.indexOf(frota) === -1) vistos[chave].frotas.push(frota);
     });
     var porPrimeiro = candidatos.filter(function (c) { return primeiroNome(c.nome) === primeiro; });
     // Nome curto lancado/cadastrado (ex.: JUCIE no cadastro de
@@ -735,9 +721,12 @@
     }
     var porMotorista = {};
     function ensure(nome, frota) {
-      var key = normNome(nome);
+      // Chave sem acento: 'JOÃO SILVA' e 'JOAO SILVA' somam na
+      // mesma linha; a exibição prefere a grafia acentuada.
+      var key = normNomeChave(nome);
       if (!key) return null;
-      if (!porMotorista[key]) porMotorista[key] = { nome: key, frota: normFrota(frota), viagens: 0, paletes: 0, apoio: 0, correcoes: 0 };
+      if (!porMotorista[key]) porMotorista[key] = { nome: normNome(nome), frota: normFrota(frota), viagens: 0, paletes: 0, apoio: 0, correcoes: 0 };
+      else porMotorista[key].nome = nomePreferido(porMotorista[key].nome, nome);
       if (frota && !porMotorista[key].frota) porMotorista[key].frota = normFrota(frota);
       return porMotorista[key];
     }
@@ -892,9 +881,8 @@
      14/12/2026: "se a frota estiver disponível ela deve contar no
      relatório". Linha nasce das Frotas (nome/frota/início), nunca
      do apontamento do operador; viagens/paletes começam zerados e
-     só sobem quando o lançamento do operador casa com o ciclo do
-     motorista da frota selecionada na janela de tempo
-     (resumoViagensConferidas credita ao motorista do ciclo).
+     só sobem pelo resumoViagensOperador (lançamento do operador
+     + correção + apoio, creditados pelo link de identidade).
      Filtro: status DISPONIVEL, turno atual no filtro e data
      operacional do etapa_inicio (regra Turno C, corte 09:00)
      igual à data do relatório — disponível de outro dia/turno
@@ -913,12 +901,16 @@
       var inicioMs = parseTimeMs(f.etapa_inicio);
       if (inicioMs === null) return;
       if (targetDate && operationalDate(turno, new Date(inicioMs), 9) !== targetDate) return;
-      var atual = porNome[nome];
+      var chaveNome = normNomeChave(nome);
+      var atual = porNome[chaveNome];
       if (!atual || f.etapa_inicio < atual.inicioIso) {
-        porNome[nome] = {
-          nome: nome, frota: normFrota(f.frota),
+        porNome[chaveNome] = {
+          nome: atual ? nomePreferido(atual.nome, nome) : nome,
+          frota: normFrota(f.frota),
           inicioIso: f.etapa_inicio, turno: turno
         };
+      } else {
+        atual.nome = nomePreferido(atual.nome, nome);
       }
     });
     return Object.values(porNome);
@@ -1037,8 +1029,10 @@
      repetida no snapshot). Meta é teto do componente: max,
      nunca soma. */
   function chaveComponenteLote(modelo, nome, componente) {
-    return chaveLote(modelo, nome) + '|' +
-      String(componente || '').trim().toLocaleLowerCase('pt-BR');
+    // Componente também é identidade canônica: 'Aramados  altos',
+    // 'Aramados altos' e 'Caixárias'/'Caixarias' são o mesmo
+    // material — sem isso o saldo partia em duas linhas.
+    return chaveLote(modelo, nome) + '|' + normNomeChave(componente);
   }
   function agregarLinhasSaldo(linhas) {
     var vistos = {};
@@ -1118,26 +1112,6 @@
   function podeCorrigirConferencia(perfil) {
     return ['LIDER_TURNO', 'SUPORTE_TURNO', 'ADMIN_GERAL']
       .includes(String(perfil || '').toUpperCase());
-  }
-  function correcaoViagemPayload(ciclo) {
-    if (!ciclo || !ciclo.frota || ciclo.fimMs === null || ciclo.fimMs === undefined) return null;
-    var d = new Date(ciclo.fimMs);
-    var p = function (n) { return String(n).padStart(2, '0'); };
-    var dataRef = ciclo.dataRef || operationalDate(ciclo.turno, d, 9);
-    var base = String(ciclo.id || (normFrota(ciclo.frota) + '-' + dataRef + '-' + ciclo.fimMs))
-      .replace(/[^A-Za-z0-9_-]/g, '-');
-    return {
-      action: 'corrigir_viagem_conferencia',
-      ID_Apontamento: 'CORR-' + base,
-      ID_Viagem: 'CORR-' + base,
-      Ciclo_Id: String(ciclo.id || ''),
-      Frota: normFrota(ciclo.frota),
-      Motorista: normNome(ciclo.motorista),
-      Turno: normTurn(ciclo.turno),
-      Data_Ref: dataRef,
-      DataHora: d.toISOString(),
-      Hora_Ref: p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
-    };
   }
   function correcaoFrotaPayloads(viagem, novaFrota) {
     var frota = normFrota(novaFrota);
@@ -1418,6 +1392,7 @@
     formatBrDate: formatBrDate,
     todayStr: todayStr,
     turnKey: turnKey,
+    isDataIsoValida: isDataIsoValida,
     SINGLE_SHIFT_PROFILES: SINGLE_SHIFT_PROFILES,
     DEFAULT_CATALOG: DEFAULT_CATALOG,
     normTurn: normTurn,
@@ -1429,17 +1404,15 @@
     setContainerHtml: setContainerHtml,
     APOIO_DESTINO: APOIO_DESTINO,
     isCicloApoio: isCicloApoio,
-    contarViagensMeta: contarViagensMeta,
     ritmoPorHora: ritmoPorHora,
     conferirViagens: conferirViagens,
-    resumoViagensConferidas: resumoViagensConferidas,
     resumoViagensOperador: resumoViagensOperador,
     resolverNomeMotorista: resolverNomeMotorista,
+    normNomeChave: normNomeChave,
     motoristasDisponiveisRelatorio: motoristasDisponiveisRelatorio,
     CORRECAO_MARCADOR: CORRECAO_MARCADOR,
     isCorrecaoConferencia: isCorrecaoConferencia,
     podeCorrigirConferencia: podeCorrigirConferencia,
-    correcaoViagemPayload: correcaoViagemPayload,
     correcaoFrotaPayloads: correcaoFrotaPayloads,
     normalizarModeloBase: normalizarModeloBase,
     normalizarCodigoLote: normalizarCodigoLote,

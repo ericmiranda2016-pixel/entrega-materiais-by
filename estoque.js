@@ -189,7 +189,7 @@ window.Estoque = (() => {
   }
 
   function findSentToFloor(modelo, lote, componente) {
-    const c = String(componente || '').trim().toLocaleLowerCase('pt-BR');
+    const c = window.Util.normNomeChave(componente);
     const chave = window.Util.chaveLote(modelo, lote);
 
     const saldo = findSaldo(modelo, lote, componente);
@@ -205,7 +205,7 @@ window.Estoque = (() => {
       if (progVistos.has(pKey)) return;
       progVistos.add(pKey);
       (Array.isArray(p.Itens) ? p.Itens : []).forEach((it) => {
-        if (String(it.Componente || '').trim().toLocaleLowerCase('pt-BR') === c) {
+        if (window.Util.normNomeChave(it.Componente) === c) {
           fromProg += Number(it.Enviado) || 0;
         }
       });
@@ -909,7 +909,7 @@ window.Estoque = (() => {
     if (!isAvulso) {
       const modelObj = getModels().find((m) => mesmoModelo(m.Modelo_Base, modeloBase));
       const compCatalog = (modelObj?.Componentes || []).find(
-        (c) => String(c.Nome).toLocaleLowerCase('pt-BR') === componente.toLocaleLowerCase('pt-BR'));
+        (c) => window.Util.normNomeChave(c.Nome) === window.Util.normNomeChave(componente));
       if (compCatalog) {
         const metrics = getComponentMetrics(modeloBase, nomeLote, compCatalog);
         if (qtd > metrics.tetoEntrada) {
@@ -1083,7 +1083,7 @@ window.Estoque = (() => {
           !e._pendente &&
           String(e.Nome_Lote).toUpperCase() === 'AVULSO' &&
           mesmoModelo(e.Modelo_Base, avulsoItem.Modelo_Base) &&
-          String(e.Componente).toLocaleLowerCase('pt-BR') === String(avulsoItem.Componente).toLocaleLowerCase('pt-BR') &&
+          window.Util.normNomeChave(e.Componente) === window.Util.normNomeChave(avulsoItem.Componente) &&
           (Number(e.Qtd_Recebida) || 0) > 0
       )
       .sort((a, b) =>
@@ -1142,7 +1142,7 @@ window.Estoque = (() => {
       (m) => mesmoModelo(m.Modelo_Base, targetLot.Modelo_Base)
     );
     const compCatalog = (modelObj?.Componentes || []).find(
-      (c) => String(c.Nome).toLocaleLowerCase('pt-BR') === String(avulsoItem.Componente).toLocaleLowerCase('pt-BR')
+      (c) => window.Util.normNomeChave(c.Nome) === window.Util.normNomeChave(avulsoItem.Componente)
     );
     if (compCatalog) {
       const metrics = getComponentMetrics(targetLot.Modelo_Base, targetLot.Nome_Lote, compCatalog);

@@ -183,26 +183,33 @@ const Frota = (() => {
     return sessionObj;
   }
 
+  // Faixas das metas (mesmas dos inputs max=30/max=300; padroes
+  // 6/motorista e 56/dia). Valor fora da faixa, negativo, zero ou
+  // fracionario e invalido: na leitura cai para o fallback valido
+  // e no salvar e rejeitado com erro visivel, sem gravar nada.
+  const META_MOTORISTA_MAX = 30;
+  const META_DIA_MAX = 300;
+  function metaValida(valor, maximo, padrao) {
+    const n = Number(valor);
+    return Number.isInteger(n) && n >= 1 && n <= maximo ? n : padrao;
+  }
+
   function getMetaForShift(shiftValue) {
     const cfg = state.configFrota || {};
-    const fallback = Number(cfg.meta_viagens_turno) || 6;
+    const fallback = metaValida(cfg.meta_viagens_turno, META_MOTORISTA_MAX, 6);
     const normalized = normTurn(shiftValue);
-    if (normalized !== 'ALL' && Number(cfg[normalized]) > 0) {
-      return Number(cfg[normalized]);
-    }
-    return fallback;
+    if (normalized === 'ALL') return fallback;
+    return metaValida(cfg[normalized], META_MOTORISTA_MAX, fallback);
   }
 
   // Meta de viagens do dia/turno (progresso geral do Relatório do
   // Turno, padrão 56). Não confundir com a meta individual (6/motorista).
   function getMetaDiaForShift(shiftValue) {
     const cfg = state.configFrota || {};
-    const fallback = Number(cfg.meta_viagens_dia) || 56;
+    const fallback = metaValida(cfg.meta_viagens_dia, META_DIA_MAX, 56);
     const normalized = normTurn(shiftValue);
-    if (normalized !== 'ALL' && Number(cfg[`Dia ${normalized}`]) > 0) {
-      return Number(cfg[`Dia ${normalized}`]);
-    }
-    return fallback;
+    if (normalized === 'ALL') return fallback;
+    return metaValida(cfg[`Dia ${normalized}`], META_DIA_MAX, fallback);
   }
 
   function operationalDateStr(shiftValue, now = new Date()) {
@@ -467,7 +474,7 @@ const Frota = (() => {
     if (newlyExceeded) {
       playBottleneckBeep();
       toast(
-        `ALERTA GARGALO (+${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}): ${newlyExceeded.frota.frota} (${newlyExceeded.frota.motorista_atual || 'Motorista'}) atingiu ${formatDurationHM(newlyExceeded.cycle.totalMin)}!`,
+        `ALERTA GARGALO (≥${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}): ${newlyExceeded.frota.frota} (${newlyExceeded.frota.motorista_atual || 'Motorista'}) atingiu ${formatDurationHM(newlyExceeded.cycle.totalMin)}!`,
         6000
       );
     }
@@ -547,7 +554,7 @@ const Frota = (() => {
         <div class="attention-strip-inner">
           <div>
             <div class="u-97a34db3">${esc(label)}</div>
-            <strong class="u-fd91441e">${iconSvg('siren', 18)} Frota ${esc(att.frota)} a ${formatDurationHM(att.totalMin)} — ${formatDurationHM(att.overMin)} acima do limite · ${esc(att.motorista)}</strong>
+            <strong class="u-fd91441e">${iconSvg('siren', 18)} Frota ${esc(att.frota)} a ${formatDurationHM(att.totalMin)} — atraso a partir de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)} (+${formatDurationHM(att.overMin)}) · ${esc(att.motorista)}</strong>
             <div class="u-00ac3a03">${sub}</div>
           </div>
           <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
@@ -558,7 +565,7 @@ const Frota = (() => {
       <div class="attention-strip-inner">
         <div>
           <div class="u-97a34db3">${esc(label)}</div>
-          <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Frota ${esc(att.frota)} a ${formatDurationHM(att.totalMin)} do limite — faltam ${formatDurationHM(att.minLeft)} · ${esc(att.motorista)}</strong>
+          <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Frota ${esc(att.frota)} a ${formatDurationHM(att.totalMin)} de ciclo — faltam ${formatDurationHM(att.minLeft)} para ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)} · ${esc(att.motorista)}</strong>
           <div class="u-00ac3a03">${sub}</div>
         </div>
         <button type="button" class="button" data-attention-action="frota">Ver frota</button>
@@ -2043,7 +2050,7 @@ const Frota = (() => {
         <div class="card-header">
           <div>
             <h2 class="card-title">${iconSvg('truck', 18)} Controle de Frotas & Radar de Gargalos · ${esc(shiftScopeLabel)}</h2>
-            <p class="card-sub">Monitoramento mobile da soma: <strong>1. Saída + 2. Descarga + 3. Retorno</strong> (Limite: ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}).</p>
+            <p class="card-sub">Monitoramento mobile da soma: <strong>1. Saída + 2. Descarga + 3. Retorno</strong> (atraso a partir de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}).</p>
           </div>
           <button type="button" id="btnToggleFrotaSound" class="button ${state.soundEnabled ? 'button-cyan' : 'button-ghost'} u-bb0425a5">
             ${iconSvg(state.soundEnabled ? 'bell' : 'bell-off', 16)} ${state.soundEnabled ? 'Som: ON' : 'Som: OFF'}
@@ -2074,14 +2081,14 @@ const Frota = (() => {
             <label class="field">
               <span>Meta/Motorista · ${esc(metaLabelTurn)}</span>
               <div class="meta-edit-row">
-                <input type="number" id="frotaMetaInput" class="control" min="1" max="30" value="${getMetaForShift(metaLabelTurn)}">
+                <input type="number" id="frotaMetaInput" class="control" min="1" max="30" step="1" inputmode="numeric" value="${getMetaForShift(metaLabelTurn)}">
                 <button type="button" id="btnSalvarMetaFrota" class="button button-primary">Salvar</button>
               </div>
             </label>
             <label class="field">
               <span>Meta do Dia · ${esc(metaLabelTurn)}</span>
               <div class="meta-edit-row">
-                <input type="number" id="frotaMetaDiaInput" class="control" min="1" max="300" value="${getMetaDiaForShift(metaLabelTurn)}">
+                <input type="number" id="frotaMetaDiaInput" class="control" min="1" max="300" step="1" inputmode="numeric" value="${getMetaDiaForShift(metaLabelTurn)}">
                 <button type="button" id="btnSalvarMetaDiaFrota" class="button button-primary">Salvar</button>
               </div>
             </label>
@@ -2093,7 +2100,7 @@ const Frota = (() => {
         ${(() => {
           const ativas = criticalFrotas.length + warnFrotas.length + okActiveFrotas.length;
           const pct = ativas ? Math.round((okActiveFrotas.length / ativas) * 100) : 100;
-          const estado = criticalFrotas.length ? ['danger','Frota atrasada', `${criticalFrotas.length} frota(s) acima do SLA de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}`]
+          const estado = criticalFrotas.length ? ['danger','Frota atrasada', `${criticalFrotas.length} frota(s) no atraso (SLA a partir de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)})`]
             : warnFrotas.length ? ['warn','Atenção ao ciclo', `${warnFrotas.length} frota(s) perto do limite de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}`]
             : ['ok','Frotas no prazo', ativas ? 'Todas as frotas em ciclo dentro do SLA' : 'Nenhuma frota em ciclo agora'];
           return `<div class="semaforo-turno ${estado[0]}">
@@ -2111,7 +2118,7 @@ const Frota = (() => {
         <article class="kpi-card">
           <div class="kpi-head"><div class="kpi-label">Ciclo Médio</div><span class="kpi-tile">${iconSvg('timer', 16)}</span></div>
           <div class="kpi-value frota-time-value">${formatDurationHM(stats.avgCycleMin)}</div>
-          <span class="kpi-chip ${stats.avgCycleMin > 50 ? 'danger' : stats.avgCycleMin >= 40 ? 'warn' : 'ok'}">${stats.avgCycleMin > 50 ? 'Acima do SLA' : `Meta ≤ ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}`}</span>
+          <span class="kpi-chip ${stats.avgCycleMin >= CYCLE_SLA_LIMIT_MIN ? 'danger' : stats.avgCycleMin >= CYCLE_SLA_WARN_MIN ? 'warn' : 'ok'}">${stats.avgCycleMin >= CYCLE_SLA_LIMIT_MIN ? `Atraso a partir de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}` : `Meta < ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}`}</span>
           <div class="kpi-sub frota-kpi-times"><span>Saída<strong>${formatDurationHM(stats.avgTransitMin)}</strong></span><span>Desc.<strong>${formatDurationHM(stats.avgUnloadMin)}</strong></span><span>Ret.<strong>${formatDurationHM(stats.avgReturnMin)}</strong></span></div>
         </article>
         <article class="kpi-card">
@@ -2163,7 +2170,7 @@ const Frota = (() => {
 
             const slaPillHtml = cycle.isTrackedCycle
               ? (cycle.severity === 'CRITICAL'
-                ? `<span class="sla-pill u-22229dd7">${iconSvg('triangle-alert', 14)} ATRASADO +<span class="frota-time-value">${formatDurationHM(cycle.totalMin - CYCLE_SLA_LIMIT_MIN)}</span></span>`
+                ? `<span class="sla-pill u-22229dd7">${iconSvg('triangle-alert', 14)} ATRASADO ≥<span class="frota-time-value">${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}</span> (+<span class="frota-time-value">${formatDurationHM(cycle.totalMin - CYCLE_SLA_LIMIT_MIN)}</span>)</span>`
                 : (cycle.severity === 'WARN'
                   ? `<span class="sla-pill u-17996e89">${iconSvg('triangle-alert', 14)} ATENÇÃO (<span class="frota-time-value">${formatDurationHM(cycle.totalMin)}</span>)</span>`
                   : `<span class="sla-pill u-7c9fd284">${iconSvg('circle-check', 14)} NO PRAZO</span>`))
@@ -2173,7 +2180,7 @@ const Frota = (() => {
             const threeStagesBlockHtml = cycle.isTrackedCycle ? `
               <div class="u-c53228ba">
                 <div class="u-a719ec1b">
-                  <span class="u-347f9765">Ciclo Total (Meta ≤ ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)})</span>
+                  <span class="u-347f9765">Ciclo Total (Meta < ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)})</span>
                   <div class="sla-ring sla-ring-${cycle.severity.toLowerCase()}" data-sla-ring="${esc(f.etapa_inicio)}" data-sla-offset="${cycle.priorSec}">
                     <svg class="sla-ring-svg" viewBox="0 0 104 104" aria-hidden="true">
                       <circle class="sla-ring-track" cx="52" cy="52" r="46"></circle>
@@ -2283,14 +2290,14 @@ const Frota = (() => {
 
       <details class="card cockpit-fold u-8b81daf2" data-fold-id="gestao-atrasadas"${state.openFolds.has('gestao-atrasadas') ? ' open' : ''}>
         <summary>
-          <span class="cockpit-fold-title">${iconSvg('siren', 18)} Viagens Encerradas Acima de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}</span>
+          <span class="cockpit-fold-title">${iconSvg('siren', 18)} Viagens Encerradas a partir de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}</span>
           <span class="cockpit-fold-summary${stats.delayedTrips.length ? ' fold-summary-danger' : ''}">${stats.delayedTrips.length} viagem(ns)</span>
           ${FOLD_CHEVRON}
         </summary>
         <div class="cockpit-fold-body">
           <p class="card-sub">Histórico de gargalos e motivos cobrados no turno.</p>
           <div class="u-1e91ed3e">
-            ${stats.delayedTrips.length ? '' : '<div class="empty-state"><strong class="empty-state-title">Nenhuma viagem acima do SLA</strong><p class="empty-state-text">Todas as viagens encerradas dentro do limite neste filtro.</p></div>'}
+            ${stats.delayedTrips.length ? '' : '<div class="empty-state"><strong class="empty-state-title">Nenhuma viagem a partir do SLA</strong><p class="empty-state-text">Todas as viagens encerradas abaixo de ' + formatDurationHM(CYCLE_SLA_LIMIT_MIN) + ' neste filtro.</p></div>'}
             ${stats.delayedTrips.slice().reverse().map((dt) => `
               <div class="u-8a97b50f">
                 <div class="u-0ac045cc">
@@ -2393,9 +2400,25 @@ const Frota = (() => {
       state.manageDate = operationalDateStr(state.manageShift);
       render();
     });
+    // Le e valida a meta digitada: 999/negativo/zero/fracionario/
+    // vazio sao rejeitados com erro visivel e nada e salvo (antes
+    // Number(...) || padrao deixava 999 e -5 passarem e trocava
+    // zero pelo padrao em silencio).
+    const lerMetaInput = (id, maximo, rotulo) => {
+      const input = document.getElementById(id);
+      const bruto = String(input?.value ?? '').trim();
+      const val = Number(bruto);
+      if (!bruto || !Number.isInteger(val) || val < 1 || val > maximo) {
+        toast(`${rotulo} inválida: informe um número inteiro entre 1 e ${maximo}. Nada foi salvo.`, 5000);
+        if (input) { input.focus(); if (input.select) input.select(); }
+        return null;
+      }
+      return val;
+    };
     document.getElementById('btnSalvarMetaFrota')?.addEventListener('click', () => {
       if (!['ADMIN_GERAL', 'LIDER_TURNO'].includes(String(state.session?.Perfil || '').toUpperCase())) { toast('Apenas Liderança ou Admin podem editar a meta de viagens.'); return; }
-      const val = Number(document.getElementById('frotaMetaInput')?.value) || 6;
+      const val = lerMetaInput('frotaMetaInput', META_MOTORISTA_MAX, 'Meta por motorista');
+      if (val === null) return;
       runAction({
         action: 'salvar_config_frota',
         turno: targetShift,
@@ -2404,7 +2427,8 @@ const Frota = (() => {
     });
     document.getElementById('btnSalvarMetaDiaFrota')?.addEventListener('click', () => {
       if (!['ADMIN_GERAL', 'LIDER_TURNO'].includes(String(state.session?.Perfil || '').toUpperCase())) { toast('Apenas Liderança ou Admin podem editar a meta de viagens.'); return; }
-      const val = Number(document.getElementById('frotaMetaDiaInput')?.value) || 56;
+      const val = lerMetaInput('frotaMetaDiaInput', META_DIA_MAX, 'Meta do dia');
+      if (val === null) return;
       runAction({
         action: 'salvar_config_frota',
         turno: targetShift,
@@ -2464,7 +2488,7 @@ const Frota = (() => {
       const msg = [
         `⚠️ *COBRANÇA DE CICLO · FROTA ${t.frota}* (${shiftDisplay})`,
         `👷 Motorista: *${t.motorista}*`,
-        `⏱️ Tempo acumulado: *${formatDurationHM(t.totalMin)}* (Limite: ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)})`,
+        `⏱️ Tempo acumulado: *${formatDurationHM(t.totalMin)}* (atraso a partir de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)})`,
         `📊 Etapas: Saída ${formatDurationHM(t.transitoMin)} | Espera/Descarga ${formatDurationHM(t.descargaMin)} | Retorno ${formatDurationHM(t.retornoMin)}`,
         `📍 Maior retenção: *${t.bottleneckStage}*`,
         `Qual o status atual e motivo do atraso para retorno?`

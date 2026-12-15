@@ -536,16 +536,17 @@ const DB = (() => {
   // que começou; na PASSAGEM a margem vai até 12:00 (sábado sai 08:35).
   function operationalDateForDriverEvent(turno, tipo, when = new Date()) {
     // Margem da PASSAGEM até 12:00 é intencional (sábado sai 08:35).
-    const key = String(turno || '').replace(/^Turno\s+/i, '').trim().toUpperCase();
+    const key = window.Util.turnKey(turno);
     return window.Util.operationalDate(key === 'C' ? 'Turno C' : 'ALL', when, tipo === 'PASSAGEM' ? 12 : 9);
   }
 
   function buildMotoristaEvento({ tipo, motorista, matricula, frota, turno, registradoEm, idEvento }) {
     const when = registradoEm ? new Date(registradoEm) : new Date();
     const validWhen = Number.isNaN(when.getTime()) ? new Date() : when;
-    const turnoNorm = ['A', 'B', 'C'].includes(String(turno || '').replace(/^Turno\s+/i, '').trim().toUpperCase())
-      ? `Turno ${String(turno).replace(/^Turno\s+/i, '').trim().toUpperCase()}`
-      : 'Turno B';
+    // Turno desconhecido fica vazio (evento best-effort honesto),
+    // nunca fabricado como Turno B.
+    const turnoKeyEvento = window.Util.turnKey(turno);
+    const turnoNorm = ['A', 'B', 'C'].includes(turnoKeyEvento) ? `Turno ${turnoKeyEvento}` : '';
     return {
       id_evento: /^[A-Za-z0-9._-]{3,80}$/.test(String(idEvento || '')) ? String(idEvento) : `EV-${validWhen.getTime()}-${Math.random().toString(36).slice(2, 9)}`,
       data_operacional: operationalDateForDriverEvent(turnoNorm, tipo, validWhen),
@@ -576,7 +577,7 @@ const DB = (() => {
 
   function mapShiftControlRow(row) {
     const rawTurn = String(row.turno || row.Turno || '').trim();
-    const key = rawTurn.replace(/^Turno\s+/i, '').trim().toUpperCase();
+    const key = window.Util.turnKey(rawTurn);
     const turno = ['A', 'B', 'C'].includes(key) ? `Turno ${key}` : (rawTurn || 'Turno B');
     const status = String(row.status || row.Status || 'ABERTO').trim().toUpperCase();
     return {
@@ -809,10 +810,10 @@ const DB = (() => {
     if (perfil === 'ADMIN') perfil = ['9165', '1001'].includes(matricula) ? 'ADMIN_GERAL' : 'LIDER_TURNO';
     const normalizeTurn = (value) => {
       const turnValue = String(value || '').trim();
-      if (/^TODOS$/i.test(turnValue)) return 'TODOS';
-      if (/^GERAL$/i.test(turnValue)) return 'Geral';
-      if (/^Turno\s+[ABC]$/i.test(turnValue)) return `Turno ${turnValue.slice(-1).toUpperCase()}`;
-      if (/^[ABC]$/i.test(turnValue)) return `Turno ${turnValue.toUpperCase()}`;
+      const key = window.Util.turnKey(turnValue);
+      if (key === 'TODOS') return 'TODOS';
+      if (key === 'GERAL') return 'Geral';
+      if (['A', 'B', 'C'].includes(key)) return `Turno ${key}`;
       return turnValue || 'Turno B';
     };
     // COORDENADOR (somente leitura): sem turno vinculado, enxerga A/B/C
@@ -1201,12 +1202,16 @@ const DB = (() => {
 
   const turnKey = window.Util.turnKey;
 
+  // Turno invalido/ausente devolve '' — NUNCA 'Turno B' silencioso
+  // (meta, passagem e cadastro iam para o turno errado). Quem
+  // escreve em turno especifico valida o '' e rejeita; ultimo_turno
+  // de frota grava '' honesto quando ninguem sabe o turno.
   function normalizeShiftForSql(value) {
     const key = turnKey(value);
     if (key === 'A') return 'Turno A';
     if (key === 'B') return 'Turno B';
     if (key === 'C') return 'Turno C';
-    return 'Turno B';
+    return '';
   }
 
   // ---- Validação de escrita (item 4, revisão 11/12/2026) ----
@@ -1220,6 +1225,9 @@ const DB = (() => {
     const role = String(session.Perfil || '').toUpperCase();
     const pedido = turnKey(payloadTurno);
     if (role === 'ADMIN_GERAL') {
+      if (pedido && !['A', 'B', 'C', 'TODOS', 'GERAL', 'ALL'].includes(pedido)) {
+        throw apiError('Turno inválido. Selecione um turno específico (A, B ou C) para lançar.', 'INVALID_INPUT');
+      }
       const alvo = ['A', 'B', 'C'].includes(pedido)
         ? pedido
         : turnKey(session.Turno);
@@ -1255,6 +1263,27 @@ const DB = (() => {
     return texto;
   }
 
+  // Data de escrita precisa existir no calendario: '2026-02-31'
+  // passava no regex antigo e o Date rolava para 03/03 em
+  // silencio. Leitura legada nao passa por aqui.
+  function assertDataIsoValida(valor, rotulo) {
+    const texto = String(valor === null || valor === undefined ? '' : valor).trim();
+    if (!window.Util.isDataIsoValida(texto)) {
+      throw apiError(`${rotulo} inválida.`, 'INVALID_INPUT');
+    }
+    return texto;
+  }
+
+  function assertTimestampValido(valor, rotulo) {
+    const texto = String(valor === null || valor === undefined ? '' : valor).trim();
+    const prefixo = texto.slice(0, 10);
+    if ((/^\d{4}-\d{2}-\d{2}$/.test(prefixo) && !window.Util.isDataIsoValida(prefixo))
+      || Number.isNaN(new Date(texto).getTime())) {
+      throw apiError(`${rotulo} inválido.`, 'INVALID_INPUT');
+    }
+    return texto;
+  }
+
   // Catálogo oficial (modelos) + componente + meta, como registrar_entrada.
   async function fetchComponenteCatalogo(modeloBaseBruto, componente) {
     const modeloBase = window.Util.normalizarModeloBase(modeloBaseBruto);
@@ -1266,7 +1295,7 @@ const DB = (() => {
       throw apiError(`Modelo "${modeloBase}" não encontrado no catálogo oficial do banco.`, 'NOT_FOUND');
     }
     const comp = modelRow.Componentes.find(
-      (c) => c.Nome && c.Nome.toLocaleLowerCase('pt-BR') === String(componente || '').trim().toLocaleLowerCase('pt-BR')
+      (c) => c.Nome && window.Util.normNomeChave(c.Nome) === window.Util.normNomeChave(componente)
     );
     if (!comp) {
       throw apiError(`Componente "${componente}" não pertence ao modelo ${modeloBase}.`, 'INVALID_INPUT');
@@ -1296,8 +1325,12 @@ const DB = (() => {
   async function fetchEnviadoTotal(nomeLote, modeloBase, componente, ignorarId = '') {
     const base = window.Util.normalizarModeloBase(modeloBase);
     const chave = window.Util.chaveComponenteLote(base, nomeLote, componente);
+    // Sem filtro ilike de componente: o Postgres nao casa acento/
+    // espaco duplo ('Caixárias' x 'Caixarias') e a grafia variante
+    // ficava fora do teto. Modelo filtra no banco; a identidade
+    // canonica do componente filtra aqui.
     const rows = await restRequest(
-      `apontamentos?select=id_apontamento,nome_lote,modelo_base,componente,qtd_enviada,status&modelo_base=ilike.${encodeURIComponent(base)}&componente=ilike.${encodeURIComponent(componente)}&limit=5000`
+      `apontamentos?select=id_apontamento,nome_lote,modelo_base,componente,qtd_enviada,status&modelo_base=ilike.${encodeURIComponent(base)}&limit=5000`
     );
     const vistos = new Set();
     return (Array.isArray(rows) ? rows : [])
@@ -1320,7 +1353,7 @@ const DB = (() => {
   async function fetchSaldoComponenteCanonico(modeloBase, nomeLote, componente) {
     const base = window.Util.normalizarModeloBase(modeloBase);
     const rows = await restRequest(
-      `estoque_saldo?select=*&modelo_base=ilike.${encodeURIComponent(base)}&componente=ilike.${encodeURIComponent(componente)}&limit=1000`
+      `estoque_saldo?select=*&modelo_base=ilike.${encodeURIComponent(base)}&limit=1000`
     );
     const mapeadas = (Array.isArray(rows) ? rows : []).map(mapEstoqueSaldoRow);
     return window.Util.somarSaldoComponente(mapeadas, base, nomeLote, componente);
@@ -1384,6 +1417,7 @@ const DB = (() => {
   // não velho demais para ser desta operação (fila offline longa).
   // Sem isso o SLA era falsificável com um timestamp qualquer.
   function assertTimestampEtapa(iso, anteriorIso, rotulo = 'Horário da etapa') {
+    assertTimestampValido(iso, rotulo);
     const t = new Date(iso || '').getTime();
     if (Number.isNaN(t)) {
       throw apiError(`${rotulo} inválido.`, 'INVALID_INPUT');
@@ -1541,6 +1575,9 @@ const DB = (() => {
           'Apenas Liderança, Suporte ou Admin Geral podem abrir ou encerrar turnos.'
         );
         const targetTurn = normalizeShiftForSql(payload.Turno || session.Turno);
+        if (!targetTurn) {
+          throw apiError('Selecione um turno específico (A, B ou C) para abrir ou encerrar.', 'INVALID_INPUT');
+        }
         const nextStatus = String(payload.Status || '').trim().toUpperCase();
         if (!['ABERTO', 'ENCERRADO'].includes(nextStatus)) {
           throw apiError('Status de turno inválido.', 'INVALID_INPUT');
@@ -1603,7 +1640,7 @@ const DB = (() => {
         }
 
         const compCatalog = modelRow.Componentes.find(
-          (c) => c.Nome.toLocaleLowerCase('pt-BR') === componente.toLocaleLowerCase('pt-BR')
+          (c) => window.Util.normNomeChave(c.Nome) === window.Util.normNomeChave(componente)
         );
         if (!compCatalog) {
           throw apiError(`Componente "${componente}" não pertence ao modelo ${modeloBase}.`, 'INVALID_INPUT');
@@ -1687,11 +1724,17 @@ const DB = (() => {
           }
         }
 
-        const nowIso = payload.DataHora || new Date().toISOString();
+        const nowIso = assertTimestampValido(
+          payload.DataHora || new Date().toISOString(), 'A data/hora da entrada');
+        const dataRefEntrada = payload.Data_Ref
+          ? assertDataIsoValida(payload.Data_Ref, 'A data operacional da entrada')
+          : assertDataIsoValida(
+            /^\d{4}-\d{2}-\d{2}/.test(nowIso) ? nowIso.slice(0, 10) : window.Util.todayStr(new Date(nowIso)),
+            'A data operacional da entrada');
         const row = {
           id_entrada: idEntrada,
           data_hora: nowIso,
-          data_ref: String(payload.Data_Ref || nowIso.slice(0, 10)),
+          data_ref: dataRefEntrada,
           hora_ref: String(payload.Hora_Ref || new Date().toTimeString().slice(0, 8)),
           estoquista: String(session.Nome || '').trim(),
           matricula_estoquista: String(session.Matricula || '').trim(),
@@ -2075,10 +2118,8 @@ const DB = (() => {
         const nowIso = assertTimestampEtapa(
           payload.inicio_carregamento || new Date().toISOString(), null, 'Horário de início do carregamento'
         );
-        const dataRef = String(payload.data_ref || nowIso.slice(0, 10)).trim();
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRef)) {
-          throw apiError('Data da viagem inválida.', 'INVALID_INPUT');
-        }
+        const dataRef = assertDataIsoValida(
+          String(payload.data_ref || nowIso.slice(0, 10)).trim(), 'Data da viagem');
 
         const current = await fetchFrotaAtual(frota);
         if (!current) throw apiError('Frota não encontrada no pátio. Assuma a frota antes de carregar.', 'NOT_FOUND');
@@ -2618,6 +2659,9 @@ const DB = (() => {
           const current = await fetchFrotaAtual(frotaEvento);
           if (!current) throw apiError('Frota não encontrada no pátio.', 'NOT_FOUND');
           turnoEvento = normalizeShiftForSql(bruto.turno || current.ultimo_turno || current.turno_atual || session.Turno_Vinculado);
+          if (!turnoEvento) {
+            throw apiError('Evento de passagem sem turno válido (A, B ou C).', 'INVALID_INPUT');
+          }
           assertGestaoDoTurno(turnoEvento);
           const titularAtual = isSameDriverRecord(current, motoristaEvento, matriculaEvento);
           const titularAnterior = Boolean(canonNomeMotorista(current.ultimo_motorista))
@@ -2663,10 +2707,9 @@ const DB = (() => {
         const modeloBase = window.Util.normalizarModeloBase(assertTextoObrigatorio(payload.Modelo_Base, 'O modelo'));
         const componente = assertTextoObrigatorio(payload.Componente, 'O componente');
         const turno = assertTurnoDaSessao(session, payload.Turno);
-        const dataRef = assertTextoObrigatorio(payload.Data_Ref, 'A data operacional');
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRef)) {
-          throw apiError('Data operacional da avaria inválida.', 'INVALID_INPUT');
-        }
+        const dataRef = assertDataIsoValida(
+          assertTextoObrigatorio(payload.Data_Ref, 'A data operacional'),
+          'Data operacional da avaria');
         const row = {
           id: assertTextoObrigatorio(payload.ID_Avaria, 'O ID da avaria'),
           data_ref: dataRef,
@@ -2678,7 +2721,7 @@ const DB = (() => {
           descricao,
           operador: String(session.Nome || '').trim(),
           matricula: String(session.Matricula || ''),
-          criado_em: payload.Criado_Em || new Date().toISOString()
+          criado_em: assertTimestampValido(payload.Criado_Em || new Date().toISOString(), 'A data/hora da avaria')
         };
         try {
           await restRequest('avarias?on_conflict=id', {
@@ -2745,6 +2788,9 @@ const DB = (() => {
       if (payload.action === 'salvar_config_frota') {
         assertPermission(session, () => isAdmin || isLeader, 'Apenas Liderança ou Admin podem editar a meta de viagens.');
         const targetTurn = normalizeShiftForSql(payload.turno || session.Turno || session.Turno_Vinculado);
+        if (!targetTurn) {
+          throw apiError('Selecione um turno específico (A, B ou C) para alterar a meta.', 'INVALID_INPUT');
+        }
         if (isLeader && turnKey(targetTurn) !== turnKey(session.Turno_Vinculado)) {
           throw apiError('Você só pode alterar a meta de viagens do seu próprio turno.', 'FORBIDDEN');
         }
@@ -2846,14 +2892,10 @@ const DB = (() => {
           throw apiError('ID de correção inválido.', 'INVALID_INPUT');
         }
         const turno = assertTurnoDaSessao(session, payload.Turno);
-        const dataRef = assertTextoObrigatorio(payload.Data_Ref, 'A data da correção');
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRef)) {
-          throw apiError('Data da correção inválida.', 'INVALID_INPUT');
-        }
-        const dataHora = assertTextoObrigatorio(payload.DataHora, 'O horário do ciclo');
-        if (Number.isNaN(new Date(dataHora).getTime())) {
-          throw apiError('Horário do ciclo inválido.', 'INVALID_INPUT');
-        }
+        const dataRef = assertDataIsoValida(
+          assertTextoObrigatorio(payload.Data_Ref, 'A data da correção'), 'Data da correção');
+        const dataHora = assertTimestampValido(
+          assertTextoObrigatorio(payload.DataHora, 'O horário do ciclo'), 'Horário do ciclo');
         const correcao = {
           id: idCorrecao,
           cicloId: String(payload.Ciclo_Id || ''),
@@ -2904,14 +2946,10 @@ const DB = (() => {
           }
           idsVistos.add(idApontamento);
           assertTurnoDaSessao(session, item.Turno || turno);
-          const dataRef = assertTextoObrigatorio(item.Data_Ref, 'A data do lançamento');
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRef)) {
-            throw apiError('Data do lançamento inválida.', 'INVALID_INPUT');
-          }
-          const dataHora = item.DataHora || new Date().toISOString();
-          if (Number.isNaN(new Date(dataHora).getTime())) {
-            throw apiError('Data/hora do lançamento inválida.', 'INVALID_INPUT');
-          }
+          const dataRef = assertDataIsoValida(
+            assertTextoObrigatorio(item.Data_Ref, 'A data do lançamento'), 'Data do lançamento');
+          const dataHora = assertTimestampValido(
+            item.DataHora || new Date().toISOString(), 'Data/hora do lançamento');
           return {
             id_apontamento: idApontamento,
             id_viagem: String(item.ID_Viagem || payload.ID_Viagem || ''),
@@ -2951,9 +2989,9 @@ const DB = (() => {
               'INVALID_INPUT'
             );
           }
-          const identico = String(existente.nome_lote || '').toLocaleLowerCase('pt-BR') === item.nome_lote.toLocaleLowerCase('pt-BR')
-            && String(existente.modelo_base || '').toUpperCase() === item.modelo_base
-            && String(existente.componente || '').toLocaleLowerCase('pt-BR') === item.componente.toLocaleLowerCase('pt-BR')
+          const identico = window.Util.mesmoLoteCanonico(
+              existente.modelo_base, existente.nome_lote, item.modelo_base, item.nome_lote)
+            && window.Util.normNomeChave(existente.componente) === window.Util.normNomeChave(item.componente)
             && Number(existente.qtd_enviada) === item.qtd_enviada;
           if (!identico) {
             throw apiError('ID de apontamento já utilizado com outros dados. Lance uma nova viagem.', 'INVALID_INPUT');
@@ -3310,7 +3348,7 @@ const DB = (() => {
             modelo_base: modeloBase,
             turno_vinculado: turnoVinculado,
             ativo: 'SIM',
-            data_criacao: payload.Data_Criacao || new Date().toISOString()
+            data_criacao: assertTimestampValido(payload.Data_Criacao || new Date().toISOString(), 'A data de criação do lote')
           }
         });
         mirrorToSheets(payload);
@@ -3400,6 +3438,9 @@ const DB = (() => {
 
         if (!ALLOWED_ROLES.includes(targetPerfil)) {
           throw apiError('Perfil de acesso inválido.', 'INVALID_INPUT');
+        }
+        if (!targetTurno) {
+          throw apiError('Selecione o turno vinculado (A, B ou C) do cadastro.', 'INVALID_INPUT');
         }
         if (!/^[A-Za-z0-9._-]{3,30}$/.test(targetMatricula)) {
           throw apiError('Matrícula inválida.', 'INVALID_INPUT');
@@ -3558,13 +3599,16 @@ const DB = (() => {
       if (payload.action === 'salvar_recurso') {
         assertPermission(session, () => isAdmin || isLeader);
         const tipo = String(payload.Tipo || 'MOTORISTA').toUpperCase();
-        const nome = String(payload.Nome || '').trim().toUpperCase();
+        const nome = String(payload.Nome || '').normalize('NFC').trim().toUpperCase().replace(/\s+/g, ' ');
         const ativo = String(payload.Ativo || 'SIM').toUpperCase();
-        const rawTurno = isLeader ? session.Turno_Vinculado : String(payload.Turno_Vinculado || 'Turno B');
+        const rawTurno = isLeader ? session.Turno_Vinculado : String(payload.Turno_Vinculado || '');
         const turno = turnKey(rawTurno) === 'TODOS' ? 'TODOS' : normalizeShiftForSql(rawTurno);
 
         if (!nome || !['MOTORISTA', 'FROTA'].includes(tipo) || !['SIM', 'NAO'].includes(ativo)) {
           throw apiError('Informe um tipo, nome e status válidos.', 'INVALID_INPUT');
+        }
+        if (!turno) {
+          throw apiError('Selecione o turno vinculado (A, B ou C) do cadastro.', 'INVALID_INPUT');
         }
 
         if (payload.ID_Recurso && !String(payload.ID_Recurso).startsWith('seed-')) {
@@ -3582,10 +3626,14 @@ const DB = (() => {
           });
           assertLinhasAfetadas(updatedRecurso, 'Cadastro de motorista/frota não encontrado.');
         } else {
-          const dup = await restRequest(
-            `recursos_turno?select=id&tipo=eq.${encodeURIComponent(tipo)}&nome=ilike.${encodeURIComponent(nome)}&turno_vinculado=eq.${encodeURIComponent(turno)}&limit=1`
+          // Duplicidade pela identidade sem acento/espaco duplo:
+          // 'JOÃO SILVA' nao nasce de novo como 'JOAO SILVA'.
+          const candidatosDup = await restRequest(
+            `recursos_turno?select=id,nome&tipo=eq.${encodeURIComponent(tipo)}&turno_vinculado=eq.${encodeURIComponent(turno)}&limit=500`
           );
-          if (Array.isArray(dup) && dup.length) {
+          const dup = (Array.isArray(candidatosDup) ? candidatosDup : [])
+            .filter((r) => window.Util.normNomeChave(r.nome) === window.Util.normNomeChave(nome));
+          if (dup.length) {
             await restRequest(`recursos_turno?id=eq.${encodeURIComponent(dup[0].id)}`, {
               method: 'PATCH',
               headers: { Prefer: 'return=minimal' },
@@ -3645,8 +3693,9 @@ const DB = (() => {
         const turnoDestino = normalizeShiftForSql(payload.Turno_Destino || '');
         const lotes = Array.isArray(payload.Lotes) ? payload.Lotes : [];
         const pendencias = Array.isArray(payload.Pendencias) ? payload.Pendencias : [];
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataOperacional)) {
-          throw apiError('Data operacional inválida para a passagem.', 'INVALID_INPUT');
+        assertDataIsoValida(dataOperacional, 'Data operacional da passagem');
+        if (!turnoOrigem || !turnoDestino) {
+          throw apiError('Turno de origem e de destino devem ser específicos (A, B ou C).', 'INVALID_INPUT');
         }
         if (turnKey(turnoOrigem) === turnKey(turnoDestino)) {
           throw apiError('O turno destino deve ser diferente do turno de origem.', 'INVALID_INPUT');
@@ -3726,16 +3775,14 @@ const DB = (() => {
         // fora da assinatura — o fechamento sempre quebrava aqui.
         assertPermission(session, () => isAdmin || isLeader || isSupport, 'Apenas Liderança, Suporte ou Admin Geral podem finalizar o turno.');
         const dataOperacional = String(payload.Data_Operacional || payload.data_operacional || '').trim();
-        const turnoKey = turnKey(payload.Turno || payload.turno || '');
+        const chaveTurnoRelatorio = turnKey(payload.Turno || payload.turno || '');
         const resumo = String(payload.Resumo || payload.resumo || '').trim();
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dataOperacional)) {
-          throw new Error('Data operacional inválida.');
-        }
-        if (turnoKey === 'ALL' || turnoKey === 'TODOS' || !turnoKey) {
-          throw new Error('Selecione um turno específico antes de finalizar.');
+        assertDataIsoValida(dataOperacional, 'Data operacional');
+        if (!['A', 'B', 'C'].includes(chaveTurnoRelatorio)) {
+          throw apiError('Selecione um turno específico antes de finalizar.', 'INVALID_INPUT');
         }
         if (!resumo) {
-          throw new Error('Resumo do relatório vazio.');
+          throw apiError('Resumo do relatório vazio.', 'INVALID_INPUT');
         }
         const turno = normalizeShiftForSql(payload.Turno || payload.turno);
         const actor = `${session.Nome} (${session.Matricula})`; // auditoria 11/12: getCurrentActor não existia
@@ -3783,7 +3830,7 @@ const DB = (() => {
   // DB.clearQueueErrors() depois de avisar o usuário.
   const QUEUE_DEFINITIVE_CODES = [
     'INVALID_ACTION', 'NOT_FOUND', 'INVALID_INPUT', 'DUPLICATE_MATRICULA',
-    'DUPLICATE_PASSAGEM', 'SHIFT_CLOSED', 'FORBIDDEN', 'LOT_HAS_RECORDS',
+    'SHIFT_CLOSED', 'FORBIDDEN', 'LOT_HAS_RECORDS',
     'LAST_ADMIN'
   ];
 

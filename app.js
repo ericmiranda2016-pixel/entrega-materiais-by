@@ -1040,10 +1040,11 @@
     const model = normalizeModelKey(progress.Modelo_Base);
     const definition = CATALOG[model];
     const existingItems = Array.isArray(progress.Itens) ? progress.Itens : [];
-    const sentByComponent = new Map(existingItems.map((item) => [
-      String(item.Componente || '').trim().toLocaleLowerCase('pt-BR'),
-      Number(item.Enviado) || 0
-    ]));
+    const sentByComponent = new Map();
+    existingItems.forEach((item) => {
+      const chave = window.Util.normNomeChave(item.Componente);
+      sentByComponent.set(chave, (sentByComponent.get(chave) || 0) + (Number(item.Enviado) || 0));
+    });
     const sentFromItems = existingItems.reduce((sum, item) => sum + (Number(item.Enviado) || 0), 0);
     const sent = Math.max(Number(progress.Total_Enviado) || 0, sentFromItems);
     if (Number(progress.Total_Meta) > 0) {
@@ -1064,7 +1065,7 @@
       return { ...progress, Total_Meta: 0, Total_Enviado: sent, Concluido: false };
     }
     const items = definition.components.map((component) => {
-      const enviado = sentByComponent.get(component.name.toLocaleLowerCase('pt-BR')) || 0;
+      const enviado = sentByComponent.get(window.Util.normNomeChave(component.name)) || 0;
       return {
         Componente: component.name,
         Meta: component.meta,
@@ -1149,7 +1150,7 @@
       if (normalizeDate(record.Data_Ref, record.DataHora, record.Turno) === dateRef(new Date(), record.Turno)) progress.MovidoHoje = true;
       if (record.Status === 'ESTORNADO') return;
       const component = progress.Itens.find((item) =>
-        item.Componente.toLocaleLowerCase('pt-BR') === String(record.Componente || '').toLocaleLowerCase('pt-BR')
+        window.Util.normNomeChave(item.Componente) === window.Util.normNomeChave(record.Componente)
       );
       if (component) component.Enviado += Number(record.Qtd_Enviada) || 0;
     });
@@ -1241,7 +1242,7 @@
     if (!lot) return null;
     // Grafias diferentes do mesmo lote: soma o enviado dos
     // progressos distintos, sem repetir o mesmo progresso.
-    const c = String(componentName || '').trim().toLocaleLowerCase('pt-BR');
+    const c = window.Util.normNomeChave(componentName);
     const vistos = new Set();
     let achou = null;
     lotProgress.forEach((progress) => {
@@ -1250,7 +1251,7 @@
       if (vistos.has(pKey)) return;
       vistos.add(pKey);
       (Array.isArray(progress.Itens) ? progress.Itens : []).forEach((item) => {
-        if (String(item.Componente || '').trim().toLocaleLowerCase('pt-BR') !== c) return;
+        if (window.Util.normNomeChave(item.Componente) !== c) return;
         if (!achou) achou = { ...item, Enviado: 0 };
         achou.Enviado += Number(item.Enviado) || 0;
         achou.Meta = Math.max(Number(achou.Meta) || 0, Number(item.Meta) || 0);
@@ -1561,7 +1562,7 @@
   function dateRef(date = new Date(), shift = null) {
     const effective = shift || (session ? currentShift() : '');
     // turnKey === 'C' preservado: só 'C'/'Turno C' exatos contam,
-    // diferente do normTurn (que aceita qualquer texto terminado em C).
+    // normTurn também é estrito desde o pacote 6 (texto terminado em C não vira turno).
     return window.Util.operationalDate(turnKey(effective) === 'C' ? 'Turno C' : 'ALL', date, 9);
   }
 
@@ -2237,13 +2238,13 @@
       }
       const model = normalizeModelKey(item.Modelo_Base);
       const lotName = window.Util.rotuloLote(item.Modelo_Base, item.Nome_Lote);
-      const componentName = String(item.Componente || '').trim().toLocaleLowerCase('pt-BR');
+      const componentName = window.Util.normNomeChave(item.Componente);
       const lot = activeLots.find((candidate) =>
         window.Util.mesmoLoteCanonico(candidate.model, candidate.name, item.Modelo_Base, item.Nome_Lote)
       );
-      const component = CATALOG[model]?.components.find((item) => item.name.toLocaleLowerCase('pt-BR') === componentName);
+      const component = CATALOG[model]?.components.find((item) => window.Util.normNomeChave(item.name) === componentName);
       if (!lot || !component || total > component.meta - sentForLotComponent(lot, component.name)) {
-        throw new Error(`O saldo de ${lotName} · ${componentName} mudou. Atualize os dados e revise a viagem.`);
+        throw new Error(`O saldo de ${lotName} · ${item.Componente} mudou. Atualize os dados e revise a viagem.`);
       }
     }
     const now = nowParts();
@@ -2298,7 +2299,7 @@
       lotProgress.push(progress);
     }
     const component = progress.Itens.find((item) =>
-      item.Componente.toLocaleLowerCase('pt-BR') === String(record.Componente || '').toLocaleLowerCase('pt-BR')
+      window.Util.normNomeChave(item.Componente) === window.Util.normNomeChave(record.Componente)
     );
     if (!component) return;
     component.Enviado = Math.max(0, (Number(component.Enviado) || 0) + delta);
@@ -2624,40 +2625,80 @@
     }
   }
 
-  function saveGovernance(event) {
+  async function saveGovernance(event) {
     event.preventDefault();
     if (!isGeneralAdmin()) return;
-    const currentUrl = DB.getApiUrl();
-    const requestedUrl = el('settingsApiUrl').value.trim();
-    const shiftSelect = ensureGovernanceShiftSelector();
-    const targetShift = normalizeShiftLabel(shiftSelect ? shiftSelect.value : currentShift());
+    const submitButton = event.submitter || null;
+    if (submitButton) submitButton.disabled = true;
+    try {
+      const currentUrl = DB.getApiUrl();
+      const requestedUrl = el('settingsApiUrl').value.trim();
+      const shiftSelect = ensureGovernanceShiftSelector();
+      const targetShift = normalizeShiftLabel(shiftSelect ? shiftSelect.value : currentShift());
 
-    if (!uiConfig.shifts) uiConfig.shifts = cloneDefaultGovernance();
-    // Foto de antes da edição: a camada de dados mescla só o turno
-    // que mudou sobre o valor fresco do banco (pacote 5), sem apagar
-    // liderança de outro turno salva por outro aparelho no meio.
-    const shiftsBase = JSON.parse(JSON.stringify(uiConfig.shifts));
-    uiConfig.shifts[targetShift] = {
-      coordinator: el('settingsCoordinator').value.trim(),
-      leadership: el('settingsLeadership').value.trim()
-    };
-    persistUiConfig();
-    DB.sendOrQueue({ action: 'salvar_governanca', shifts: uiConfig.shifts, shifts_base: shiftsBase }).catch(() => {});
+      if (!uiConfig.shifts) uiConfig.shifts = cloneDefaultGovernance();
+      // Foto de antes da edição: a camada de dados mescla só o turno
+      // que mudou sobre o valor fresco do banco (pacote 5), sem apagar
+      // liderança de outro turno salva por outro aparelho no meio.
+      const shiftsBase = JSON.parse(JSON.stringify(uiConfig.shifts));
+      const nextShifts = JSON.parse(JSON.stringify(shiftsBase));
+      nextShifts[targetShift] = {
+        coordinator: el('settingsCoordinator').value.trim(),
+        leadership: el('settingsLeadership').value.trim()
+      };
 
-    if (requestedUrl !== currentUrl) {
+      // Só diz "salva" depois que o banco aceita (ou a fila offline
+      // guarda para replay, mesmo padrão de salvar modelo/recurso):
+      // antes o toast de sucesso saía sem esperar e uma recusa do
+      // banco sumia no catch vazio, com o aparelho já alterado.
+      let naFilaOffline = false;
       try {
-        DB.setApiUrl(requestedUrl);
+        await DB.sendOrQueue({ action: 'salvar_governanca', shifts: nextShifts, shifts_base: shiftsBase });
       } catch (error) {
-        showToast(error.message, 5000);
-        return;
+        // sendOrQueue enfileira e relança só o transitório (offline/
+        // rede, 429, 5xx); recusa definitiva volta sem enfileirar.
+        // Confere a fila de verdade: transitório sem item guardado
+        // também é erro, nunca "salva".
+        const transitorio = error && (error.code === 'NETWORK_ERROR'
+          || Number(error.status) === 429 || Number(error.status) >= 500);
+        naFilaOffline = Boolean(transitorio) && DB.getQueue().some((item) =>
+          item && item.action === 'salvar_governanca' && !item._queueError
+          && JSON.stringify(item.shifts) === JSON.stringify(nextShifts));
+        if (!naFilaOffline) {
+          if (goToLoginIfUnauthorized(error)) return;
+          showToast(`Liderança do ${targetShift} NÃO salva: ${(error && error.message) || 'o banco recusou o salvamento.'} Nada foi alterado neste aparelho; o que você digitou ficou na tela para corrigir e tentar de novo.`, 7000);
+          return;
+        }
       }
-      showToast(requestedUrl
-        ? `Governança do ${targetShift} e URL atualizadas.`
-        : `Governança do ${targetShift} salva e espelho removido.`);
-    } else {
-      showToast(`Liderança do ${targetShift} salva com sucesso.`);
+
+      // Banco aceitou ou fila guardou: só agora o estado local muda.
+      uiConfig.shifts = nextShifts;
+      persistUiConfig();
+
+      if (requestedUrl !== currentUrl) {
+        try {
+          DB.setApiUrl(requestedUrl);
+        } catch (error) {
+          showToast(`Governança do ${targetShift} ${naFilaOffline ? 'na fila offline' : 'salva'}, mas a URL não foi atualizada: ${error.message}`, 6000);
+          refreshViews();
+          return;
+        }
+        showToast(requestedUrl
+          ? (naFilaOffline
+            ? `Governança do ${targetShift} na fila offline e URL atualizada.`
+            : `Governança do ${targetShift} e URL atualizadas.`)
+          : (naFilaOffline
+            ? `Governança do ${targetShift} na fila offline e espelho removido.`
+            : `Governança do ${targetShift} salva e espelho removido.`));
+      } else {
+        showToast(naFilaOffline
+          ? `Liderança do ${targetShift} salva na fila offline — envia ao reconectar.`
+          : `Liderança do ${targetShift} salva com sucesso.`);
+      }
+      refreshViews();
+    } finally {
+      if (submitButton) submitButton.disabled = false;
     }
-    refreshViews();
   }
 
   function modelComponents(model) {
@@ -3445,7 +3486,7 @@
     }
     const definitionDestino = CATALOG[normalizeModelKey(payload.Modelo_Base)];
     const compDestino = definitionDestino?.components.find(
-      (c) => c.name.toLocaleLowerCase('pt-BR') === payload.Componente.toLocaleLowerCase('pt-BR'));
+      (c) => window.Util.normNomeChave(c.name) === window.Util.normNomeChave(payload.Componente));
     if (compDestino && compDestino.meta > 0) {
       const mesmoDestino = window.Util.chaveComponenteLote(
           record.Modelo_Base, record.Nome_Lote, record.Componente)

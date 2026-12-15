@@ -221,13 +221,6 @@ const Cockpit = (() => {
       ? (DB.getCachedCiclosViagens() || []) : [];
   }
 
-  // Contagem unica (pacote 1): KPI/semaforo usam o MESMO resumo
-  // deduplicado do PNG e dos motoristas (operador + correcoes +
-  // apoio, sem dobrar). Nada de somar viagem/palete por fora.
-  function totalViagensMeta(dayRecords, resumo) {
-    return (resumo || resumoConferido(dayRecords)).totalViagens;
-  }
-
   // Regra final (Eric 14/12 18:00): viagens = lancamentos dos
   // operadores + correcoes diretas + apoio concluido, sem exigir
   // ciclo. Mesma base do KPI, da linha do motorista e dos totais
@@ -610,9 +603,6 @@ const Cockpit = (() => {
         ? DB.getCachedConfigFrota() : null;
       return window.Util.normalizarLotesFinalizados(cfg?.lotes_finalizados || []);
     } catch (_) { return []; }
-  }
-  function lotFinalizado(lot) {
-    return window.Util.loteEstaFinalizado(lotesFinalizados(), lot.model, lot.name);
   }
   function materiaisFinalizados() {
     try {
@@ -1053,7 +1043,7 @@ const Cockpit = (() => {
           p.Itens.forEach((it) => {
             const nome = String(it.Componente || '').trim();
             const atual = entry.items.find(
-              (c) => c.name.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'));
+              (c) => window.Util.normNomeChave(c.name) === window.Util.normNomeChave(nome));
             if (atual) {
               atual.sent += Number(it.Enviado) || 0;
               atual.meta = Math.max(atual.meta, Number(it.Meta) || 0);
@@ -1079,7 +1069,7 @@ const Cockpit = (() => {
         if (itemId) itensVistosLote.add(itemId);
         const entry = ensureLot(r.Nome_Lote, r.Modelo_Base, r.Turno);
         if (!entry) return;
-        const comp = entry.items.find((c) => c.name.toLocaleLowerCase('pt-BR') === String(r.Componente || '').trim().toLocaleLowerCase('pt-BR'));
+        const comp = entry.items.find((c) => window.Util.normNomeChave(c.name) === window.Util.normNomeChave(r.Componente));
         if (comp) comp.sent += Number(r.Qtd_Enviada) || 0;
         else entry.items.push({ name: String(r.Componente || '').trim(), meta: 0, sent: Number(r.Qtd_Enviada) || 0, received: 0, stock: 0 });
       });
@@ -1268,7 +1258,7 @@ const Cockpit = (() => {
         <div class="attention-strip-inner">
           <div>
             <div class="u-97a34db3">${escapeHtml(label)}</div>
-            <strong class="u-fd91441e">${iconSvg('siren', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min — ${att.overMin} min acima do limite · ${escapeHtml(att.motorista)}</strong>
+            <strong class="u-fd91441e">${iconSvg('siren', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min — atraso a partir de 50 min (+${att.overMin} min) · ${escapeHtml(att.motorista)}</strong>
             <div class="u-00ac3a03">${sub}</div>
             ${avariaLine}
           </div>
@@ -1280,7 +1270,7 @@ const Cockpit = (() => {
       <div class="attention-strip-inner">
         <div>
           <div class="u-97a34db3">${escapeHtml(label)}</div>
-          <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min do limite — faltam ${att.minLeft} min · ${escapeHtml(att.motorista)}</strong>
+          <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min de ciclo — faltam ${att.minLeft} min para 50 · ${escapeHtml(att.motorista)}</strong>
           <div class="u-00ac3a03">${sub}</div>
         </div>
         <button type="button" class="button" data-attention-action="frota">Ver frota</button>
@@ -1565,25 +1555,46 @@ const Cockpit = (() => {
     return {};
   }
 
+  // Faixas ja declaradas nos inputs de Frotas (max=30/motorista,
+  // max=300/dia; padroes 6 e 56). Valor gravado fora da faixa
+  // (ex.: 999, negativo, fracionario) nao entra no relatorio:
+  // cai para o fallback valido, nunca propaga o numero absurdo.
+  function metaValida(valor, maximo, padrao) {
+    const n = Number(valor);
+    return Number.isInteger(n) && n >= 1 && n <= maximo ? n : padrao;
+  }
+
   function metaIndividualForShift(shiftDisplay) {
     if (window.Frota && typeof window.Frota.getMetaForShift === 'function') {
-      return window.Frota.getMetaForShift(shiftDisplay) || 6;
+      return metaValida(window.Frota.getMetaForShift(shiftDisplay), 30, 6);
     }
     const cfg = reportConfig();
-    return Number(cfg[shiftDisplay]) || Number(cfg.meta_viagens_turno) || 6;
+    return metaValida(cfg[shiftDisplay], 30, metaValida(cfg.meta_viagens_turno, 30, 6));
   }
 
   function metaDiaForShift(shiftDisplay) {
     const cfg = reportConfig();
     if (shiftDisplay === 'Geral' || shiftDisplay === 'ALL') {
-      const soma = ['Dia Turno A', 'Dia Turno B', 'Dia Turno C']
-        .reduce((s, k) => s + (Number(cfg[k]) || 56), 0);
-      return soma || 168;
+      // Geral soma A+B+C, cada parcela validada (invalida = 56).
+      return ['Dia Turno A', 'Dia Turno B', 'Dia Turno C']
+        .reduce((s, k) => s + metaValida(cfg[k], 300, 56), 0);
     }
     if (window.Frota && typeof window.Frota.getMetaDiaForShift === 'function') {
-      return window.Frota.getMetaDiaForShift(shiftDisplay) || 56;
+      return metaValida(window.Frota.getMetaDiaForShift(shiftDisplay), 300, 56);
     }
-    return Number(cfg[`Dia ${shiftDisplay}`]) || Number(cfg.meta_viagens_dia) || 56;
+    return metaValida(cfg[`Dia ${shiftDisplay}`], 300, metaValida(cfg.meta_viagens_dia, 300, 56));
+  }
+
+  // Relatorio "presente" = data alvo e a data operacional corrente
+  // do turno (Turno C antes das 09:00 pertence a ontem). No Geral,
+  // quem define o dia operacional corrente e o Turno C (madrugada
+  // ainda e o dia anterior). Data passada/futura nao recebe dado
+  // do presente (atencao de frota atual, horas ate agora).
+  function reportIsPresent(m, now = new Date()) {
+    if (!m || !m.targetDate) return false;
+    const shift = (m.shiftDisplay === 'Geral' || m.shiftDisplay === 'ALL')
+      ? 'Turno C' : m.shiftDisplay;
+    return m.targetDate === window.Util.operationalDate(shift, now, 9);
   }
 
   function findPassagemOrigem(date, shiftDisplay) {
@@ -1635,6 +1646,9 @@ const Cockpit = (() => {
   }
 
   function fleetAttentionForReport(m) {
+    // Atencao de frota e do presente: PNG de ontem/futuro nao
+    // herda o ciclo que esta rodando agora.
+    if (!reportIsPresent(m)) return null;
     try {
       if (window.Frota && typeof window.Frota.getFleetAttention === 'function') {
         const shift = m.shiftDisplay === 'Geral' ? 'ALL' : m.shiftDisplay;
@@ -1649,8 +1663,8 @@ const Cockpit = (() => {
     const att = fleetAttentionForReport(m);
     if (att && att.kind === 'critical') {
       return {
-        texto: `Atenção: frota ${att.frota} a ${att.totalMin} min de ciclo — ${att.overMin} min acima do SLA de 50.`,
-        textoZh: `注意：${att.frota}号车周期${att.totalMin}分钟 — 超过50分钟标准${att.overMin}分钟。`,
+        texto: `Atenção: frota ${att.frota} a ${att.totalMin} min de ciclo — atraso a partir de 50 min (+${att.overMin} min).`,
+        textoZh: `注意：${att.frota}号车周期${att.totalMin}分钟 — 50分钟起计延误（+${att.overMin}分钟）。`,
         cor: pal.red
       };
     }
@@ -1832,6 +1846,7 @@ const Cockpit = (() => {
     });
 
     const now = new Date();
+    const presente = reportIsPresent(m, now);
     const metaIndividual = metaIndividualForShift(m.shiftDisplay);
     return [...byDriver.values()]
       .map((d) => {
@@ -1841,9 +1856,13 @@ const Cockpit = (() => {
         let horasMin = null;
         if (inicio && passagem && passagem > inicio) {
           horasMin = Math.round((passagem - inicio) / 60000);
-        } else if (inicio && !passagem && !fechado && now > inicio) {
+        } else if (inicio && !passagem && !fechado && presente && now > inicio) {
+          // Sem passagem, horas ate agora so no relatorio presente.
+          // Data antiga nao usa now (cresceria para sempre) nem
+          // inventa fechamento: marca "sem passagem" PT/ZH.
           horasMin = Math.round((now - inicio) / 60000);
         }
+        const semPassagem = !passagem && (fechado || !presente);
         const cicloMedio = d.ciclosConcluidos > 0
           ? Math.round(d.cicloMinTotal / d.ciclosConcluidos) : null;
         const obsParts = [];
@@ -1858,9 +1877,9 @@ const Cockpit = (() => {
         return {
           nome: d.nome,
           frota: d.frota ? `${d.frota} · TENDA 10` : 'FROTA SEM REGISTRO · 车辆无记录',
-          inicio: inicio ? timeHM(d.inicioIso) : 'sem registro',
-          passagem: passagem ? timeHM(d.passagemIso) : (fechado ? 'sem registro' : '—'),
-          horas: horasMin ? durationTxt(horasMin) : '—',
+          inicio: inicio ? timeHM(d.inicioIso) : 'sem registro · 无记录',
+          passagem: passagem ? timeHM(d.passagemIso) : (semPassagem ? 'sem passagem · 未交接' : '—'),
+          horas: horasMin ? durationTxt(horasMin) : (inicio && semPassagem ? 'sem passagem · 未交接' : ''),
           viagens: `${viagens}/${metaIndividual}`,
           viagensNum: viagens,
           paletes: d.paletes,
@@ -1930,8 +1949,8 @@ const Cockpit = (() => {
         items.push({
           hora: timeHM(c.fim_retorno || c.fim_entrega) || 'auto',
           tag: 'ATRASO', tagZh: '延误',
-          texto: `Viagem da frota ${c.frota} fechou em ${cicloRef} min (SLA 50)${justificativa ? ` — ${justificativa}` : ' (sem justificativa registrada)'}.`,
-          textoZh: `${c.frota}号车单次周期${cicloRef}分钟（标准50分钟）。`
+          texto: `Viagem da frota ${c.frota} fechou em ${cicloRef} min (atraso a partir de 50 min)${justificativa ? ` — ${justificativa}` : ' (sem justificativa registrada)'}.`,
+          textoZh: `${c.frota}号车单次周期${cicloRef}分钟（50分钟起计延误）。`
         });
       });
 
@@ -1951,7 +1970,7 @@ const Cockpit = (() => {
     return items.slice(0, 6);
   }
 
-  function buildModelsAndHours(dayRecords, fechado, conferido) {
+  function buildModelsAndHours(dayRecords, conferido) {
     const conf = conferido || resumoConferido(dayRecords);
     // Modelos/horas da MESMA base deduplicada: item repetido em
     // replay nao dobra paletes do modelo nem viagem da hora.
@@ -1988,9 +2007,7 @@ const Cockpit = (() => {
       label: `${String(h).padStart(2, '0')}h`,
       valor: byHour.get(h)
     }));
-    const liveIdx = !fechado && hourKeys.length && hourKeys[hourKeys.length - 1] === new Date().getHours()
-      ? hours.length - 1 : -1;
-    return { models, hours, liveIdx };
+    return { models, hours };
   }
 
   function complementoForReport() {
@@ -2008,6 +2025,7 @@ const Cockpit = (() => {
 
   function buildGeneralData(m, dayRecords, pal) {
     const proof = reportProof(m);
+    const presente = reportIsPresent(m);
     const metaDia = metaDiaForShift(m.shiftDisplay);
     // Paletes do TURNO deduplicados sobre o programado; o
     // acumulado dos lotes fica so na tabela de lotes (rotulada).
@@ -2015,7 +2033,7 @@ const Cockpit = (() => {
     const pctViagens = metaDia > 0 ? Math.min(1, m.totalTrips / metaDia) : 0;
     const pctGeral = (pctPaletes + pctViagens) / 2;
     const excecao = generalException(m, pal);
-    const { models, hours, liveIdx } = buildModelsAndHours(dayRecords, proof.fechado, m.conferido);
+    const { models, hours } = buildModelsAndHours(dayRecords, m.conferido);
     const drivers = buildReportDrivers(m, dayRecords, proof.fechado);
 
     const footer = [];
@@ -2030,16 +2048,19 @@ const Cockpit = (() => {
         '最终报告已保存 · 尚未记录交接'
       ]);
     } else {
-      footer.push([
+      footer.push(presente ? [
         'Relatório parcial · passagem e relatório final ainda não registrados',
         '阶段报告 · 尚未记录交接和最终报告'
+      ] : [
+        'Relatório sem fechamento · passagem e relatório final não registrados',
+        '报告未关闭 · 未记录交接和最终报告'
       ]);
     }
     return {
       ...reportHeaderData(
         m, 'Relatório do Turno · Entrega de Materiais', '班次报告 · 物料交付',
-        proof.fechado ? 'FECHADO' : 'EM ANDAMENTO',
-        proof.fechado ? '已关闭' : '进行中',
+        proof.fechado ? 'FECHADO' : (presente ? 'EM ANDAMENTO' : 'SEM FECHAMENTO'),
+        proof.fechado ? '已关闭' : (presente ? '进行中' : '未关闭'),
         proof.fechado ? pal.green : pal.cyan,
         false
       ),
@@ -2096,9 +2117,7 @@ const Cockpit = (() => {
       ],
       models,
       hours,
-      liveIdx,
       drivers,
-      parcial: !proof.fechado,
       lots: m.lotRows.map((r) => ({
         lote: `${r.name} · ${r.model}`,
         label: r.label,

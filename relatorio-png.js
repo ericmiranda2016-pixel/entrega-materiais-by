@@ -384,8 +384,13 @@ const RelatorioPng = (() => {
       const nome = c.truncate(r.nome, fSans(14, 700), nomeMax);
       c.text(xD + PAD, ry, nome, fSans(14, 700));
       let infoX = xD + PAD;
-      if (r.horas) {
-        const horasTxt = `${r.horas} no turno · `;
+      // Horas: duracao ganha "no turno"; marcador "sem passagem"
+      // (data antiga/fechada sem passagem, PT/ZH) entra como esta,
+      // no mesmo slot e sem mudar o layout. Vazio/"—" omite.
+      const horasTxt = (!r.horas || r.horas === '—') ? ''
+        : (String(r.horas).startsWith('sem passagem')
+          ? `${r.horas} · ` : `${r.horas} no turno · `);
+      if (horasTxt) {
         c.text(infoX, ry + 20, horasTxt, fSans(12.5), p.muted);
         infoX += c.tw(horasTxt, fSans(12.5));
       }
