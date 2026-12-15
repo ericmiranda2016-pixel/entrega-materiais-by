@@ -1329,9 +1329,9 @@
     } catch (_) { return false; }
   }
 
-  // Material finalizado no Estoque (Eric 14/12 18:56): saldo zero
-  // na Operacao, lancamento bloqueado e enviado exibido completo
-  // ate a meta (19:18) — sem viagem fantasma; reabrir volta ao real.
+  // Material finalizado legado (leitura compativel, Eric 15/12):
+  // registros antigos seguem bloqueando lancamento e completando
+  // a saida ate a meta; nao ha mais finalizar/reabrir material.
   function materialFinalizadoOperacao(modelo, nome, componente) {
     try {
       const cfg = (typeof DB !== 'undefined' && DB.getCachedConfigFrota)
@@ -2326,7 +2326,7 @@
     if (!lot) throw new Error('Crie ou selecione um lote ativo.');
     if (!component) throw new Error('Selecione um componente do catálogo.');
     if (materialFinalizadoOperacao(lot.model, lot.name, component.name)) {
-      throw new Error(`Material finalizado: ${window.Util.rotuloLote(lot.model, lot.name)} · ${component.name}. Lançamento bloqueado até reabrir o material no Estoque.`);
+      throw new Error(`Material finalizado: ${window.Util.rotuloLote(lot.model, lot.name)} · ${component.name}. Lançamento bloqueado (registro antigo de material finalizado); avise a liderança.`);
     }
     if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('Informe uma quantidade de paletes maior que zero.');
     const saldo = componentSaldo(lot, component);
@@ -2369,7 +2369,7 @@
     });
     for (const { item, total } of totals.values()) {
       if (materialFinalizadoOperacao(item.Modelo_Base, item.Nome_Lote, item.Componente)) {
-        throw new Error(`Material finalizado: ${window.Util.rotuloLote(item.Modelo_Base, item.Nome_Lote)} · ${item.Componente}. Remova o item da viagem ou reabra o material no Estoque.`);
+        throw new Error(`Material finalizado: ${window.Util.rotuloLote(item.Modelo_Base, item.Nome_Lote)} · ${item.Componente}. Remova o item da viagem e avise a liderança.`);
       }
       const model = normalizeModelKey(item.Modelo_Base);
       const lotName = window.Util.rotuloLote(item.Modelo_Base, item.Nome_Lote);
@@ -3633,7 +3633,7 @@
       return;
     }
     if (materialFinalizadoOperacao(payload.Modelo_Base, payload.Nome_Lote, payload.Componente)) {
-      showToast(`Material finalizado: ${payload.Nome_Lote} · ${payload.Componente}. Edição bloqueada até reabrir o material.`, 5000);
+      showToast(`Material finalizado: ${payload.Nome_Lote} · ${payload.Componente}. Edição bloqueada (registro antigo de material finalizado).`, 5000);
       return;
     }
     const definitionDestino = CATALOG[normalizeModelKey(payload.Modelo_Base)];

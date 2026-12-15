@@ -4709,62 +4709,19 @@ const DB = (() => {
         };
       }
 
-      // Finalizar/reabrir material (Eric 14/12 18:56): config_frota
-      // chave materiais_finalizados, sem migracao e sem criar
-      // viagem/palete. Lideranca/Suporte/Admin/Estoquista;
-      // idempotente (toque duplo/replay nao duplica nem erra).
+      // Finalizar material REMOVIDO (Eric 15/12): dava erro no
+      // banco e a funcao saiu do Estoque; encerramento de pendencia
+      // e so pelo Finalizar lote (Cockpit/relatorio geral). A lista
+      // antiga materiais_finalizados continua sendo LIDA (compat),
+      // mas nenhuma escrita nova/reabertura e aceita — inclusive
+      // replay de fila antiga, que falha visivel sem gravar nada.
       if (['finalizar_material', 'reabrir_material'].includes(payload.action)) {
-        assertPermission(
-          session, () => isLeader || isSupport || isAdmin || isEstoquista,
-          'Finalizar material e so para Lideranca, Suporte, Admin Geral ou Estoquista.'
+        const errRemovido = apiError(
+          'Finalizar material foi removido. Use Finalizar lote no Cockpit.',
+          'INVALID_INPUT'
         );
-        const canonicoMat = window.Util.normalizarLote(
-          payload.Modelo_Base, assertTextoObrigatorio(payload.Nome_Lote, 'O lote')
-        );
-        if (!canonicoMat) throw apiError('Informe o modelo e o codigo do lote.', 'INVALID_INPUT');
-        const componenteMat = assertTextoObrigatorio(payload.Componente, 'O material');
-        const turnoFinalizarMaterial = assertTurnoDaSessao(session, payload.Turno);
-        // CAS (pacote 5), igual finalizar lote.
-        const resultadoMat = await atualizarConfigFrota('materiais_finalizados', [], (atualBruto) => {
-          const listaMat = window.Util.normalizarMateriaisFinalizados(
-            Array.isArray(atualBruto) ? atualBruto : []);
-          const r = payload.action === 'finalizar_material'
-            ? window.Util.mesclarMaterialFinalizado(listaMat, {
-              modelo: canonicoMat.modeloBase,
-              nome: canonicoMat.nome,
-              componente: componenteMat,
-              turno: turnoFinalizarMaterial,
-              finalizadoPor: String(session.Nome || ''),
-              matriculaFinalizadoPor: String(session.Matricula || ''),
-              finalizadoEm: new Date().toISOString(),
-              saldoRestante: Math.max(0, Number(payload.Saldo_Restante) || 0),
-              emEstoque: Number(payload.Em_Estoque) || 0
-            })
-            : (() => {
-              const existenteMat = listaMat.find((f) =>
-                window.Util.chaveComponenteLote(f.modelo, f.nome, f.componente) ===
-                window.Util.chaveComponenteLote(canonicoMat.modeloBase, canonicoMat.nome, componenteMat));
-              if (existenteMat && !isAdmin && turnKey(existenteMat.turno) &&
-                  turnKey(existenteMat.turno) !== turnKey(session.Turno_Vinculado)) {
-                throw apiError('Você só pode reabrir material finalizado do seu próprio turno.', 'FORBIDDEN');
-              }
-              return window.Util.removerMaterialFinalizado(
-                listaMat, canonicoMat.modeloBase, canonicoMat.nome, componenteMat);
-            })();
-          const mudou = payload.action === 'finalizar_material' ? r.adicionado : r.removido;
-          return {
-            valor: r.lista.slice(-1000),
-            gravar: Boolean(mudou),
-            resultado: r
-          };
-        });
-        return {
-          ok: true,
-          materiais_finalizados: resultadoMat.lista,
-          mensagem: payload.action === 'finalizar_material'
-            ? `Material finalizado: ${canonicoMat.nome} · ${componenteMat}. Nao gera viagem nem cobranca.`
-            : `Material reaberto: ${canonicoMat.nome} · ${componenteMat}.`
-        };
+        errRemovido.status = 400;
+        throw errRemovido;
       }
 
       if (['salvar_lote', 'criar_lote'].includes(payload.action)) {

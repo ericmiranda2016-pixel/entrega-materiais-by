@@ -2012,7 +2012,7 @@
     return { lista: filtrada, removido: filtrada.length !== atual.length };
   }
 
-  /* Finalizar material/componente no Estoque (Eric 14/12 18:56):
+  /* Material finalizado legado — leitura compativel (Eric 15/12; funcao removida do Estoque):
      igual finalizar lote, mas por lote+componente. Material que
      acabou de verdade nao fica cobrando recebimento, nao aparece
      como pendente/divergencia e nao aceita lancamento novo — e
