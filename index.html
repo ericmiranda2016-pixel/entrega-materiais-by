@@ -1483,10 +1483,12 @@
       <div class="sheet-handle" data-sheet-drag><span></span></div>
       <form id="avariaForm" class="stack sheet-body">
         <h3 id="avariaModalTitle" class="card-title">Registrar avaria</h3>
-        <p class="muted-small">A foto vai só para o WhatsApp e é descartada depois — não fica no banco nem no celular. A descrição é gravada e entra no relatório do turno.</p>
+        <p class="muted-small">A foto vai só para o WhatsApp e o app não guarda cópia no banco nem no celular. Confira se a foto enviada é da avaria atual. A descrição é gravada e entra no relatório do turno.</p>
         <div class="photo-box">
           <label class="button button-ghost" for="avariaPhotoInput">Fotografar avaria</label>
           <input id="avariaPhotoInput" type="file" accept="image/*" capture="environment" hidden>
+          <label class="button button-ghost" for="avariaUploadInput">Enviar foto</label>
+          <input id="avariaUploadInput" type="file" accept="image/*,.heic,.heif" hidden>
           <span id="avariaPhotoHint" class="muted-small">Foto obrigatória para o cartão</span>
           <button id="removeAvariaPhotoButton" class="button button-danger" type="button" hidden>Remover</button>
         </div>

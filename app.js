@@ -2152,8 +2152,10 @@
   // ---- Avaria: foto só WhatsApp, descrição no relatório ----
   function clearAvariaPhoto() {
     avariaPhotoFile = null;
-    const input = el('avariaPhotoInput');
-    if (input) input.value = '';
+    ['avariaPhotoInput', 'avariaUploadInput'].forEach((id) => {
+      const input = el(id);
+      if (input) input.value = '';
+    });
     const preview = el('avariaPhotoPreview');
     if (preview) { preview.removeAttribute('src'); preview.classList.remove('visible'); }
     const removeBtn = el('removeAvariaPhotoButton');
@@ -2262,7 +2264,7 @@
     const quantidade = Number(el('avariaQtyInput').value);
     const descricao = el('avariaDescInput').value.trim();
     const fail = (msg) => { errBox.textContent = msg; showToast(msg, 4500); };
-    if (!avariaPhotoFile) return fail('Fotografe a avaria para montar o cartão.');
+    if (!avariaPhotoFile) return fail('Fotografe ou envie uma foto da avaria para montar o cartão.');
     if (!nomeLote || !modeloBase || !componente) return fail('Informe lote, modelo e componente.');
     if (!Number.isInteger(quantidade) || quantidade <= 0) return fail('Quantidade avariada deve ser um número inteiro maior que zero.');
     if (!descricao) return fail('Descreva a avaria — a descrição entra no relatório do turno.');
@@ -4367,24 +4369,31 @@
     el('openAvariaButton').addEventListener('click', openAvariaSheet);
     el('avariaForm').addEventListener('submit', submitAvaria);
     el('removeAvariaPhotoButton').addEventListener('click', clearAvariaPhoto);
-    el('avariaPhotoInput').addEventListener('change', async () => {
-      const source = el('avariaPhotoInput').files[0];
+    const handleAvariaPhoto = async (input) => {
+      const source = input.files && input.files[0];
       if (!source) return;
+      const MAX_AV = 25 * 1024 * 1024;
+      const nome = String(source.name || '').toLowerCase();
+      const tipoOk = String(source.type || '').startsWith('image/') || /\.(heic|heif|jpe?g|png|webp)$/.test(nome);
+      if (!tipoOk) { input.value = ''; showToast('Envie uma imagem válida da avaria.', 5000); return; }
+      if (source.size > MAX_AV) { input.value = ''; showToast('Foto muito grande (máx. 25 MB). Escolha outra ou fotografe.', 5000); return; }
       el('avariaPhotoHint').textContent = 'Comprimindo foto (modo leve)…';
       try {
         avariaPhotoFile = await compressPhoto(source);
-        el('avariaPhotoInput').value = '';
+        input.value = '';
         if (avariaPhotoObjectUrl) URL.revokeObjectURL(avariaPhotoObjectUrl);
         avariaPhotoObjectUrl = URL.createObjectURL(avariaPhotoFile);
         el('avariaPhotoPreview').src = avariaPhotoObjectUrl;
         el('avariaPhotoPreview').classList.add('visible');
         el('removeAvariaPhotoButton').hidden = false;
-        el('avariaPhotoHint').textContent = 'Foto pronta — só para o WhatsApp, não fica guardada';
+        el('avariaPhotoHint').textContent = 'Foto pronta — confira se é da avaria atual; só para o WhatsApp';
       } catch (error) {
         clearAvariaPhoto();
         showToast(error.message || 'Falha ao processar a foto da avaria.', 5000);
       }
-    });
+    };
+    el('avariaPhotoInput').addEventListener('change', (e) => handleAvariaPhoto(e.target));
+    el('avariaUploadInput').addEventListener('change', (e) => handleAvariaPhoto(e.target));
     el('historyList').addEventListener('click', handleHistoryClick);
     el('reverseForm').addEventListener('submit', submitReverse);
     el('editForm').addEventListener('submit', submitEdit);
