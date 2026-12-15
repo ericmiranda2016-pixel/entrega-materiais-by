@@ -925,13 +925,18 @@ const Frota = (() => {
     if (resumoOperador) {
       const resumo = resumoOperador;
       totalOperador = resumo.totalViagens;
-      byDriver.forEach((d, nome) => {
+      // Ranking/meta: concluidas vem SO do resumo (operador +
+      // correcoes + apoio, ID_Viagem distinto); ciclo normal nao
+      // soma de novo. Zera antes e aplica pelo nome resolvido,
+      // para nome curto/completo cair numa linha so, sem dobrar.
+      byDriver.forEach((d) => {
         d.ciclosConcluidos = d.concluidas;
-        d.concluidas = (resumo.porMotorista[nome] || {}).viagens || 0;
+        d.concluidas = 0;
       });
       Object.values(resumo.porMotorista).forEach((r) => {
         const nome = resolverNome(r.nome, r.frota);
-        if (!byDriver.has(nome)) byDriver.set(nome, { motorista: nome, meta, concluidas: r.viagens, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
+        if (!byDriver.has(nome)) byDriver.set(nome, { motorista: nome, meta, concluidas: 0, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
+        byDriver.get(nome).concluidas += Number(r.viagens) || 0;
       });
     }
     const ranking = [...byDriver.values()].map((d) => ({

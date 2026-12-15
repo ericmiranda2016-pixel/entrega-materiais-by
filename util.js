@@ -239,6 +239,23 @@
   function isCicloApoio(ciclo) {
     return String((ciclo && ciclo.destino) || '').trim().toUpperCase() === APOIO_DESTINO;
   }
+  // Mesmo ciclo de apoio pode chegar 2x (sync + realtime/cache):
+  // conta uma vez, pelo id do ciclo ou pela identidade completa.
+  function ciclosApoioUnicos(ciclos) {
+    var vistos = new Set();
+    return (ciclos || []).filter(function (c) {
+      var id = String((c && (c.id_viagem || c.id_ciclo || c.id)) || '').trim();
+      var chave = id ? 'id:' + id : [
+        normFrota(c && c.frota), normNome(c && c.motorista),
+        String((c && c.data_ref) || ''), normTurn(c && c.turno),
+        String((c && c.inicio_carregamento) || ''),
+        String((c && (c.fim_entrega || c.fim_retorno)) || '')
+      ].join('|');
+      if (vistos.has(chave)) return false;
+      vistos.add(chave);
+      return true;
+    });
+  }
   // Total de viagens da meta: lançadas pelo operador (ID_Viagem
   // distinto nos apontamentos) + ciclos de apoio concluídos no
   // filtro. Ciclo normal não soma aqui (quem lança é o operador),
@@ -249,12 +266,12 @@
       .filter(function (r) { return String(r.Status || '').toUpperCase() !== 'ESTORNADO'; })
       .map(function (r) { return r.ID_Viagem || r.ID_Apontamento; })
       .filter(Boolean)).size;
-    var apoio = (ciclos || []).filter(function (c) {
+    var apoio = ciclosApoioUnicos((ciclos || []).filter(function (c) {
       return isCicloApoio(c)
         && String(c.status || '').toUpperCase() === 'CONCLUIDA'
         && c.data_ref === targetDate
         && (targetShift === 'ALL' || normTurn(c.turno) === targetShift);
-    }).length;
+    })).length;
     return { lancadas: lancadas, apoio: apoio, total: lancadas + apoio };
   }
 
@@ -276,7 +293,11 @@
       return porHora.get(h);
     };
     var primeiraHoraViagem = new Map();
+    var itensVistos = new Set();
     (dayRecords || []).filter(function (r) { return String((r && r.Status) || '').toUpperCase() !== 'ESTORNADO'; }).forEach(function (r, idx) {
+      var itemId = String((r && r.ID_Apontamento) || '');
+      if (itemId && itensVistos.has(itemId)) return;
+      if (itemId) itensVistos.add(itemId);
       var d = new Date((r && r.DataHora) || '');
       if (Number.isNaN(d.getTime())) return;
       ensure(d.getHours()).paletes += Number(r.Qtd_Enviada) || 0;
@@ -286,7 +307,7 @@
       }
     });
     primeiraHoraViagem.forEach(function (d) { ensure(d.getHours()).viagens += 1; });
-    (ciclos || []).forEach(function (c) {
+    ciclosApoioUnicos(ciclos || []).forEach(function (c) {
       if (!isCicloApoio(c)
         || String(c.status || '').toUpperCase() !== 'CONCLUIDA'
         || c.data_ref !== targetDate
@@ -729,18 +750,22 @@
       if (!noFiltro(dataRef, r.Turno)) return;
       var id = String(r.ID_Viagem || r.ID_Apontamento || '');
       if (!id) return;
-      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, paletes: 0, correcao: false });
+      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, paletes: 0, correcao: false, horarioMs: ms, itensVistos: new Set() });
       var v = viagensMap.get(id);
+      var itemId = String(r.ID_Apontamento || '');
+      if (itemId && v.itensVistos.has(itemId)) return;
+      if (itemId) v.itensVistos.add(itemId);
       v.paletes += Number(r.Qtd_Enviada) || 0;
       if (r.Correcao_Config || isCorrecaoConferencia(r)) v.correcao = true;
       if (!v.motorista && r.Motorista) v.motorista = r.Motorista;
       if (!v.frota && r.Frota) v.frota = r.Frota;
+      if (ms !== null && (v.horarioMs === null || ms < v.horarioMs)) v.horarioMs = ms;
     });
-    var apoioCiclos = (ciclos || []).filter(function (c) {
+    var apoioCiclos = ciclosApoioUnicos((ciclos || []).filter(function (c) {
       return isCicloApoio(c)
         && String(c.status || '').toUpperCase() === 'CONCLUIDA'
         && noFiltro(c.data_ref, c.turno);
-    }).map(function (c) {
+    })).map(function (c) {
       return Object.assign({}, c, { fimMs: parseTimeMs(c.fim_entrega || c.fim_retorno), inicioMs: parseTimeMs(c.inicio_carregamento) });
     });
     // Universo de nomes completos (Eric 14/12 18:14, duplicidade
@@ -760,6 +785,38 @@
     }
     viagensMap.forEach(function (v) { registrarNomeCompleto(v.motorista, v.frota); });
     apoioCiclos.forEach(function (c) { registrarNomeCompleto(c.motorista, c.frota); });
+    // Correcao/apoio nao dobram com lancamento posterior da mesma
+    // viagem: correcao aponta para o ciclo (CORR-<id do ciclo>);
+    // se o operador lancou essa viagem (mesma frota/motorista na
+    // janela do ciclo), vale o lancamento com paletes. Apoio com
+    // lancamento do operador dentro do ciclo de apoio idem.
+    var viagensNormais = Array.from(viagensMap.values()).filter(function (v) { return !v.correcao; });
+    function mesmaViagemLancada(ciclo, inicioMs, fimMs) {
+      return viagensNormais.some(function (v) {
+        return normFrota(v.frota) === normFrota(ciclo.frota)
+          && primeiroNome(v.motorista) === primeiroNome(ciclo.motorista)
+          && v.horarioMs !== null && inicioMs !== null && fimMs !== null
+          && v.horarioMs >= inicioMs && v.horarioMs <= fimMs;
+      });
+    }
+    Array.from(viagensMap.values()).forEach(function (v) {
+      if (!v.correcao) return;
+      var ciclo = (ciclos || []).find(function (c) {
+        var base = String(c.id_viagem || c.id_ciclo || c.id || '').replace(/[^A-Za-z0-9_-]/g, '-');
+        return base && v.id === 'CORR-' + base;
+      });
+      if (!ciclo) return;
+      var inicioMs = parseTimeMs(ciclo.inicio_carregamento);
+      var fimMs = parseTimeMs(ciclo.fim_entrega || ciclo.fim_retorno);
+      if (mesmaViagemLancada(ciclo,
+        inicioMs !== null ? inicioMs - 30 * 60000 : null,
+        fimMs !== null ? fimMs + 60 * 60000 : null)) {
+        viagensMap.delete(v.id);
+      }
+    });
+    apoioCiclos = apoioCiclos.filter(function (c) {
+      return !mesmaViagemLancada(c, c.inicioMs, c.fimMs);
+    });
     var totalPaletes = 0;
     viagensMap.forEach(function (v) {
       totalPaletes += v.paletes;

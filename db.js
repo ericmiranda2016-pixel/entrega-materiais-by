@@ -27,6 +27,10 @@ const DB = (() => {
   // Snapshot/sync/cache de usuários NUNCA carregam a coluna pin.
   const USUARIO_SELECT_SEM_PIN = 'matricula,nome,perfil,turno_vinculado,ativo';
   const USUARIO_SELECT_AUTH = 'matricula,nome,pin,perfil,turno_vinculado,ativo';
+  // Motorista precisa das viagens lancadas pelo operador para meta/
+  // ranking (regra 14/12: operador + correcoes + apoio), mas nao da
+  // linha inteira: so os campos que o resumo consome.
+  const APONTAMENTOS_SELECT_MOTORISTA = 'id_apontamento,id_viagem,data_hora,data_ref,turno,motorista,frota,qtd_enviada,status';
   const OFFLINE_LOGIN_KEY = 'byd_offline_login_v1';
   // Item 5: evento consumível pela UI para qualquer falha definitiva
   // da fila offline (ver getQueueErrors/clearQueueErrors).
@@ -3727,9 +3731,9 @@ const DB = (() => {
           isDriver
             ? Promise.resolve([])
             : restRequest('lotes?select=*&ativo=eq.SIM&order=data_criacao.asc'),
-          skipHeavyRecords
+          isEstoquista
             ? Promise.resolve([])
-            : restRequest(`apontamentos?select=*&data_ref=gte.${encodeURIComponent(minDate)}&order=data_hora.desc&limit=500`),
+            : restRequest(`apontamentos?select=${isDriver ? APONTAMENTOS_SELECT_MOTORISTA : '*'}&data_ref=gte.${encodeURIComponent(minDate)}&order=data_hora.desc&limit=500`),
           isEstoquista
             ? Promise.resolve([])
             : restRequest('frotas_patio?select=*&order=frota.asc').catch(() => []),
@@ -3766,7 +3770,7 @@ const DB = (() => {
         const resources = isEstoquista ? getCachedResources() : (resourcesData || []).map(mapResourceRow);
         const models = isDriver ? readArray(MODEL_CACHE_KEY, []) : (modelsData || []).map(mapModelRow);
         const lots = isDriver ? readArray(LOT_CACHE_KEY, []) : (lotsData || []).map(mapLotRow);
-        const recordsBrutos = skipHeavyRecords ? getCache() : (recordsData || []).map(mapRecordRow);
+        const recordsBrutos = isEstoquista ? getCache() : (recordsData || []).map(mapRecordRow);
         const frotasPatio = isEstoquista ? readArray(FROTAS_PATIO_CACHE_KEY, []) : (frotasPatioData || []).map(mapFrotaPatioRow);
         const ciclosViagens = isEstoquista ? readArray(CICLOS_VIAGENS_CACHE_KEY, []) : (ciclosViagensData || []).map(mapCicloViagemRow);
         const configFrota = isEstoquista ? getCachedConfigFrota() : parseConfigFrotaRows(configFrotaData);
@@ -3786,8 +3790,8 @@ const DB = (() => {
 
         if (!skipHeavyRecords) {
           localStorage.setItem(USER_CACHE_KEY, JSON.stringify(users));
-          setCache(recordsBrutos);
         }
+        if (!isEstoquista) setCache(recordsBrutos);
         if (!isDriver) {
           localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(models));
           localStorage.setItem(LOT_CACHE_KEY, JSON.stringify(lots));
@@ -4049,13 +4053,13 @@ const DB = (() => {
         break;
       }
       case 'apontamentos': {
-        if (ctx.skipHeavyRecords) return snap;
+        if (ctx.isEstoquista) return snap;
         let rows = snap.TB_Apontamentos;
         for (const payload of payloads || []) {
           rows = rows && applyApontamentoPayload(rows, payload, ctx.minDate);
         }
         if (!rows || !(payloads || []).length) {
-          const data = await restRequest(`apontamentos?select=*&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=data_hora.desc&limit=500`);
+          const data = await restRequest(`apontamentos?select=${ctx.isDriver ? APONTAMENTOS_SELECT_MOTORISTA : '*'}&data_ref=gte.${encodeURIComponent(ctx.minDate)}&order=data_hora.desc&limit=500`);
           rows = (data || []).map(mapRecordRow);
         }
         setCache(rows.filter((r) => !(r && r.Correcao_Config)));
