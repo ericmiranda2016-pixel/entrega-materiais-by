@@ -3225,6 +3225,120 @@
     };
   }
 
+  /* Fonte unica "em viagem x parada" (Eric 15/12 22:10): quem
+     esta em processo e a FROTA, nao o ciclo solto. Em viagem =
+     viagem_atual_id preenchida + status CARREGANDO, EM_ROTA,
+     DESCARREGANDO ou RETORNANDO. Ciclo EM_CURSO que nao e a
+     viagem atual de uma frota em viagem e orfao (caso Frota 12:
+     ciclo das 15:48 aberto com a frota ja em outra viagem) —
+     fica fora de toda contagem e vira alerta de saneamento para
+     a lideranca, sem fechar nada sozinho. Entrega 2 aguardando
+     e subitem da dupla: nao vira segunda frota em processo.
+     Categorias fecham no total: emViagem + disponiveis +
+     aguardando + manutencao (+ outros, so status fora do
+     catalogo ou etapa ativa sem viagem_atual_id). */
+  var STATUS_EM_VIAGEM = ['CARREGANDO', 'EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'];
+  function resumoEstadoFrotas(frotas, ciclos, opts) {
+    var opcoes = opts || {};
+    var turnoFiltro = normTurn(opcoes.turno || 'ALL');
+    var porCodigo = {};
+    var itens = [];
+    (Array.isArray(frotas) ? frotas : []).forEach(function (f) {
+      var codigo = String((f && f.frota) || '').trim().toUpperCase();
+      if (!codigo || porCodigo[codigo]) return;
+      var status = String((f && f.status) || '').trim().toUpperCase();
+      var viagemAtualId = String((f && f.viagem_atual_id) || '').trim();
+      var emViagem = Boolean(viagemAtualId && STATUS_EM_VIAGEM.indexOf(status) >= 0);
+      var categoria = emViagem ? 'emViagem'
+        : status === 'DISPONIVEL' ? 'disponiveis'
+        : status === 'AGUARDANDO_TURNO' ? 'aguardando'
+        : status === 'MANUTENCAO' ? 'manutencao'
+        : 'outros';
+      var item = {
+        frota: codigo,
+        status: status,
+        categoria: categoria,
+        emViagem: emViagem,
+        viagemAtualId: viagemAtualId,
+        motorista: String((f && f.motorista_atual) || '').trim(),
+        turnoAtual: normTurn(f && f.turno_atual),
+        entrega2Aguardando: false,
+        entrega2Atual: Boolean(emViagem && /-E2$/.test(viagemAtualId))
+      };
+      porCodigo[codigo] = item;
+      itens.push(item);
+    });
+
+    var resumo = {
+      total: itens.length,
+      emViagem: 0,
+      disponiveis: 0,
+      aguardando: 0,
+      manutencao: 0,
+      outros: 0,
+      entregas2Aguardando: 0,
+      entregas2EmViagem: 0,
+      orfaos: [],
+      itens: itens,
+      porMotoristaEmViagem: {}
+    };
+    itens.forEach(function (item) {
+      resumo[item.categoria] += 1;
+      if (item.entrega2Atual) resumo.entregas2EmViagem += 1;
+      if (item.emViagem && item.motorista) {
+        var chaveNome = item.motorista.toUpperCase();
+        resumo.porMotoristaEmViagem[chaveNome] =
+          (resumo.porMotoristaEmViagem[chaveNome] || 0) + 1;
+      }
+    });
+
+    var vistosCiclo = {};
+    (Array.isArray(ciclos) ? ciclos : []).forEach(function (c) {
+      if (!c) return;
+      var statusCiclo = String(c.status || '').trim().toUpperCase();
+      if (statusCiclo !== 'EM_CURSO' && statusCiclo !== 'AGUARDANDO_ENTREGA2') return;
+      var id = String(c.id_viagem || '').trim();
+      if (!id || vistosCiclo[id]) return;
+      vistosCiclo[id] = true;
+      var codigo = String(c.frota || '').trim().toUpperCase();
+      var item = codigo ? porCodigo[codigo] : null;
+      // Fora do recorte de turno da tela nao alerta aqui; o
+      // orfao aparece no turno dele e em Todos os Turnos.
+      var turnoCiclo = normTurn(c.turno);
+      if (turnoFiltro !== 'ALL' && turnoCiclo !== 'ALL' && turnoCiclo !== turnoFiltro) return;
+      if (turnoFiltro !== 'ALL' && codigo && !item) return;
+
+      // Ligado = e a viagem atual da frota em viagem, ou esta
+      // parada aguardando turno com a carga (passagem): nao e
+      // orfao, so nao conta em viagem. Disponivel/manutencao
+      // com ciclo aberto antigo e inconsistencia: orfao.
+      var frotaLigada = Boolean(item && (item.emViagem || item.status === 'AGUARDANDO_TURNO'));
+      var ligado = false;
+      if (statusCiclo === 'EM_CURSO') {
+        ligado = Boolean(frotaLigada && item.viagemAtualId === id);
+      } else if (frotaLigada && item.viagemAtualId === id) {
+        ligado = true;
+      } else if (frotaLigada && item.viagemAtualId + '-E2' === id) {
+        ligado = true;
+        if (item.emViagem && !item.entrega2Aguardando) {
+          item.entrega2Aguardando = true;
+          resumo.entregas2Aguardando += 1;
+        }
+      }
+      if (!ligado) {
+        resumo.orfaos.push({
+          id_viagem: id,
+          frota: codigo,
+          motorista: String(c.motorista || '').trim(),
+          turno: turnoCiclo,
+          status: statusCiclo,
+          data_ref: String(c.data_ref || ''),
+          hora_inicio: String(c.hora_inicio || c.hora_saida || '')
+        });
+      }
+    });
+    return resumo;
+  }
 
   window.Util = {
     escapeHtml: escapeHtml,
@@ -3306,6 +3420,7 @@
     removerMaterialFinalizado: removerMaterialFinalizado,
     saldoSaidaComponente: saldoSaidaComponente,
     turnoOrigemHerdadoLote: turnoOrigemHerdadoLote,
-    progressoEfetivoLote: progressoEfetivoLote
+    progressoEfetivoLote: progressoEfetivoLote,
+    resumoEstadoFrotas: resumoEstadoFrotas
   };
 })();

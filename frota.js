@@ -372,7 +372,13 @@ const Frota = (() => {
   // =========================================================================
   function analyzeActiveFleetCycle(frotaObj) {
     const activeStatuses = ['EM_ROTA', 'DESCARREGANDO', 'RETORNANDO'];
-    const isTrackedCycle = activeStatuses.includes(frotaObj.status);
+    // Fonte unica (Eric 15/12 22:10): em viagem exige
+    // viagem_atual_id + etapa ativa (CARREGANDO inclusive);
+    // o SLA de 3 tempos so rastreia rota/descarga/retorno.
+    const isEmViagem = Boolean(frotaObj.viagem_atual_id
+      && ['CARREGANDO', ...activeStatuses].includes(frotaObj.status));
+    const isTrackedCycle = Boolean(frotaObj.viagem_atual_id
+      && activeStatuses.includes(frotaObj.status));
 
     const trip = frotaObj.viagem_atual_id
       ? (state.ciclosViagens || []).find((c) => c.id_viagem === frotaObj.viagem_atual_id)
@@ -381,6 +387,7 @@ const Frota = (() => {
     if (!isTrackedCycle) {
       return {
         isTrackedCycle: false,
+        isEmViagem,
         trip,
         transitoMin: 0,
         descargaMin: 0,
@@ -448,6 +455,7 @@ const Frota = (() => {
 
     return {
       isTrackedCycle: true,
+      isEmViagem,
       trip,
       transitoMin,
       descargaMin,
@@ -510,23 +518,55 @@ const Frota = (() => {
     return String((state.session && state.session.Perfil) || '').toUpperCase() === 'COORDENADOR';
   }
 
+  // Fonte unica em viagem x parada (Util.resumoEstadoFrotas):
+  // Frotas, Cockpit e ranking leem daqui, nunca de ciclo solto.
+  function estadoFrotasAtual(shiftFilter = 'ALL', frotas) {
+    return window.Util.resumoEstadoFrotas(
+      frotas || getCatalogFrotas(shiftFilter),
+      state.ciclosViagens || [],
+      { turno: shiftFilter }
+    );
+  }
+
+  function orfaosSaneamentoHtml(orfaos) {
+    if (!orfaos || !orfaos.length) return '';
+    const lista = orfaos.slice(0, 4)
+      .map((o) => `Frota ${esc(o.frota || '?')}${o.motorista ? ` · ${esc(o.motorista)}` : ''}`)
+      .join('; ');
+    const resto = orfaos.length > 4 ? ` e mais ${orfaos.length - 4}` : '';
+    return `<div class="u-00ac3a03">${iconSvg('triangle-alert', 14)} Saneamento: ${orfaos.length} ciclo(s) órfão(s) fora da contagem (${lista}${resto}) — liderança conferir e fechar o ciclo antigo.</div>`;
+  }
+
   // B3 (P2): o item de atenção das frotas a partir de cards já calculados.
-  // O pior ciclo (maior tempo) vence; null quando não há frota em ciclo.
-  function fleetAttentionFromCards(cards) {
+  // O pior ciclo SLA (maior tempo) vence; a contagem "em viagem"
+  // e os orfaos vem da fonte unica, nao dos ciclos EM_CURSO.
+  function fleetAttentionFromCards(cards, estado) {
+    const fonte = estado || window.Util.resumoEstadoFrotas(
+      cards.map((r) => r.frotaObj), state.ciclosViagens || [], {});
+    const comum = {
+      trackedCount: fonte.emViagem,
+      emViagemCount: fonte.emViagem,
+      entregas2Aguardando: fonte.entregas2Aguardando,
+      orfaos: fonte.orfaos,
+      estadoFrotas: fonte
+    };
     const tracked = cards.filter((r) => r.cycle.isTrackedCycle)
       .sort((a, b) => b.cycle.totalSec - a.cycle.totalSec);
-    if (!tracked.length) return null;
+    if (!tracked.length) {
+      return (fonte.emViagem || fonte.orfaos.length)
+        ? { ...comum, kind: 'clear' } : null;
+    }
     const worst = tracked[0];
     const c = worst.cycle;
     const base = {
+      ...comum,
       frota: worst.frotaObj.frota,
       motorista: worst.frotaObj.motorista_atual || 'Motorista',
       totalMin: c.totalMin,
       transitoMin: c.transitoMin,
       descargaMin: c.descargaMin,
       retornoMin: c.retornoMin,
-      bottleneckStage: c.bottleneckStage,
-      trackedCount: tracked.length
+      bottleneckStage: c.bottleneckStage
     };
     if (c.severity === 'CRITICAL') return { ...base, kind: 'critical', overMin: c.totalMin - CYCLE_SLA_LIMIT_MIN };
     if (c.severity === 'WARN') return { ...base, kind: 'warn', minLeft: CYCLE_SLA_LIMIT_MIN - c.totalMin };
@@ -536,19 +576,23 @@ const Frota = (() => {
   // B3 (P2): o item de atenção das frotas para um filtro de turno.
   // Exposto no window.Frota para o cockpit reutilizar o mesmo cálculo.
   function computeFleetAttention(shiftFilter = 'ALL') {
-    const cards = getCatalogFrotas(shiftFilter).map((f) => ({ frotaObj: f, cycle: analyzeActiveFleetCycle(f) }));
-    return fleetAttentionFromCards(cards);
+    const frotas = getCatalogFrotas(shiftFilter);
+    const cards = frotas.map((f) => ({ frotaObj: f, cycle: analyzeActiveFleetCycle(f) }));
+    return fleetAttentionFromCards(cards, estadoFrotasAtual(shiftFilter, frotas));
   }
 
   function fleetAttentionStripHtml(att, scopeLabel) {
     const label = `Atenção agora · ${scopeLabel}`;
     if (!att || att.kind === 'clear') {
-      const n = att ? att.trackedCount : 0;
+      const n = att ? att.emViagemCount : 0;
+      const e2 = att && att.entregas2Aguardando
+        ? ` · ${att.entregas2Aguardando} entrega 2 aguardando` : '';
       return `<article class="card card-hero attention-strip attention-clear">
         <div class="attention-strip-inner">
           <div>
             <div class="u-97a34db3">${esc(label)}</div>
-            <strong class="u-fd91441e">${iconSvg('circle-check', 18)} Tudo no trilho — nenhuma frota perto do limite${n ? ` (${n} em ciclo)` : ''}.</strong>
+            <strong class="u-fd91441e">${iconSvg('circle-check', 18)} Tudo no trilho — nenhuma frota perto do limite${n ? ` (${n} em viagem${e2})` : ''}.</strong>
+            ${att ? orfaosSaneamentoHtml(att.orfaos) : ''}
           </div>
         </div>
       </article>`;
@@ -561,6 +605,7 @@ const Frota = (() => {
             <div class="u-97a34db3">${esc(label)}</div>
             <strong class="u-fd91441e">${iconSvg('siren', 18)} Frota ${esc(att.frota)} a ${formatDurationHM(att.totalMin)} — atraso a partir de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)} (+${formatDurationHM(att.overMin)}) · ${esc(att.motorista)}</strong>
             <div class="u-00ac3a03">${sub}</div>
+            ${orfaosSaneamentoHtml(att.orfaos)}
           </div>
           <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
         </div>
@@ -572,6 +617,7 @@ const Frota = (() => {
           <div class="u-97a34db3">${esc(label)}</div>
           <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Frota ${esc(att.frota)} a ${formatDurationHM(att.totalMin)} de ciclo — faltam ${formatDurationHM(att.minLeft)} para ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)} · ${esc(att.motorista)}</strong>
           <div class="u-00ac3a03">${sub}</div>
+          ${orfaosSaneamentoHtml(att.orfaos)}
         </div>
         <button type="button" class="button" data-attention-action="frota">Ver frota</button>
       </div>
@@ -599,7 +645,7 @@ const Frota = (() => {
   // B3 (P2): atualiza a faixa só quando o conteúdo muda (nunca "pisca").
   function updateAttentionStripHost(host, att, scopeLabel) {
     if (!host) return;
-    const key = att ? `${att.kind}|${att.frota || ''}|${att.totalMin || 0}|${att.trackedCount || 0}|${scopeLabel}` : `clear|${scopeLabel}`;
+    const key = att ? `${att.kind}|${att.frota || ''}|${att.totalMin || 0}|${att.emViagemCount || 0}|${att.entregas2Aguardando || 0}|orf${(att.orfaos || []).length}|${scopeLabel}` : `clear|${scopeLabel}`;
     if (host.dataset.attentionKey === key) return;
     host.dataset.attentionKey = key;
     const html = fleetAttentionStripHtml(att, scopeLabel);
@@ -1193,9 +1239,9 @@ const Frota = (() => {
             justificativa: c.ocorrencia || c.descricao_ocorrencia || 'Sem justificativa registrada'
           });
         }
-      } else if (c.status === 'EM_CURSO') {
-        d.emCurso += 1;
       }
+      // EM_CURSO solto nao conta em curso: quem esta em viagem
+      // vem da fonte unica (frota + viagem_atual_id), abaixo.
 
       const rawOcc = c.ocorrencia || c.descricao_ocorrencia || c.observacao || '';
       const entries = splitOccurrenceEntries(rawOcc);
@@ -1239,6 +1285,18 @@ const Frota = (() => {
         byDriver.get(nome).concluidas += Number(r.viagens) || 0;
       });
     }
+    // Em viagem agora (fonte unica): ranking, KPI e Cockpit
+    // mostram o mesmo numero; ciclo orfao nao credita ninguem.
+    const estadoFrotas = estadoFrotasAtual(effectiveShift);
+    estadoFrotas.itens.forEach((item) => {
+      if (!item.emViagem || !item.motorista) return;
+      if (effectiveShift !== 'ALL' && item.turnoAtual !== 'ALL'
+        && item.turnoAtual !== effectiveShift) return;
+      const nome = resolverNome(item.motorista, item.frota);
+      if (!nome) return;
+      if (!byDriver.has(nome)) byDriver.set(nome, { motorista: nome, meta, concluidas: 0, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
+      byDriver.get(nome).emCurso += 1;
+    });
     const ranking = [...byDriver.values()].map((d) => ({
       ...d,
       avgTotal: (d.ciclosConcluidos || 0) > 0 ? Math.round(d.totalMin / d.ciclosConcluidos) : null,
@@ -1254,7 +1312,6 @@ const Frota = (() => {
     });
 
     const completedTrips = valid.filter((c) => c.status === 'CONCLUIDA');
-    const inProgressTrips = valid.filter((c) => c.status === 'EM_CURSO');
     const sumField = (arr, field) => arr.reduce((s, x) => s + (Number(x[field]) || 0), 0);
     const sum3Cycle = completedTrips.reduce((s, x) => {
       const t3 = (Number(x.min_transito) || 0) + (Number(x.min_descarga) || 0) + (Number(x.min_retorno) || 0);
@@ -1265,7 +1322,8 @@ const Frota = (() => {
       meta,
       valid,
       completedCount: totalOperador !== null ? totalOperador : 0,
-      inProgressCount: inProgressTrips.length,
+      inProgressCount: estadoFrotas.emViagem,
+      estadoFrotas,
       totalOccurrences,
       occurrenceLogs,
       delayedTrips,
@@ -1767,7 +1825,7 @@ const Frota = (() => {
       `
         <div class="card-header">
           <span class="status-tag ${myStats.concluidas >= myMeta ? 'ok' : ''}">
-            ${myStats.concluidas} de ${myMeta} concluídas${myStats.emCurso > 0 ? ` (+${myStats.emCurso} em curso)` : ''}
+            ${myStats.concluidas} de ${myMeta} concluídas${myStats.emCurso > 0 ? ` (+${myStats.emCurso} em viagem)` : ''}
           </span>
         </div>
         <div class="pending-track u-cca18063"><span style="width:${pctMeta}%"></span></div>
@@ -1795,7 +1853,7 @@ const Frota = (() => {
                   <strong>${medal} ${esc(r.motorista)}</strong>
                   <div class="u-bd4371a2">
                     ${r.avgTotal !== null ? `Média: ${formatDurationHM(r.avgTotal)}` : 'Sem ciclo fechado'}
-                    ${r.emCurso > 0 ? ` · ${iconSvg('package', 12)} ${r.emCurso} em curso` : ''}
+                    ${r.emCurso > 0 ? ` · ${iconSvg('package', 12)} ${r.emCurso} em viagem` : ''}
                     ${r.ocorrencias > 0 ? ` · ${iconSvg('triangle-alert', 12)} ${r.ocorrencias}` : ''}
                   </div>
                 </div>
@@ -2345,11 +2403,15 @@ const Frota = (() => {
       : effectiveManageShift;
     const metaLabelTurn = targetConfigShift === 'ALL' ? 'Turno B' : targetConfigShift;
 
-    // Ordenação: Frotas em ciclo ativo (do maior tempo para o menor) -> Disponíveis/Carregando -> Aguardando/Manutenção
+    // Ordenação: em viagem primeiro (SLA do maior tempo para o
+    // menor) -> paradas -> aguardando/manutenção.
     const fleetCards = frotas.map((f) => ({
       frotaObj: f,
       cycle: analyzeActiveFleetCycle(f)
     })).sort((a, b) => {
+      if (a.cycle.isEmViagem !== b.cycle.isEmViagem) {
+        return a.cycle.isEmViagem ? -1 : 1;
+      }
       if (a.cycle.isTrackedCycle !== b.cycle.isTrackedCycle) {
         return a.cycle.isTrackedCycle ? -1 : 1;
       }
@@ -2363,10 +2425,8 @@ const Frota = (() => {
     const warnFrotas = fleetCards.filter((r) => r.cycle.isTrackedCycle && r.cycle.severity === 'WARN');
     const okActiveFrotas = fleetCards.filter((r) => r.cycle.isTrackedCycle && r.cycle.severity === 'OK');
 
-    const emOperacao = frotas.filter((f) => ['DISPONIVEL', 'CARREGANDO', 'EM_ROTA', 'DESCARREGANDO'].includes(f.status)).length;
-    const retornando = frotas.filter((f) => f.status === 'RETORNANDO').length;
-    const aguardandoTurno = frotas.filter((f) => f.status === 'AGUARDANDO_TURNO').length;
-    const emManutencao = frotas.filter((f) => f.status === 'MANUTENCAO').length;
+    // KPI fecha no total de frotas pela fonte unica.
+    const estadoAtual = stats.estadoFrotas;
 
     const shiftScopeLabel = (lock.isLocked && lock.lockedTurn)
       ? `${lock.lockedTurn} (Turno Vinculado)`
@@ -2375,7 +2435,7 @@ const Frota = (() => {
     // B3 (P2): faixa "Atenção agora" no topo da tela de Frotas.
     if (canSeeAttentionStrip()) {
       const attHost = ensureAttentionStripHost();
-      if (attHost) updateAttentionStripHost(attHost, fleetAttentionFromCards(fleetCards), shiftScopeLabel);
+      if (attHost) updateAttentionStripHost(attHost, fleetAttentionFromCards(fleetCards, estadoAtual), shiftScopeLabel);
     } else {
       const oldStrip = document.getElementById('attentionStrip');
       if (oldStrip) oldStrip.remove();
@@ -2516,7 +2576,7 @@ const Frota = (() => {
           const pct = ativas ? Math.round((okActiveFrotas.length / ativas) * 100) : 100;
           const estado = criticalFrotas.length ? ['danger','Frota atrasada', `${criticalFrotas.length} frota(s) no atraso (SLA a partir de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)})`]
             : warnFrotas.length ? ['warn','Atenção ao ciclo', `${warnFrotas.length} frota(s) perto do limite de ${formatDurationHM(CYCLE_SLA_LIMIT_MIN)}`]
-            : ['ok','Frotas no prazo', ativas ? 'Todas as frotas em ciclo dentro do SLA' : 'Nenhuma frota em ciclo agora'];
+            : ['ok','Frotas no prazo', ativas ? 'Todas em ciclo de entrega dentro do SLA' : 'Nenhuma em ciclo de entrega agora'];
           return `<div class="semaforo-turno ${estado[0]}">
             <span class="semaforo-dot" aria-hidden="true"></span>
             <span class="semaforo-text"><strong>${estado[1]}</strong><small>${estado[2]}</small></span>
@@ -2537,9 +2597,9 @@ const Frota = (() => {
         </article>
         <article class="kpi-card">
           <div class="kpi-head"><div class="kpi-label">Viagens · ${frotas.length} frotas</div><span class="kpi-tile">${iconSvg('truck', 16)}</span></div>
-          <div class="kpi-value">${stats.completedCount} feitas · ${stats.inProgressCount} em curso</div>
-          <span class="kpi-chip ${stats.inProgressCount ? 'warn' : 'ok'}">${stats.inProgressCount ? 'Em andamento' : 'Sem ciclo ativo'}</span>
-          <div class="kpi-sub">${iconSvg('truck', 12)} ${emOperacao} ativas · ${iconSvg('refresh-cw', 12)} ${retornando} ret. · ${iconSvg('hourglass', 12)} ${aguardandoTurno} livres · ${iconSvg('wrench', 12)} ${emManutencao} manut.</div>
+          <div class="kpi-value">${stats.completedCount} feitas · ${estadoAtual.emViagem} em viagem</div>
+          <span class="kpi-chip ${estadoAtual.emViagem ? 'warn' : 'ok'}">${estadoAtual.emViagem ? 'Em viagem agora' : 'Nenhuma em viagem'}</span>
+          <div class="kpi-sub">${iconSvg('truck', 12)} ${estadoAtual.emViagem} em viagem · ${iconSvg('circle-check', 12)} ${estadoAtual.disponiveis} disponíveis · ${iconSvg('hourglass', 12)} ${estadoAtual.aguardando} aguardando · ${iconSvg('wrench', 12)} ${estadoAtual.manutencao} manut.${estadoAtual.outros ? ` · ${estadoAtual.outros} outra(s)` : ''}${estadoAtual.entregas2Aguardando ? ` · ${estadoAtual.entregas2Aguardando} entrega 2 aguardando` : ''}</div>
         </article>
       </div>
 
@@ -2752,7 +2812,7 @@ const Frota = (() => {
             <div class="lead-time-row" role="row">
               <span class="lead-time-pos"><strong>${i + 1}º</strong></span>
               <span class="lead-time-name"><strong>${esc(r.motorista)}</strong></span>
-              <span class="lead-time-trips"><strong>${r.concluidas}/${rowMeta}</strong>${r.emCurso > 0 ? `<small>+${r.emCurso} em curso</small>` : ''}</span>
+              <span class="lead-time-trips"><strong>${r.concluidas}/${rowMeta}</strong>${r.emCurso > 0 ? `<small>+${r.emCurso} em viagem</small>` : ''}</span>
               ${ltCell('carreg', 'Carreg.', r.avgCarreg)}
               ${ltCell('saida', '1. Saída', r.avgTransito)}
               ${ltCell('descarga', '2. Desc.', r.avgDescarga)}
@@ -3023,7 +3083,7 @@ const Frota = (() => {
     render();
   }
 
-  return { init, updateFromSnapshot, render, getFleetAttention: computeFleetAttention, getMetaForShift, getMetaDiaForShift, computeShiftStats };
+  return { init, updateFromSnapshot, render, getFleetAttention: computeFleetAttention, getEstadoFrotas: estadoFrotasAtual, getMetaForShift, getMetaDiaForShift, computeShiftStats };
 })();
 
 window.Frota = Frota;

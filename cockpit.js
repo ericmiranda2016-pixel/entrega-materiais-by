@@ -1433,7 +1433,7 @@ const Cockpit = (() => {
       });
     });
     if (worstLot) {
-      return { kind: 'divergence', fleet: null, lot: { name: worstLot.name, model: worstLot.model, item: worstItem.name, sent: worstItem.sent, received: worstItem.received, gap: worstGap } };
+      return { kind: 'divergence', fleet: fleetAtt, lot: { name: worstLot.name, model: worstLot.model, item: worstItem.name, sent: worstItem.sent, received: worstItem.received, gap: worstGap } };
     }
     return { kind: 'clear', fleet: fleetAtt, lot: null };
   }
@@ -1443,15 +1443,24 @@ const Cockpit = (() => {
     const avariaLine = avarias.length
       ? `<div class="u-1211f5fd">${iconSvg('triangle-alert', 14)} ${avarias.length} avaria(s) registrada(s) neste turno — descrição no relatório do turno.</div>`
       : '';
+    // Ciclo orfao (fonte unica em viagem x parada): fora da
+    // contagem, alerta de saneamento para a lideranca.
+    const orfaos = (item.fleet && item.fleet.orfaos) || [];
+    const orfaoLine = orfaos.length
+      ? `<div class="u-1211f5fd">${iconSvg('triangle-alert', 14)} Saneamento: ${orfaos.length} ciclo(s) órfão(s) fora da contagem (${orfaos.slice(0, 4).map((o) => `Frota ${escapeHtml(o.frota || '?')}${o.motorista ? ` · ${escapeHtml(o.motorista)}` : ''}`).join('; ')}${orfaos.length > 4 ? ` e mais ${orfaos.length - 4}` : ''}) — liderança conferir e fechar o ciclo antigo.</div>`
+      : '';
     const label = `Atenção agora · ${scopeLabel}`;
     if (item.kind === 'clear') {
-      const n = item.fleet ? item.fleet.trackedCount : 0;
+      const n = item.fleet ? item.fleet.emViagemCount : 0;
+      const e2 = item.fleet && item.fleet.entregas2Aguardando
+        ? ` · ${item.fleet.entregas2Aguardando} entrega 2 aguardando` : '';
       return `<article class="card card-hero attention-strip attention-clear">
         <div class="attention-strip-inner">
           <div>
             <div class="u-97a34db3">${escapeHtml(label)}</div>
-            <strong class="u-fd91441e">${iconSvg('circle-check', 18)} Tudo no trilho — nenhuma frota perto do limite e nenhum lote com divergência${n ? ` (${n} em ciclo)` : ''}.</strong>
+            <strong class="u-fd91441e">${iconSvg('circle-check', 18)} Tudo no trilho — nenhuma frota perto do limite e nenhum lote com divergência${n ? ` (${n} em viagem${e2})` : ''}.</strong>
             ${avariaLine}
+            ${orfaoLine}
           </div>
         </div>
       </article>`;
@@ -1465,6 +1474,7 @@ const Cockpit = (() => {
             <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Lote ${escapeHtml(lot.name)} · ${escapeHtml(lot.model)} com divergência — ${escapeHtml(lot.item)}: enviado ${lot.sent}, recebido ${lot.received}.</strong>
             <div class="u-00ac3a03">Conferir o lançamento antes de fechar o turno.</div>
             ${avariaLine}
+            ${orfaoLine}
           </div>
           <button type="button" class="button" data-attention-action="lote" data-lot-name="${escapeHtml(lot.name)}" data-lot-model="${escapeHtml(lot.model)}">Ver lote</button>
         </div>
@@ -1480,6 +1490,7 @@ const Cockpit = (() => {
             <strong class="u-fd91441e">${iconSvg('siren', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min — atraso a partir de 50 min (+${att.overMin} min) · ${escapeHtml(att.motorista)}</strong>
             <div class="u-00ac3a03">${sub}</div>
             ${avariaLine}
+            ${orfaoLine}
           </div>
           <button type="button" class="button button-danger" data-attention-action="frota">Ver frota</button>
         </div>
@@ -1491,6 +1502,7 @@ const Cockpit = (() => {
           <div class="u-97a34db3">${escapeHtml(label)}</div>
           <strong class="u-fd91441e">${iconSvg('triangle-alert', 18)} Frota ${escapeHtml(att.frota)} a ${att.totalMin} min de ciclo — faltam ${att.minLeft} min para 50 · ${escapeHtml(att.motorista)}</strong>
           <div class="u-00ac3a03">${sub}</div>
+          ${orfaoLine}
         </div>
         <button type="button" class="button" data-attention-action="frota">Ver frota</button>
       </div>
@@ -1527,11 +1539,13 @@ const Cockpit = (() => {
     const scopeLabel = targetShift === 'ALL' ? 'Todos os Turnos' : targetShift;
     const item = cockpitAttentionItem(lots);
     const avariaCount = avariasDoFiltro().length;
+    const orfaoCount = (item.fleet && item.fleet.orfaos) ? item.fleet.orfaos.length : 0;
+    const emViagemCount = item.fleet ? (item.fleet.emViagemCount || 0) : 0;
     const key = item.kind === 'clear'
-      ? `clear|${item.fleet ? item.fleet.trackedCount : 0}|${scopeLabel}|av${avariaCount}`
+      ? `clear|${emViagemCount}|orf${orfaoCount}|${scopeLabel}|av${avariaCount}`
       : item.kind === 'divergence'
-        ? `divergence|${item.lot.name}|${item.lot.model}|${item.lot.gap}|${scopeLabel}|av${avariaCount}`
-        : `${item.kind}|${item.fleet.frota}|${item.fleet.totalMin}|${scopeLabel}|av${avariaCount}`;
+        ? `divergence|${item.lot.name}|${item.lot.model}|${item.lot.gap}|orf${orfaoCount}|${scopeLabel}|av${avariaCount}`
+        : `${item.kind}|${item.fleet.frota}|${item.fleet.totalMin}|${emViagemCount}|orf${orfaoCount}|${scopeLabel}|av${avariaCount}`;
     if (host.dataset.attentionKey === key) return;
     host.dataset.attentionKey = key;
     // Pulso único só quando um lote divergente NOVO entra na faixa
