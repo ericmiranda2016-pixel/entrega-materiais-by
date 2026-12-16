@@ -28,7 +28,7 @@ const DB = (() => {
   // Motorista precisa das viagens lancadas pelo operador para meta/
   // ranking (regra 14/12: operador + correcoes + apoio), mas nao da
   // linha inteira: so os campos que o resumo consome.
-  const APONTAMENTOS_SELECT_MOTORISTA = 'id_apontamento,id_viagem,data_hora,data_ref,turno,motorista,frota,qtd_enviada,status';
+  const APONTAMENTOS_SELECT_MOTORISTA = 'id_apontamento,id_viagem,data_hora,data_ref,turno,motorista,frota,qtd_enviada,status,observacao_auditoria';
   const OFFLINE_LOGIN_KEY = 'byd_offline_login_v1';
   // Item 5: evento consumível pela UI para qualquer falha definitiva
   // da fila offline (ver getQueueErrors/clearQueueErrors).
@@ -3497,6 +3497,9 @@ const DB = (() => {
             origem,
             destino: payload.apoio ? 'APOIO' : '',
             inicio_carregamento: nowIso,
+            // Apoio em 2 toques: iniciar ja e a saida; lead =
+            // inicio -> concluir, sem etapa de carregamento.
+            saida_rota: payload.apoio ? nowIso : null,
             status: 'EM_CURSO',
             atualizado_em: nowIso
           }
@@ -3504,7 +3507,7 @@ const DB = (() => {
         await patchFrota(frota, current, {
           local_atual: origem,
           ponto_referencia: '',
-          status: 'CARREGANDO',
+          status: payload.apoio ? 'EM_ROTA' : 'CARREGANDO',
           motorista_atual: motorista,
           matricula_atual: matricula,
           turno_atual: turno,
@@ -3514,6 +3517,115 @@ const DB = (() => {
           atualizado_em: nowIso
         });
         return { ok: true, id_viagem: idViagem };
+      }
+
+      if (payload.action === 'sair_entrega_frota') {
+        // Motorista 3 toques (Eric 16/12): SAIR direto do
+        // DISPONIVEL cria o ciclo ja em rota (inicio = saida,
+        // carregamento nao medido) sem exigir INICIAR
+        // CARREGAMENTO. Dupla cria E2 aguardando no mesmo toque.
+        // Replay com mesmo id reconcilia frota/E2, nunca duplica.
+        assertPermission(session, () => isMotorista, 'Apenas motorista pode sair para entrega.');
+        const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
+        const origem = String(payload.origem || 'Tenda 10').trim();
+        const destino = assertTextoObrigatorio(payload.destino, 'O destino');
+        if (destino.trim().toUpperCase() === 'APOIO') {
+          throw apiError('Destino inválido para entrega; use o Modo Apoio.', 'INVALID_INPUT');
+        }
+        let destino2 = '';
+        if (payload.duas_entregas || payload.destino2) {
+          destino2 = assertTextoObrigatorio(payload.destino2, 'O destino da entrega 2');
+          if (destino2.trim().toLowerCase() === destino.trim().toLowerCase()
+            || destino2.trim().toUpperCase() === 'APOIO') {
+            throw apiError('Entrega 1 e entrega 2 precisam de destinos diferentes.', 'INVALID_INPUT');
+          }
+        }
+        const idViagem = assertTextoObrigatorio(payload.id_viagem, 'O ID da viagem');
+        const turno = assertTurnoDaSessao(session, payload.turno);
+        await assertShiftOpenForOperator(session, turno, true);
+        const { motorista, matricula } = frotaIdentidade();
+        const nowIso = assertTimestampEtapa(
+          payload.timestamp || new Date().toISOString(), null, 'Horário de saída');
+        const dataRef = assertDataIsoValida(
+          String(payload.data_ref || nowIso.slice(0, 10)).trim(), 'Data da viagem');
+        const current = await fetchFrotaAtual(frota);
+        if (!current) throw apiError('Frota não encontrada no pátio. Assuma a frota antes de sair.', 'NOT_FOUND');
+        if (!await souTitularFrota(current, motorista, matricula, turno)) {
+          throw apiError(
+            `Frota bloqueada! Em condução por ${current.motorista_atual || 'outro motorista'}.`,
+            'FORBIDDEN');
+        }
+        const statusAtual = String(current.status || '').toUpperCase();
+        const viagemAtual = String(current.viagem_atual_id || '');
+        let ciclo = await fetchCicloViagem(idViagem);
+        if (ciclo) {
+          const mesmo = String(ciclo.frota || '').toUpperCase() === frota
+            && canonMatricula(ciclo.matricula) === canonMatricula(matricula)
+            && String(ciclo.status || '').toUpperCase() === 'EM_CURSO';
+          if (!mesmo) throw apiError('ID de viagem já utilizado em outro ciclo. Inicie uma nova viagem.', 'INVALID_INPUT');
+          if (statusAtual === 'EM_ROTA' && viagemAtual === idViagem && !destino2) {
+            return { ok: true, id_viagem: idViagem, jaIniciada: true };
+          }
+          if (!((statusAtual === 'DISPONIVEL' && !viagemAtual)
+            || (statusAtual === 'EM_ROTA' && viagemAtual === idViagem))) {
+            throw apiError(
+              `A frota ${frota} não está disponível para retomar esta saída (status ${statusAtual}). Avise a liderança.`,
+              'FORBIDDEN');
+          }
+        } else {
+          if (statusAtual !== 'DISPONIVEL' || viagemAtual) {
+            throw apiError(
+              `A frota ${frota} não está disponível para sair (status ${statusAtual}). Finalize a etapa atual antes.`,
+              'FORBIDDEN');
+          }
+          await restRequest('ciclos_viagens?on_conflict=id_viagem', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+            body: {
+              id_viagem: idViagem, data_ref: dataRef, turno, matricula, motorista,
+              frota, origem, destino,
+              inicio_carregamento: nowIso, saida_rota: nowIso,
+              min_carregamento: null, status: 'EM_CURSO', atualizado_em: nowIso
+            }
+          });
+          ciclo = await fetchCicloViagem(idViagem);
+          if (!ciclo) throw apiError('Não foi possível registrar a saída. Tente de novo.', 'NETWORK_ERROR');
+        }
+        if (destino2) {
+          const idViagem2 = `${idViagem}-E2`;
+          const ciclo2 = await fetchCicloViagem(idViagem2);
+          if (ciclo2) {
+            const compativel = String(ciclo2.frota || '').toUpperCase() === frota
+              && String(ciclo2.destino || '').trim().toLowerCase() === destino2.trim().toLowerCase()
+              && ['AGUARDANDO_ENTREGA2', 'EM_CURSO', 'CONCLUIDA']
+                .includes(String(ciclo2.status || '').toUpperCase());
+            if (!compativel) throw apiError('Já existe uma entrega 2 diferente para esta viagem. Avise a liderança.', 'INVALID_INPUT');
+          } else {
+            await restRequest('ciclos_viagens?on_conflict=id_viagem', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+              body: {
+                id_viagem: idViagem2, data_ref: ciclo.data_ref || dataRef,
+                turno: ciclo.turno || turno, matricula: ciclo.matricula || matricula,
+                motorista: ciclo.motorista || motorista, frota,
+                origem: destino, destino: destino2,
+                inicio_carregamento: ciclo.saida_rota || nowIso,
+                status: 'AGUARDANDO_ENTREGA2', atualizado_em: nowIso
+              }
+            });
+          }
+        }
+        if (!(statusAtual === 'EM_ROTA' && viagemAtual === idViagem)) {
+          await patchFrota(frota, current, {
+            local_atual: origem, ponto_referencia: '', status: 'EM_ROTA',
+            motorista_atual: motorista, matricula_atual: matricula, turno_atual: turno,
+            destino, viagem_atual_id: idViagem,
+            etapa_inicio: ciclo.saida_rota || nowIso, atualizado_em: nowIso
+          });
+        }
+        return destino2
+          ? { ok: true, id_viagem: idViagem, duas_entregas: true, destino2 }
+          : { ok: true, id_viagem: idViagem };
       }
 
       if (payload.action === 'avancar_etapa_frota') {
@@ -3756,7 +3868,7 @@ const DB = (() => {
             if (!ciclo.fim_entrega
               || String(ciclo.destino || '').trim().toUpperCase() !== 'APOIO') return false;
             if (statusAtual === 'DISPONIVEL' && !viagemAtual) return true;
-            if (statusAtual === 'CARREGANDO' && nestaViagem) {
+            if (['CARREGANDO', 'EM_ROTA'].includes(statusAtual) && nestaViagem) {
               await patchFrota(frota, current, {
                 ...baseFrota,
                 local_atual: current.local_atual || ciclo.origem || '',
@@ -3850,7 +3962,7 @@ const DB = (() => {
               });
               return true;
             }
-            if (statusAtual === 'DESCARREGANDO' && nestaViagem) {
+            if (['DESCARREGANDO', 'EM_ROTA'].includes(statusAtual) && nestaViagem) {
               await patchFrota(frota, current, {
                 ...baseFrota,
                 local_atual: ciclo.destino || current.local_atual || '',
@@ -3884,17 +3996,18 @@ const DB = (() => {
         if (etapa === 'FINALIZAR_APOIO') {
           // Viagem de apoio: um toque finaliza. Marcos intermediários
           // recebem o mesmo horário; min_total é o lead time real.
-          if (statusAtual !== 'CARREGANDO' || viagemAtual !== idViagem
+          if (!['CARREGANDO', 'EM_ROTA'].includes(statusAtual) || viagemAtual !== idViagem
               || String(ciclo.destino || '').trim().toUpperCase() !== 'APOIO' || ciclo.fim_entrega) {
-            throw transicaoInvalida('CARREGANDO em viagem de apoio, sem finalização registrada');
+            throw transicaoInvalida('viagem de apoio em curso, sem finalização registrada');
           }
           const nowIso = assertTimestampEtapa(
             payload.timestamp || new Date().toISOString(), ciclo.inicio_carregamento, 'Horário de fim da viagem de apoio'
           );
           const minTotal = diffMinutes(ciclo.inicio_carregamento, nowIso);
           await patchCiclo({
-            saida_rota: nowIso,
-            chegada_descarga: nowIso,
+            // Saida real preservada; chegada nao inventada.
+            saida_rota: ciclo.saida_rota || ciclo.inicio_carregamento || nowIso,
+            chegada_descarga: ciclo.chegada_descarga || null,
             fim_entrega: nowIso,
             min_total: minTotal,
             status: 'CONCLUIDA',
@@ -4006,20 +4119,33 @@ const DB = (() => {
             });
             return { ok: true };
           }
-          if (statusAtual !== 'DESCARREGANDO' || viagemAtual !== idViagem || !ciclo.chegada_descarga || ciclo.fim_entrega) {
-            throw transicaoInvalida('DESCARREGANDO nesta viagem, sem entrega finalizada');
+          // Esquecimento sem travar: CONCLUIR direto de EM_ROTA
+          // (sem CHEGUEI) fecha a entrega; transito/descarga
+          // ficam nao medidos (null), lead SAIR->CONCLUIR medido.
+          if (!['DESCARREGANDO', 'EM_ROTA'].includes(statusAtual)
+              || viagemAtual !== idViagem || ciclo.fim_entrega
+              || (statusAtual === 'DESCARREGANDO' && !ciclo.chegada_descarga)) {
+            throw transicaoInvalida('EM_ROTA ou DESCARREGANDO nesta viagem, sem entrega finalizada');
           }
           const nowIso = assertTimestampEtapa(
-            payload.timestamp || new Date().toISOString(), ciclo.chegada_descarga, 'Horário de fim da entrega'
+            payload.timestamp || new Date().toISOString(),
+            ciclo.chegada_descarga || ciclo.saida_rota || ciclo.inicio_carregamento,
+            'Horário de fim da entrega'
           );
-          const minDescarga = diffMinutes(ciclo.chegada_descarga, nowIso);
-          const minTotal = diffMinutes(ciclo.inicio_carregamento, nowIso);
+          const minDescarga = ciclo.chegada_descarga
+            ? diffMinutes(ciclo.chegada_descarga, nowIso) : null;
+          const minTransito = (ciclo.saida_rota && ciclo.chegada_descarga)
+            ? diffMinutes(ciclo.saida_rota, ciclo.chegada_descarga) : null;
+          const minTotal = ciclo.saida_rota
+            ? diffMinutes(ciclo.saida_rota, nowIso)
+            : diffMinutes(ciclo.inicio_carregamento, nowIso);
           const ciclo2 = await fetchCiclo2();
           const temEntrega2 = Boolean(ciclo2
             && String(ciclo2.status || '').toUpperCase() === 'AGUARDANDO_ENTREGA2');
           await patchCiclo({
             fim_entrega: nowIso,
             retorno_para: temEntrega2 ? '' : retornoPara,
+            min_transito: minTransito,
             min_descarga: minDescarga,
             min_total: minTotal,
             status: 'CONCLUIDA',
@@ -4931,14 +5057,34 @@ const DB = (() => {
         // Lancamento a partir do ciclo (marcador [CICLO:...]) e
         // correcao da fila: somente Lideranca/Suporte/Admin Geral
         // (Eric 15/12). Operador segue com o lancamento normal,
-        // sem marcador; replay offline antigo de operador e
+        // sem [CICLO]; replay offline antigo de operador e
         // recusado aqui em vez de gravar a correcao.
         if (sourceItems.some((item) =>
-          /^\[CICLO:[A-Za-z0-9_-]+\]/.test(String(item?.Observacao_Auditoria || '')))) {
+          /\[CICLO:[A-Za-z0-9_-]+\]/.test(String(item?.Observacao_Auditoria || '')))) {
           assertPermission(
             session, () => isLeader || isSupport || isAdmin,
             'Correção de viagem pendente é só para Liderança, Suporte ou Admin Geral.'
           );
+        }
+        // Identidade do motorista [MOTORISTA_ID:matricula|Turno X]:
+        // quando presente, formato/turno precisam ser compatíveis
+        // com o lançamento e iguais em todos os itens — marcador
+        // malformado, de outro turno ou parcial é recusado em vez
+        // de gravado/creditado errado. Sem marcador, payload
+        // legado segue como antes (o app novo sempre grava).
+        const validacoesMotoristaId = sourceItems.map((item) =>
+          window.Util.validarMarcadorMotoristaId(item?.Observacao_Auditoria, turno));
+        const marcadorMotoristaId = validacoesMotoristaId.find((v) => v.presente) || null;
+        if (marcadorMotoristaId) {
+          const invalida = validacoesMotoristaId.find((v) => v.presente && !v.valido);
+          if (invalida) {
+            throw apiError(invalida.erro || 'Identidade do motorista inválida. Confira o cadastro antes de gravar.', 'INVALID_INPUT');
+          }
+          if (validacoesMotoristaId.some((v) => !v.presente ||
+              v.matricula !== marcadorMotoristaId.matricula ||
+              v.turnoChave !== marcadorMotoristaId.turnoChave)) {
+            throw apiError('Identidade do motorista inconsistente entre os itens da viagem. Atualize os dados e lance de novo.', 'INVALID_INPUT');
+          }
         }
         await assertShiftOpenForOperator(session, turno, true);
 
@@ -4971,20 +5117,20 @@ const DB = (() => {
             frota: assertTextoObrigatorio(item.Frota, 'A frota').toUpperCase(),
             status: 'ENTREGUE',
             motivo_estorno: '',
-            // Marcador da dupla do operador (2 entregas mesma
-            // saída): só o formato conhecido é gravado; texto livre
-            // do payload nunca vira auditoria.
-            observacao_auditoria: (/^\[2ENTREGAS:[A-Za-z0-9_-]+:[12]\/2\]/.test(String(item.Observacao_Auditoria || ''))
-              || /^\[CICLO:[A-Za-z0-9_-]+\]/.test(String(item.Observacao_Auditoria || '')))
-              ? String(item.Observacao_Auditoria).slice(0, 160) : ''
+            // Só marcadores conhecidos são gravados, na ordem
+            // [CICLO] [MOTORISTA_ID] [2ENTREGAS] + texto que os
+            // acompanhava; texto livre solto do payload nunca
+            // vira auditoria e marcador nunca é cortado.
+            observacao_auditoria: window.Util.normalizarObservacaoAuditoriaLancamento(
+              item.Observacao_Auditoria)
           };
         });
         // Dupla consistente: grupo único, ordens 1 e 2 presentes,
         // ID_Viagem = grupo-E<ordem>, mesmo motorista/frota. Sem
         // isso a conferência não amarra e a meta contaria errado.
         const marcadores = itens.map((item) => {
-          const m = item.observacao_auditoria.match(/^\[2ENTREGAS:([A-Za-z0-9_-]+):([12])\/2\]/);
-          return m ? { grupo: m[1], ordem: Number(m[2]), item } : null;
+          const m = window.Util.parseMarcador2Entregas(item.observacao_auditoria);
+          return m ? { grupo: m.grupo, ordem: m.ordem, item } : null;
         }).filter(Boolean);
         if (marcadores.length) {
           const grupo = marcadores[0].grupo;
@@ -5080,7 +5226,7 @@ const DB = (() => {
         // Existência prévia: estornado não ressuscita; já gravado
         // idêntico é replay idempotente (fila/rede), não sobrescrita.
         const existentesRows = await restRequest(
-          `apontamentos?select=id_apontamento,status,nome_lote,modelo_base,componente,qtd_enviada&id_apontamento=in.(${itens.map((i) => encodeURIComponent(i.id_apontamento)).join(',')})`
+          `apontamentos?select=id_apontamento,status,nome_lote,modelo_base,componente,qtd_enviada,motorista,observacao_auditoria&id_apontamento=in.(${itens.map((i) => encodeURIComponent(i.id_apontamento)).join(',')})`
         );
         const existentes = new Map(
           (Array.isArray(existentesRows) ? existentesRows : []).map((r) => [String(r.id_apontamento), r])
@@ -5095,7 +5241,14 @@ const DB = (() => {
               'INVALID_INPUT'
             );
           }
-          const identico = window.Util.mesmoLoteCanonico(
+          const marcadorExistente = window.Util.parseMarcadorMotoristaId(existente);
+          const identidadeIdentica = (!marcadorExistente && !marcadorMotoristaId) ||
+            (marcadorExistente && marcadorMotoristaId &&
+              marcadorExistente.matricula === marcadorMotoristaId.matricula &&
+              marcadorExistente.turnoChave === marcadorMotoristaId.turnoChave &&
+              window.Util.normNomeChave(existente.motorista) ===
+                window.Util.normNomeChave(item.motorista));
+          const identico = identidadeIdentica && window.Util.mesmoLoteCanonico(
               existente.modelo_base, existente.nome_lote, item.modelo_base, item.nome_lote)
             && window.Util.normNomeChave(existente.componente) === window.Util.normNomeChave(item.componente)
             && Number(existente.qtd_enviada) === item.qtd_enviada;
@@ -5105,6 +5258,44 @@ const DB = (() => {
         }
         if (!novos.length) {
           return { ok: true, jaGravada: true, mensagem: 'Viagem já estava gravada.' };
+        }
+
+        // Marcador presente também confere com o cadastro real:
+        // matrícula precisa ser de um usuário MOTORISTA ativo, do
+        // turno do lançamento (ou TODOS), com o mesmo nome completo
+        // gravado. Replay idêntico já gravado retornou acima, sem
+        // depender do cadastro atual. Divergência não grava nem
+        // troca o motorista — gestão corrige em Cadastros.
+        if (marcadorMotoristaId) {
+          const usuarioRows = await restRequest(
+            `usuarios?select=${USUARIO_SELECT_SEM_PIN}&matricula=eq.${encodeURIComponent(marcadorMotoristaId.matricula)}&limit=2`
+          );
+          const usuariosMarcador = Array.isArray(usuarioRows) ? usuarioRows : [];
+          if (usuariosMarcador.length !== 1) {
+            throw apiError(
+              `Cadastro do motorista divergente: matrícula ${marcadorMotoristaId.matricula} não encontrada como usuário único. Peça à liderança para corrigir em Cadastros antes de gravar.`,
+              'INVALID_INPUT'
+            );
+          }
+          const usuarioMotorista = mapUserRow(usuariosMarcador[0]);
+          const turnoUsuario = turnKey(usuarioMotorista.Turno_Vinculado);
+          if (String(usuarioMotorista.Perfil).toUpperCase() !== 'MOTORISTA' ||
+              String(usuarioMotorista.Ativo).toUpperCase() !== 'SIM' ||
+              (turnoUsuario !== 'TODOS' && turnoUsuario !== 'ALL' &&
+                turnoUsuario !== marcadorMotoristaId.turnoChave)) {
+            throw apiError(
+              `Cadastro do motorista divergente: matrícula ${marcadorMotoristaId.matricula} não é de motorista ativo do ${turno}. Peça à liderança para corrigir em Cadastros antes de gravar.`,
+              'INVALID_INPUT'
+            );
+          }
+          if (novos.some((item) =>
+              window.Util.normNomeChave(item.motorista) !==
+                window.Util.normNomeChave(usuarioMotorista.Nome))) {
+            throw apiError(
+              `Cadastro do motorista divergente: nome gravado não confere com o usuário da matrícula ${marcadorMotoristaId.matricula} (${usuarioMotorista.Nome}). Peça à liderança para corrigir em Cadastros antes de gravar.`,
+              'INVALID_INPUT'
+            );
+          }
         }
 
         // Lote ativo + catálogo/meta por (lote, modelo, componente),
@@ -5195,6 +5386,17 @@ const DB = (() => {
         const qtd = assertQuantidadeInteiraPositiva(payload.Qtd_Enviada, 'A quantidade enviada');
         const motorista = assertTextoObrigatorio(payload.Motorista, 'O motorista').toUpperCase();
         const frota = assertTextoObrigatorio(payload.Frota, 'A frota').toUpperCase();
+        // Marcador de identidade preservado na edição: trocar o
+        // nome mantendo a matrícula antiga creditaria a pessoa
+        // errada. Troca de motorista é estornar + lançar nova.
+        if (window.Util.parseMarcadorMotoristaId(existente) &&
+            window.Util.normNomeChave(motorista) !==
+              window.Util.normNomeChave(existente.motorista)) {
+          throw apiError(
+            'Este lançamento já tem identidade do motorista gravada. Para trocar de motorista, estorne e lance uma nova viagem.',
+            'INVALID_INPUT'
+          );
+        }
 
         const lote = await fetchLoteAtivo(nomeLote, modeloBase);
         if (!lote) {
@@ -6264,6 +6466,9 @@ const DB = (() => {
     if (payload.action === 'avancar_etapa_frota' && !payload.timestamp) {
       payload.timestamp = new Date().toISOString();
     }
+    if (payload.action === 'sair_entrega_frota' && !payload.timestamp) {
+      payload.timestamp = new Date().toISOString();
+    }
     if (payload.action === 'passagem_automatica_frotas' && !payload.executar_em) {
       payload.executar_em = new Date().toISOString();
     }
@@ -6272,7 +6477,7 @@ const DB = (() => {
     }
 
     // Nota D7: registrar_entrada e estornar_entrada NÃO entram na trava de turno fechado
-    if (['criar_viagem', 'criar_apontamento', 'salvar_lote', 'criar_lote', 'excluir_lote', 'deletar_lote', 'iniciar_carregamento_frota'].includes(payload.action)) {
+    if (['criar_viagem', 'criar_apontamento', 'salvar_lote', 'criar_lote', 'excluir_lote', 'deletar_lote', 'iniciar_carregamento_frota', 'sair_entrega_frota'].includes(payload.action)) {
       const targetTurn = payload.Turno_Vinculado || payload.turno || (Array.isArray(payload.itens) && payload.itens[0]?.Turno) || activeSession.Turno;
       await assertShiftOpenForOperator(activeSession, targetTurn, false);
     }

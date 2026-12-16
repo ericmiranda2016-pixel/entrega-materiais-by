@@ -791,6 +791,113 @@
     var m = obs.match(/^\[CICLO:([A-Za-z0-9_-]+)\]/);
     return m ? m[1] : '';
   }
+
+  /* Identidade do motorista no lançamento do operador: o recurso
+     pode trazer só o primeiro nome, mas a viagem grava nome
+     completo + [MOTORISTA_ID:matricula|Turno X]. O marcador é a
+     chave de crédito no resumo; nome parecido/homônimo não troca
+     a pessoa. Sem migração: mora em Observacao_Auditoria, junto
+     do [CICLO:id] quando a liderança lança a partir do ciclo. */
+  function turnoChaveMotorista(value) {
+    var chave = turnKey(value);
+    return (chave === 'A' || chave === 'B' || chave === 'C') ? chave : '';
+  }
+  function turnoRotuloMotorista(value) {
+    var chave = turnoChaveMotorista(value);
+    return chave ? 'Turno ' + chave : '';
+  }
+  function matriculaMotoristaValida(value) {
+    return /^[A-Za-z0-9][A-Za-z0-9._-]{0,29}$/.test(String(value || '').trim());
+  }
+  function montarMarcadorMotoristaId(matricula, turno) {
+    var mat = String(matricula || '').trim();
+    var rotulo = turnoRotuloMotorista(turno);
+    if (!matriculaMotoristaValida(mat) || !rotulo) return '';
+    return '[MOTORISTA_ID:' + mat + '|' + rotulo + ']';
+  }
+  function observacaoAuditoriaTexto(recordOrObs) {
+    return (recordOrObs && typeof recordOrObs === 'object')
+      ? String(recordOrObs.Observacao_Auditoria || recordOrObs.observacao_auditoria || '')
+      : String(recordOrObs || '');
+  }
+  function validarMarcadorMotoristaId(recordOrObs, turnoEsperado) {
+    var obs = observacaoAuditoriaTexto(recordOrObs);
+    var ocorrencias = obs.match(/\[MOTORISTA_ID:/gi) || [];
+    if (!ocorrencias.length) {
+      return { presente: false, valido: true, matricula: '', turno: '', turnoChave: '', marcador: '' };
+    }
+    var regex = /\[MOTORISTA_ID:([A-Za-z0-9][A-Za-z0-9._-]{0,29})\|Turno\s+([ABC])\]/gi;
+    var encontrados = [];
+    var match;
+    while ((match = regex.exec(obs)) !== null) {
+      encontrados.push({
+        matricula: match[1],
+        turnoChave: match[2].toUpperCase(),
+        turno: 'Turno ' + match[2].toUpperCase()
+      });
+    }
+    var unicos = [];
+    encontrados.forEach(function (item) {
+      if (!unicos.some(function (u) {
+        return u.matricula === item.matricula && u.turnoChave === item.turnoChave;
+      })) unicos.push(item);
+    });
+    if (encontrados.length !== ocorrencias.length || unicos.length !== 1) {
+      return {
+        presente: true, valido: false, matricula: '', turno: '', turnoChave: '', marcador: '',
+        erro: 'Marcador de identidade do motorista inválido ou conflitante. Confira o cadastro antes de gravar.'
+      };
+    }
+    var parsed = unicos[0];
+    parsed.presente = true;
+    parsed.valido = true;
+    parsed.marcador = montarMarcadorMotoristaId(parsed.matricula, parsed.turno);
+    var esperado = turnoChaveMotorista(turnoEsperado);
+    if (esperado && parsed.turnoChave !== esperado) {
+      parsed.valido = false;
+      parsed.erro = 'Identidade do motorista é do ' + parsed.turno +
+        ', mas o lançamento é do Turno ' + esperado + '. Confira o cadastro antes de gravar.';
+    }
+    return parsed;
+  }
+  function parseMarcadorMotoristaId(recordOrObs) {
+    var validado = validarMarcadorMotoristaId(recordOrObs);
+    if (!validado.presente || !validado.valido) return null;
+    return {
+      matricula: validado.matricula,
+      turno: validado.turno,
+      turnoChave: validado.turnoChave,
+      marcador: validado.marcador
+    };
+  }
+  // Forma gravável da auditoria de um lançamento novo: só os
+  // marcadores conhecidos (nesta ordem, [CICLO] primeiro para o
+  // parse histórico) + o texto que já acompanhava. Marcador nunca
+  // é cortado pelo teto de 160; quem encolhe é o texto livre.
+  function normalizarObservacaoAuditoriaLancamento(obsBruta) {
+    var obs = String(obsBruta || '').trim();
+    // [CICLO] em qualquer posição canonicaliza para o início:
+    // marcador de identidade antes dele não pode esconder a
+    // correção da conferência/idempotência.
+    var cicloMatch = obs.match(/\[CICLO:([A-Za-z0-9_-]+)\]/);
+    var cicloId = cicloMatch ? cicloMatch[1] : '';
+    var motorista = parseMarcadorMotoristaId(obs);
+    var dupla = parseMarcador2Entregas(obs);
+    var marcadores = [];
+    if (cicloId) marcadores.push('[CICLO:' + cicloId + ']');
+    if (motorista) marcadores.push(motorista.marcador);
+    if (dupla) marcadores.push(montarMarcador2Entregas(dupla.grupo, dupla.ordem));
+    if (!marcadores.length) return '';
+    var texto = obs
+      .replace(/\[CICLO:[A-Za-z0-9_-]+\]\s*/, '')
+      .replace(/\[MOTORISTA_ID:[^\]]+\]\s*/i, '')
+      .replace(/\[2ENTREGAS:[^\]]+\]\s*/i, '')
+      .trim();
+    var prefixo = marcadores.join(' ');
+    if (!texto) return prefixo;
+    var espacoTexto = 160 - prefixo.length - 1;
+    return espacoTexto > 0 ? prefixo + ' ' + texto.slice(0, espacoTexto) : prefixo;
+  }
   // Correcao da dupla sem material (Eric 15/12, caso Sidnei):
   // base+E2 concluidos sem lancamento do operador. UMA correcao
   // deterministica no ciclo base (CORR-<base>, config_frota)
@@ -831,10 +938,16 @@
   function preservarMarcadoresAuditoria(obsAnterior, auditoriaNova) {
     var anterior = String(obsAnterior || '').trim();
     var marcadores = [];
+    // [CICLO] primeiro: o parse histórico é ancorado no início.
+    // Aceita o marcador em qualquer posição na auditoria anterior
+    // para não perder a amarração se a ordem gravada divergir.
+    var cicloMatch = anterior.match(/\[CICLO:([A-Za-z0-9_-]+)\]/);
+    var cicloId = cicloMatch ? cicloMatch[1] : '';
+    if (cicloId) marcadores.push('[CICLO:' + cicloId + ']');
+    var motorista = parseMarcadorMotoristaId(anterior);
+    if (motorista) marcadores.push(motorista.marcador);
     var dupla = parseMarcador2Entregas(anterior);
     if (dupla) marcadores.push(montarMarcador2Entregas(dupla.grupo, dupla.ordem));
-    var cicloId = parseMarcadorCiclo(anterior);
-    if (cicloId) marcadores.push('[CICLO:' + cicloId + ']');
     if (anterior.indexOf('[CORRECAO_CONFERENCIA]') !== -1) {
       marcadores.push('[CORRECAO_CONFERENCIA]');
     }
@@ -1954,6 +2067,427 @@
     return { nome: lancado, linkado: false, ambiguo: false, candidatos: [] };
   }
 
+  /* Identidade do motorista para LANÇAR (recurso + usuários +
+     turno): só resolve quando existe UM usuário MOTORISTA ativo,
+     do turno do lançamento (ou TODOS), com nome completo e
+     matrícula, compatível com o nome do recurso. Nome do recurso
+     pode ser o primeiro nome ou prefixo do completo ("ANDRE",
+     "ANDRE S"); nome completo exato vence prefixo mais longo
+     ("ANDRE SANTOS" não vira ambíguo por existir "ANDRE SANTOS
+     FILHO"). Qualquer outra situação é divergência de cadastro:
+     quem chama bloqueia e NÃO troca o motorista selecionado. */
+  function nomeCompletoMotoristaValido(nome) {
+    var tokens = normNomeChave(nome).split(' ').filter(Boolean);
+    return tokens.length >= 2 && tokens[tokens.length - 1].length > 1;
+  }
+  function nomeRecursoCompativelUsuario(nomeRecurso, nomeUsuario) {
+    var recurso = normNomeChave(nomeRecurso).split(' ').filter(Boolean);
+    var usuario = normNomeChave(nomeUsuario).split(' ').filter(Boolean);
+    if (!recurso.length || recurso.length > usuario.length) return false;
+    return recurso.every(function (token, idx) {
+      return token === usuario[idx] ||
+        (token.length === 1 && usuario[idx].indexOf(token) === 0);
+    });
+  }
+  function normalizarUsuarioMotorista(usuario) {
+    var u = usuario || {};
+    var turnoBruto = String(u.Turno_Vinculado || u.turno_vinculado || u.Turno || u.turno || '').trim();
+    return {
+      matricula: String(u.Matricula || u.matricula || '').trim(),
+      nome: String(u.Nome || u.nome || '').trim().replace(/\s+/g, ' '),
+      perfil: String(u.Perfil || u.perfil || '').trim().toUpperCase(),
+      turno: turnoBruto,
+      turnoChave: turnoChaveMotorista(turnoBruto),
+      turnoTodos: turnKey(turnoBruto) === 'TODOS' || turnKey(turnoBruto) === 'ALL',
+      ativo: String(u.Ativo || u.ativo || 'SIM').trim().toUpperCase() === 'SIM'
+    };
+  }
+  function normalizarRecursoMotorista(recurso) {
+    if (typeof recurso === 'string') {
+      return {
+        id: '', nome: recurso.trim().replace(/\s+/g, ' '), tipo: 'MOTORISTA',
+        turno: '', turnoChave: '', turnoTodos: false, ativo: true
+      };
+    }
+    var r = recurso || {};
+    var turnoBruto = String(r.Turno_Vinculado || r.turno_vinculado || r.Turno || r.turno || '').trim();
+    return {
+      id: String(r.ID_Recurso || r.id || r.Id || '').trim(),
+      nome: String(r.Nome || r.nome || '').trim().replace(/\s+/g, ' '),
+      tipo: String(r.Tipo || r.tipo || 'MOTORISTA').trim().toUpperCase(),
+      turno: turnoBruto,
+      turnoChave: turnoChaveMotorista(turnoBruto),
+      turnoTodos: turnKey(turnoBruto) === 'TODOS' || turnKey(turnoBruto) === 'ALL',
+      ativo: String(r.Ativo || r.ativo || 'SIM').trim().toUpperCase() === 'SIM'
+    };
+  }
+  function candidatoMotoristaPublico(usuario) {
+    return {
+      nome: usuario.nome,
+      matricula: usuario.matricula,
+      turno: usuario.turnoTodos ? 'TODOS' : (turnoRotuloMotorista(usuario.turno) || usuario.turno),
+      perfil: usuario.perfil,
+      ativo: usuario.ativo
+    };
+  }
+  function resolverIdentidadeMotoristaLancamento(recurso, usuarios, turnoLancamento) {
+    var rec = normalizarRecursoMotorista(recurso);
+    var turnoChave = turnoChaveMotorista(turnoLancamento) || rec.turnoChave;
+    var turno = turnoChave ? 'Turno ' + turnoChave : '';
+    function divergencia(tipo, motivo, candidatos) {
+      return {
+        ok: false, divergencia: true, tipo: tipo, codigo: tipo,
+        motivo: motivo, mensagem: motivo,
+        recursoNome: rec.nome, recursoId: rec.id,
+        turno: turno, turnoChave: turnoChave,
+        nomeCompleto: '', matricula: '', marcador: '',
+        candidatos: (candidatos || []).map(candidatoMotoristaPublico)
+      };
+    }
+    if (!rec.nome) {
+      return divergencia('recurso_sem_nome', 'Motorista selecionado sem nome no cadastro de recursos.');
+    }
+    if (rec.tipo !== 'MOTORISTA') {
+      return divergencia('recurso_nao_motorista',
+        'Recurso "' + rec.nome + '" não é do tipo MOTORISTA no cadastro.');
+    }
+    if (!rec.ativo) {
+      return divergencia('recurso_inativo',
+        'Motorista "' + rec.nome + '" está inativo no cadastro de recursos.');
+    }
+    if (!turnoChave) {
+      return divergencia('turno_indefinido',
+        'Turno do lançamento indefinido para identificar "' + rec.nome + '". Selecione um turno específico.');
+    }
+    if (rec.turnoChave && rec.turnoChave !== turnoChave) {
+      return divergencia('recurso_turno_divergente',
+        'Motorista "' + rec.nome + '" está cadastrado no ' + turnoRotuloMotorista(rec.turno) +
+        ', mas o lançamento é do ' + turno + '.');
+    }
+    var todos = (Array.isArray(usuarios) ? usuarios : []).map(normalizarUsuarioMotorista);
+    var motoristas = todos.filter(function (u) { return u.perfil === 'MOTORISTA'; });
+    var compativeis = motoristas.filter(function (u) {
+      return nomeRecursoCompativelUsuario(rec.nome, u.nome);
+    });
+    var exatos = compativeis.filter(function (u) {
+      return normNomeChave(u.nome) === normNomeChave(rec.nome);
+    });
+    var pool = exatos.length ? exatos : compativeis;
+    if (!pool.length) {
+      var outroPerfil = todos.filter(function (u) {
+        return u.perfil !== 'MOTORISTA' && nomeRecursoCompativelUsuario(rec.nome, u.nome);
+      });
+      if (outroPerfil.length) {
+        return divergencia('usuario_sem_perfil_motorista',
+          'Motorista "' + rec.nome + '" (' + turno + ') existe como usuário, mas sem perfil MOTORISTA.',
+          outroPerfil);
+      }
+      return divergencia('sem_usuario',
+        'Motorista "' + rec.nome + '" (' + turno + ') sem usuário MOTORISTA correspondente no cadastro.');
+    }
+    var ativos = pool.filter(function (u) { return u.ativo; });
+    if (!ativos.length) {
+      return divergencia('usuario_inativo',
+        'Usuário do motorista "' + rec.nome + '" (' + turno + ') está inativo/bloqueado no cadastro.',
+        pool);
+    }
+    var doTurno = ativos.filter(function (u) {
+      return u.turnoTodos || u.turnoChave === turnoChave;
+    });
+    if (!doTurno.length) {
+      return divergencia('usuario_turno_divergente',
+        'Usuário do motorista "' + rec.nome + '" está em outro turno (' +
+        ativos.map(function (u) { return turnoRotuloMotorista(u.turno) || u.turno || 'sem turno'; }).join(', ') +
+        '), mas o lançamento é do ' + turno + '.',
+        ativos);
+    }
+    var completos = doTurno.filter(function (u) {
+      return nomeCompletoMotoristaValido(u.nome) && matriculaMotoristaValida(u.matricula);
+    });
+    if (!completos.length) {
+      return divergencia('usuario_cadastro_incompleto',
+        'Usuário do motorista "' + rec.nome + '" (' + turno +
+        ') está sem nome completo ou sem matrícula válida no cadastro.',
+        doTurno);
+    }
+    var porMatricula = {};
+    var unicos = [];
+    completos.forEach(function (u) {
+      var atual = porMatricula[u.matricula];
+      if (!atual) {
+        porMatricula[u.matricula] = u;
+        unicos.push(u);
+      } else if (normNomeChave(atual.nome) !== normNomeChave(u.nome) ||
+          atual.turnoChave !== u.turnoChave || atual.turnoTodos !== u.turnoTodos) {
+        atual._duplicadoConflitante = true;
+      }
+    });
+    var conflitantes = unicos.filter(function (u) { return u._duplicadoConflitante; });
+    if (conflitantes.length) {
+      return divergencia('usuario_duplicado',
+        'Matrícula do motorista "' + rec.nome + '" (' + turno +
+        ') está duplicada com dados conflitantes no cadastro de usuários.',
+        completos);
+    }
+    if (unicos.length > 1) {
+      unicos.sort(function (a, b) {
+        return a.nome.localeCompare(b.nome, 'pt-BR') || a.matricula.localeCompare(b.matricula);
+      });
+      return divergencia('motorista_ambiguo',
+        'Motorista "' + rec.nome + '" (' + turno + ') é ambíguo: ' +
+        unicos.map(function (u) { return u.nome + ' (matrícula ' + u.matricula + ')'; }).join(' × ') +
+        '. Corrija o cadastro para identificar um único motorista.',
+        unicos);
+    }
+    var usuario = unicos[0];
+    return {
+      ok: true, divergencia: false, tipo: '', codigo: '',
+      motivo: '', mensagem: '',
+      recursoNome: rec.nome, recursoId: rec.id,
+      nomeCompleto: usuario.nome,
+      matricula: usuario.matricula,
+      turno: turno, turnoChave: turnoChave,
+      marcador: montarMarcadorMotoristaId(usuario.matricula, turno),
+      usuario: candidatoMotoristaPublico(usuario),
+      candidatos: [candidatoMotoristaPublico(usuario)]
+    };
+  }
+
+  /* Divergências recurso MOTORISTA × usuário MOTORISTA para a
+     gestão sinalizar em Cadastros — só leitura, nada é apagado
+     nem corrigido sozinho. Recurso/usuário TODOS é conferido nos
+     3 turnos; inativo só sinaliza quando o outro lado está ativo
+     (cadastro desligado dos dois lados não é pendência). */
+  function divergenciasCadastroMotoristas(recursos, usuarios) {
+    var listaRecursos = (Array.isArray(recursos) ? recursos : [])
+      .map(normalizarRecursoMotorista)
+      .filter(function (r) { return r.tipo === 'MOTORISTA' && r.nome; });
+    var listaUsuarios = (Array.isArray(usuarios) ? usuarios : [])
+      .map(normalizarUsuarioMotorista)
+      .filter(function (u) { return u.perfil === 'MOTORISTA' && u.nome; });
+    var divergencias = [];
+    var vistas = {};
+    function adicionar(item) {
+      var chave = [item.tipo, item.recursoId || normNomeChave(item.recursoNome || ''),
+        item.matricula || '', item.turno || '',
+        (item.candidatos || []).map(function (c) { return c.matricula; }).join(',')].join('|');
+      if (vistas[chave]) return;
+      vistas[chave] = true;
+      divergencias.push(item);
+    }
+    // Recurso ativo duplicado (mesmo nome/turno) e matrícula de
+    // usuário duplicada: o select não distingue, a gestão decide.
+    var recursosPorChave = {};
+    listaRecursos.filter(function (r) { return r.ativo; }).forEach(function (r) {
+      var chave = normNomeChave(r.nome) + '|' + (r.turnoTodos ? 'TODOS' : r.turnoChave);
+      (recursosPorChave[chave] = recursosPorChave[chave] || []).push(r);
+    });
+    Object.values(recursosPorChave).forEach(function (grupo) {
+      if (grupo.length < 2) return;
+      var primeiro = grupo[0];
+      adicionar({
+        tipo: 'recurso_duplicado',
+        recursoId: primeiro.id, recursoIds: grupo.map(function (r) { return r.id; }),
+        recursoNome: primeiro.nome, matricula: '',
+        turno: primeiro.turnoTodos ? 'TODOS' : turnoRotuloMotorista(primeiro.turno),
+        candidatos: [],
+        mensagem: 'Recurso MOTORISTA "' + primeiro.nome + '" duplicado (' + grupo.length +
+          ' cadastros ativos no mesmo turno). Confira em Cadastros; nada foi apagado.'
+      });
+    });
+    var usuariosPorMatricula = {};
+    listaUsuarios.filter(function (u) { return u.ativo && u.matricula; }).forEach(function (u) {
+      (usuariosPorMatricula[u.matricula] = usuariosPorMatricula[u.matricula] || []).push(u);
+    });
+    Object.values(usuariosPorMatricula).forEach(function (grupo) {
+      if (grupo.length < 2) return;
+      adicionar({
+        tipo: 'usuario_duplicado',
+        recursoId: '', recursoNome: '', matricula: grupo[0].matricula,
+        turno: grupo[0].turnoTodos ? 'TODOS' : turnoRotuloMotorista(grupo[0].turno),
+        candidatos: grupo.map(candidatoMotoristaPublico),
+        mensagem: 'Usuário MOTORISTA com matrícula ' + grupo[0].matricula +
+          ' duplicada (' + grupo.length + ' cadastros ativos). Confira em Cadastros; nada foi apagado.'
+      });
+    });
+
+    var cobertos = {};
+    listaRecursos.filter(function (r) { return r.ativo; }).forEach(function (r) {
+      var turnos = r.turnoTodos ? ['A', 'B', 'C'] : (r.turnoChave ? [r.turnoChave] : []);
+      if (!turnos.length) {
+        adicionar({
+          tipo: 'recurso_turno_indefinido',
+          recursoId: r.id, recursoNome: r.nome, matricula: '',
+          turno: r.turno || 'sem turno', candidatos: [],
+          mensagem: 'Recurso MOTORISTA "' + r.nome + '" sem turno válido no cadastro.'
+        });
+        return;
+      }
+      turnos.forEach(function (chave) {
+        var identidade = resolverIdentidadeMotoristaLancamento(
+          { ID_Recurso: r.id, Tipo: 'MOTORISTA', Nome: r.nome, Turno_Vinculado: r.turno, Ativo: 'SIM' },
+          usuarios, 'Turno ' + chave);
+        if (identidade.ok) {
+          cobertos[identidade.matricula + '|' + chave] = true;
+          return;
+        }
+        (identidade.candidatos || []).forEach(function (c) {
+          if (identidade.tipo === 'motorista_ambiguo' ||
+              identidade.tipo === 'usuario_cadastro_incompleto' ||
+              identidade.tipo === 'usuario_duplicado') {
+            cobertos[c.matricula + '|' + chave] = true;
+          }
+        });
+        adicionar({
+          tipo: identidade.tipo,
+          recursoId: r.id, recursoNome: r.nome,
+          matricula: identidade.candidatos && identidade.candidatos.length === 1
+            ? identidade.candidatos[0].matricula : '',
+          turno: identidade.turno,
+          candidatos: identidade.candidatos || [],
+          mensagem: identidade.motivo
+        });
+      });
+    });
+
+    listaUsuarios.filter(function (u) { return u.ativo; }).forEach(function (u) {
+      var turnos = u.turnoTodos ? ['A', 'B', 'C'] : (u.turnoChave ? [u.turnoChave] : []);
+      if (!turnos.length) {
+        adicionar({
+          tipo: 'usuario_turno_indefinido',
+          recursoId: '', recursoNome: '', matricula: u.matricula,
+          turno: u.turno || 'sem turno',
+          candidatos: [candidatoMotoristaPublico(u)],
+          mensagem: 'Usuário MOTORISTA "' + u.nome + '" (matrícula ' + u.matricula +
+            ') sem turno válido no cadastro.'
+        });
+        return;
+      }
+      var incompleto = !nomeCompletoMotoristaValido(u.nome) ||
+        !matriculaMotoristaValida(u.matricula);
+      turnos.forEach(function (chave) {
+        if (incompleto) {
+          adicionar({
+            tipo: 'usuario_cadastro_incompleto',
+            recursoId: '', recursoNome: '', matricula: u.matricula,
+            turno: 'Turno ' + chave,
+            candidatos: [candidatoMotoristaPublico(u)],
+            mensagem: 'Usuário MOTORISTA "' + u.nome + '" (matrícula ' + (u.matricula || 'sem matrícula') +
+              ', Turno ' + chave + ') está sem nome completo ou sem matrícula válida no cadastro.'
+          });
+          return;
+        }
+        if (!cobertos[u.matricula + '|' + chave]) {
+          adicionar({
+            tipo: 'usuario_sem_recurso',
+            recursoId: '', recursoNome: '', matricula: u.matricula,
+            turno: 'Turno ' + chave,
+            candidatos: [candidatoMotoristaPublico(u)],
+            mensagem: 'Usuário MOTORISTA "' + u.nome + '" (matrícula ' + u.matricula +
+              ', Turno ' + chave + ') sem recurso MOTORISTA correspondente no cadastro.'
+          });
+        }
+      });
+    });
+
+    divergencias.sort(function (a, b) {
+      return String(a.turno).localeCompare(String(b.turno)) ||
+        String(a.recursoNome || a.matricula).localeCompare(String(b.recursoNome || b.matricula), 'pt-BR') ||
+        String(a.tipo).localeCompare(String(b.tipo));
+    });
+    return divergencias;
+  }
+
+  /* Alerta de lançamento dividido: mesma frota + mesmo motorista
+     (matrícula do marcador manda; sem marcador, nome compatível)
+     + mesma data operacional/turno em até 10 min. Só alerta —
+     quem chama confirma explicitamente antes de gravar; cancelar
+     não grava nada. Correção sintética e estornado não contam
+     como lançamento anterior. */
+  function detectarLancamentoDividido(registros, candidato, opts) {
+    var opcoes = opts || {};
+    var janelaMinutos = Number.isFinite(Number(opcoes.janelaMinutos))
+      ? Math.max(0, Number(opcoes.janelaMinutos)) : 10;
+    var cand = candidato || {};
+    var frota = normFrota(cand.Frota || cand.frota);
+    var nome = normNome(cand.Motorista || cand.motorista || cand.nomeCompleto || cand.nome);
+    var marcadorCand = parseMarcadorMotoristaId(cand);
+    var matriculaCand = String(cand.matriculaMotorista || cand.Matricula_Motorista ||
+      cand.matricula || (marcadorCand && marcadorCand.matricula) || '').trim();
+    var turnoCand = normTurn(cand.Turno || cand.turno);
+    var horarioCand = Number.isFinite(Number(cand.horarioMs))
+      ? Number(cand.horarioMs)
+      : parseTimeMs(cand.DataHora || cand.dataHora || cand.data_hora || cand.criadoEm);
+    var dataCand = dataOperacionalRegistro(
+      cand.Data_Ref || cand.dataRef || cand.data_ref, turnoCand, horarioCand);
+    if (!frota || (!nome && !matriculaCand) || !dataCand ||
+        !turnoChaveMotorista(turnoCand) || horarioCand === null) return null;
+    var idViagemCand = String(cand.ID_Viagem || cand.idViagem || cand.id_viagem || '').trim();
+
+    var porViagem = {};
+    dedupeApontamentos(registros || []).forEach(function (r) {
+      if (!r || String(r.Status || r.status || '').toUpperCase() === 'ESTORNADO') return;
+      if (isCorrecaoConferencia(r) || isCorrecaoDuplaSemMaterial(r)) return;
+      var idViagem = String(r.ID_Viagem || r.id_viagem || r.ID_Apontamento || r.id_apontamento || '').trim();
+      if (!idViagem || (idViagemCand && idViagem === idViagemCand)) return;
+      var ms = parseTimeMs(r.DataHora || r.data_hora);
+      if (ms === null) return;
+      var atual = porViagem[idViagem];
+      if (!atual || ms < atual.horarioMs) {
+        porViagem[idViagem] = { registro: r, horarioMs: ms };
+      }
+    });
+
+    var melhor = null;
+    Object.values(porViagem).forEach(function (entrada) {
+      var r = entrada.registro;
+      if (normFrota(r.Frota || r.frota) !== frota) return;
+      var turno = normTurn(r.Turno || r.turno);
+      if (turno !== turnoCand) return;
+      var dataRef = dataOperacionalRegistro(
+        r.Data_Ref || r.data_ref, turno, entrada.horarioMs);
+      if (dataRef !== dataCand) return;
+      var diferencaMs = Math.abs(horarioCand - entrada.horarioMs);
+      if (diferencaMs > janelaMinutos * 60000) return;
+      var marcador = parseMarcadorMotoristaId(r);
+      var matricula = marcador ? marcador.matricula : '';
+      var nomeRegistro = normNome(r.Motorista || r.motorista);
+      var mesmoMotorista = (matriculaCand && matricula)
+        ? matriculaCand === matricula
+        : Boolean(nome && nomeRegistro && motoristaCompativelVinculo(nome, nomeRegistro));
+      if (!mesmoMotorista) return;
+      if (!melhor || diferencaMs < melhor.diferencaMs) {
+        melhor = {
+          diferencaMs: diferencaMs,
+          anterior: {
+            idViagem: String(r.ID_Viagem || r.id_viagem || ''),
+            frota: frota,
+            motorista: nomeRegistro || nome,
+            matricula: matricula || matriculaCand,
+            turno: turno,
+            dataRef: dataRef,
+            horarioMs: entrada.horarioMs,
+            horaTxt: horaHM(entrada.horarioMs)
+          }
+        };
+      }
+    });
+    if (!melhor) return null;
+    var diferencaMinutos = Math.round((melhor.diferencaMs / 60000) * 10) / 10;
+    return {
+      alerta: true,
+      tipo: 'lancamento_dividido',
+      janelaMinutos: janelaMinutos,
+      diferencaMs: melhor.diferencaMs,
+      diferencaMinutos: diferencaMinutos,
+      anterior: melhor.anterior,
+      mensagem: 'Já existe lançamento às ' + melhor.anterior.horaTxt +
+        ' (' + String(diferencaMinutos).replace('.', ',') + ' min de diferença) para ' +
+        melhor.anterior.motorista + ' · ' + frota + ' · ' + turnoCand +
+        '. Pode ser a mesma carga dividida em duas viagens.'
+    };
+  }
+
   function resumoViagensOperador(apontamentos, ciclos, opts) {
     ciclos = dedupeCiclos(ciclos);
     var options = opts || {};
@@ -2014,13 +2548,39 @@
       return r.nome;
     }
     var porMotorista = {};
-    function ensure(nome, frota) {
-      // Chave sem acento: 'JOÃO SILVA' e 'JOAO SILVA' somam na
-      // mesma linha; a exibição prefere a grafia acentuada.
-      var key = normNomeChave(nome);
-      if (!key) return null;
-      if (!porMotorista[key]) porMotorista[key] = { nome: normNome(nome), frota: normFrota(frota), viagens: 0, paletes: 0, apoio: 0, correcoes: 0, viagensAguardando: 0, paletesAguardando: 0 };
-      else porMotorista[key].nome = nomePreferido(porMotorista[key].nome, nome);
+    function ensure(nome, frota, identidade) {
+      // Com identidade confiável (marcador do lançamento ou
+      // matrícula do ciclo de apoio/dupla), a chave é a matrícula:
+      // homônimo de nome completo idêntico não funde nem rouba
+      // crédito. Sem identidade, chave histórica sem acento:
+      // 'JOÃO SILVA' e 'JOAO SILVA' somam na mesma linha.
+      var matricula = identidade && matriculaMotoristaValida(identidade.matricula)
+        ? String(identidade.matricula).trim() : '';
+      var key = matricula ? 'MOTORISTA_ID:' + matricula : normNomeChave(nome);
+      if (!key || (!matricula && !normNomeChave(nome))) return null;
+      if (!porMotorista[key]) {
+        porMotorista[key] = {
+          nome: normNome(nome), frota: normFrota(frota),
+          matricula: matricula,
+          turnoMotorista: identidade ? turnoRotuloMotorista(identidade.turno) : '',
+          chaveIdentidade: matricula ? key : '',
+          viagens: 0, paletes: 0, apoio: 0, correcoes: 0,
+          viagensAguardando: 0, paletesAguardando: 0
+        };
+      } else {
+        var atual = porMotorista[key];
+        var nomeNovo = normNome(nome);
+        // Mesma matrícula grafada curta e completa: exibe a completa.
+        if (matricula && normNomeChave(nomeNovo).split(' ').length >
+            normNomeChave(atual.nome).split(' ').length) {
+          atual.nome = nomeNovo;
+        } else {
+          atual.nome = nomePreferido(atual.nome, nome);
+        }
+        if (!atual.turnoMotorista && identidade) {
+          atual.turnoMotorista = turnoRotuloMotorista(identidade.turno);
+        }
+      }
       if (frota && !porMotorista[key].frota) porMotorista[key].frota = normFrota(frota);
       return porMotorista[key];
     }
@@ -2041,9 +2601,40 @@
       var itemId = String(r.ID_Apontamento || '');
       if (itemId && itensVistosGlobal.has(itemId)) return;
       if (itemId) itensVistosGlobal.add(itemId);
-      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, turno: normTurn(r.Turno), dataRef: dataRef, paletes: 0, correcao: false, correcaoDupla: false, horarioMs: ms, itens: [], duasEntregas: null, duasEntregasConflito: false, cicloIdentidade: '', cicloIdentidadeConflito: false, foraFiltro: foraFiltroResumo });
+      if (!viagensMap.has(id)) viagensMap.set(id, { id: id, motorista: r.Motorista, frota: r.Frota, turno: normTurn(r.Turno), dataRef: dataRef, paletes: 0, correcao: false, correcaoDupla: false, horarioMs: ms, itens: [], duasEntregas: null, duasEntregasConflito: false, cicloIdentidade: '', cicloIdentidadeConflito: false, motoristaId: null, motoristaIdConflito: false, motoristaIdSemMarcador: false, foraFiltro: foraFiltroResumo });
       var v = viagensMap.get(id);
       if (!foraFiltroResumo) v.foraFiltro = false;
+      // Marcador de identidade: válido só no turno da viagem e
+      // igual em todos os itens; conflito/malformado não credita
+      // por matrícula (volta à leitura histórica por nome).
+      var validacaoMotoristaId = validarMarcadorMotoristaId(r, r.Turno);
+      if (!validacaoMotoristaId.presente) {
+        if (v.motoristaId) {
+          v.motoristaId = null;
+          v.motoristaIdConflito = true;
+        }
+        v.motoristaIdSemMarcador = true;
+      } else if (v.motoristaIdSemMarcador && v.itens.length) {
+        v.motoristaId = null;
+        v.motoristaIdConflito = true;
+      }
+      if (validacaoMotoristaId.presente && !v.motoristaIdConflito) {
+        if (!validacaoMotoristaId.valido) {
+          v.motoristaId = null;
+          v.motoristaIdConflito = true;
+        } else if (!v.motoristaId) {
+          v.motoristaId = {
+            matricula: validacaoMotoristaId.matricula,
+            turno: validacaoMotoristaId.turno,
+            turnoChave: validacaoMotoristaId.turnoChave,
+            marcador: validacaoMotoristaId.marcador
+          };
+        } else if (v.motoristaId.matricula !== validacaoMotoristaId.matricula ||
+            v.motoristaId.turnoChave !== validacaoMotoristaId.turnoChave) {
+          v.motoristaId = null;
+          v.motoristaIdConflito = true;
+        }
+      }
       if (identidadeResumo && !v.cicloIdentidadeConflito) {
         if (!v.cicloIdentidade) v.cicloIdentidade = identidadeResumo;
         else if (v.cicloIdentidade !== identidadeResumo) {
@@ -2174,7 +2765,9 @@
       if (!idCicloResumo || ciclosResumoPorId.has(idCicloResumo)) return;
       ciclosResumoPorId.set(idCicloResumo, {
         id: idCicloResumo, frota: normFrota(c.frota),
-        motorista: normNome(c.motorista), status: statusCiclo,
+        motorista: normNome(c.motorista),
+        matricula: String(c.matricula || '').trim(),
+        status: statusCiclo,
         turno: normTurn(c.turno), dataRef: dataCicloResumo,
         inicioMs: inicioCicloMs,
         fimMs: parseTimeMs(c.fim_entrega) || parseTimeMs(c.fim_retorno) ||
@@ -2330,6 +2923,45 @@
       });
       if (!identidadeNoFiltro && !vinculoNoFiltro) viagensMap.delete(v.id);
     });
+    // Identidade conhecida por nome completo (marcador do
+    // lançamento, matrícula do ciclo de dupla/correção e do
+    // apoio): lançamento legado sem marcador, com o mesmo nome
+    // completo único, credita na mesma matrícula em vez de abrir
+    // linha paralela. Nome completo com 2+ matrículas (homônimo
+    // idêntico) não recebe identidade por nome — só marcador/
+    // ciclo credita cada um na sua matrícula.
+    var identidadesPorNome = {};
+    function registrarIdentidadeNome(nome, matricula, turno) {
+      var chaveNome = normNomeChave(nome);
+      var mat = String(matricula || '').trim();
+      if (!chaveNome || chaveNome.split(' ').length < 2 ||
+          !matriculaMotoristaValida(mat)) return;
+      if (!identidadesPorNome[chaveNome]) identidadesPorNome[chaveNome] = {};
+      identidadesPorNome[chaveNome][mat] = {
+        matricula: mat, turno: turnoRotuloMotorista(turno) || normTurn(turno)
+      };
+    }
+    viagensMap.forEach(function (v) {
+      if (v.motoristaId) {
+        registrarIdentidadeNome(v.motorista, v.motoristaId.matricula, v.motoristaId.turno);
+      }
+    });
+    ciclosResumoPorId.forEach(function (c) {
+      registrarIdentidadeNome(c.motorista, c.matricula, c.turno);
+    });
+    apoioCiclos.forEach(function (c) {
+      registrarIdentidadeNome(c.motorista, c.matricula, c.turno);
+    });
+    function identidadeUnicaParaNome(nome) {
+      var porMatricula = identidadesPorNome[normNomeChave(nome)];
+      if (!porMatricula) return null;
+      var lista = Object.values(porMatricula);
+      return lista.length === 1 ? lista[0] : null;
+    }
+    function identidadeDoCiclo(ciclo) {
+      if (!ciclo || !matriculaMotoristaValida(ciclo.matricula)) return null;
+      return { matricula: String(ciclo.matricula).trim(), turno: ciclo.turno };
+    }
     var totalPaletes = 0;
     var totalLancadas = 0;
     var totalCorrecoes = 0;
@@ -2352,15 +2984,33 @@
       // 2 viagens na meta/ranking/total, 0 paletes.
       var viagensDaCarga = (duplaMotorista || v.correcaoDupla) ? 2 : 1;
       if (duplaMotorista || v.correcaoDupla) totalDuplasMotorista += 1;
-      // Dupla credita o motorista do par; normal/correcao creditam
-      // o nome lancado/corrigido imediatamente.
+      // Dupla credita o motorista do par (fonte confiável do
+      // ciclo, com a matrícula dele quando houver); normal credita
+      // pela matrícula do marcador; correção, pela matrícula do
+      // ciclo corrigido. Sem identidade, leitura histórica por
+      // nome resolvido — nunca troca homônimo em silêncio.
       var motoristaCredito = duplaMotorista
         ? (duplaMotorista.par.base.motorista ||
            duplaMotorista.par.entrega2.motorista || v.motorista)
         : v.motorista;
+      var identidadeCredito = null;
+      if (duplaMotorista) {
+        identidadeCredito = identidadeDoCiclo(duplaMotorista.par.base) ||
+          identidadeDoCiclo(duplaMotorista.par.entrega2) || v.motoristaId;
+      } else if (v.correcao && v.cicloIdentidade) {
+        identidadeCredito = identidadeDoCiclo(ciclosResumoPorId.get(v.cicloIdentidade)) ||
+          v.motoristaId;
+      } else {
+        identidadeCredito = v.motoristaId;
+      }
       var creditada = true;
-      var nomeResolvido = resolver(motoristaCredito, v.frota);
-      var d = ensure(nomeResolvido, v.frota);
+      var nomeResolvido = identidadeCredito
+        ? normNome(motoristaCredito)
+        : resolver(motoristaCredito, v.frota);
+      if (!identidadeCredito) {
+        identidadeCredito = identidadeUnicaParaNome(nomeResolvido);
+      }
+      var d = ensure(nomeResolvido, v.frota, identidadeCredito);
       if (d) {
         d.viagens += viagensDaCarga; d.paletes += v.paletes;
         if (v.correcao) d.correcoes += viagensDaCarga;
@@ -2368,6 +3018,8 @@
       totalCreditoMotorista += viagensDaCarga;
       viagensDetalhe.push({
         id: v.id, motorista: nomeResolvido, frota: normFrota(v.frota),
+        matriculaMotorista: identidadeCredito ? identidadeCredito.matricula : '',
+        turnoMotorista: identidadeCredito ? turnoRotuloMotorista(identidadeCredito.turno) : '',
         paletes: v.paletes, correcao: Boolean(v.correcao), apoio: false,
         correcaoDupla: Boolean(v.correcaoDupla),
         duplaMotorista: Boolean(duplaMotorista),
@@ -2385,6 +3037,8 @@
           cicloId: parDetalhe ? parDetalhe.entrega2.id
             : (v.cicloIdentidade ? v.cicloIdentidade + '-E2' : ''),
           motorista: nomeResolvido, frota: normFrota(v.frota),
+          matriculaMotorista: identidadeCredito ? identidadeCredito.matricula : '',
+          turnoMotorista: identidadeCredito ? turnoRotuloMotorista(identidadeCredito.turno) : '',
           paletes: 0, correcao: Boolean(v.correcaoDupla), apoio: false,
           correcaoDupla: Boolean(v.correcaoDupla),
           duplaMotorista: Boolean(duplaMotorista), ordemEntrega: 2,
@@ -2400,14 +3054,20 @@
       totalDuplasMotorista += 1;
       totalCreditoMotorista += 2;
       var motoristaDupla = par.base.motorista || par.entrega2.motorista || '';
-      var nomeDupla = resolver(motoristaDupla, par.base.frota);
-      var dDupla = ensure(nomeDupla, par.base.frota);
+      var identidadeDupla = identidadeDoCiclo(par.base) || identidadeDoCiclo(par.entrega2);
+      var nomeDupla = identidadeDupla
+        ? normNome(motoristaDupla)
+        : resolver(motoristaDupla, par.base.frota);
+      if (!identidadeDupla) identidadeDupla = identidadeUnicaParaNome(nomeDupla);
+      var dDupla = ensure(nomeDupla, par.base.frota, identidadeDupla);
       if (dDupla) dDupla.viagens += 2;
       [par.base, par.entrega2].forEach(function (cicloDupla, idx) {
         viagensDetalhe.push({
           id: 'dupla-motorista:' + cicloDupla.id,
           cicloId: cicloDupla.id,
           motorista: nomeDupla, frota: normFrota(par.base.frota),
+          matriculaMotorista: identidadeDupla ? identidadeDupla.matricula : '',
+          turnoMotorista: identidadeDupla ? turnoRotuloMotorista(identidadeDupla.turno) : '',
           paletes: 0, correcao: false, apoio: false,
           correcaoDupla: false, duplaMotorista: true,
           duplaSemLancamento: true, ordemEntrega: idx + 1,
@@ -2420,13 +3080,19 @@
       });
     });
     apoioCiclos.forEach(function (c) {
-      var nomeResolvido = resolver(c.motorista, c.frota);
-      var d = ensure(nomeResolvido, c.frota);
+      var identidadeApoio = identidadeDoCiclo(c);
+      var nomeResolvido = identidadeApoio
+        ? normNome(c.motorista)
+        : resolver(c.motorista, c.frota);
+      if (!identidadeApoio) identidadeApoio = identidadeUnicaParaNome(nomeResolvido);
+      var d = ensure(nomeResolvido, c.frota, identidadeApoio);
       if (d) { d.viagens += 1; d.apoio += 1; }
       totalCreditoMotorista += 1;
       viagensDetalhe.push({
         id: 'apoio:' + String(c.id_viagem || c.id_ciclo || c.id || ''),
         motorista: nomeResolvido, frota: normFrota(c.frota),
+        matriculaMotorista: identidadeApoio ? identidadeApoio.matricula : '',
+        turnoMotorista: identidadeApoio ? turnoRotuloMotorista(identidadeApoio.turno) : '',
         paletes: 0, correcao: false, apoio: true,
         horarioMs: c.fimMs !== null && c.fimMs !== undefined ? c.fimMs : c.inicioMs,
         itens: []
@@ -3340,6 +4006,267 @@
     return resumo;
   }
 
+  /* ---- Tempos fonte unica (Eric 16/12/2026) ----
+     Lead principal = SAIR (saida_rota) -> CONCLUIR (fim_entrega),
+     recalculado dos timestamps, nunca dos min_* gravados (que
+     misturavam carregamento/retorno). Marco faltante, zero ou
+     fora de ordem = "nao medido": fora da media, nunca zero
+     diluindo. Ciclo instantaneo (<5 min) = conferir tempos,
+     fora da media. Cobertura = medidos/concluidos, para a tela
+     mostrar sobre quantas viagens a media foi calculada.
+     Horas do motorista: pareia INICIO->PASSAGEM e soma so os
+     intervalos reais cortados pela janela do turno (caso Angelo
+     Frota 19: 08:53-08:56 + 14:44-23:02 no Turno B = 8h18, nao
+     14h09 do primeiro INICIO a ultima PASSAGEM).
+     Identidade: matricula separa homonimos; linha legada sem
+     matricula funde na matricula conhecida quando o nome
+     resolvido e unico entre as linhas com matricula. */
+  var LEAD_MINIMO_MEDIDO_MIN = 5;
+  function minutosEntre(inicioMs, fimMs) {
+    if (inicioMs === null || fimMs === null || fimMs <= inicioMs) return null;
+    return (fimMs - inicioMs) / 60000;
+  }
+  function mediaOuNull(soma, qtd) {
+    return qtd > 0 ? Math.round(soma / qtd) : null;
+  }
+  function novoResumoTempos(nome, matricula, frota) {
+    return {
+      nome: nome || '', matricula: matricula || '', frota: frota || '',
+      ciclosConcluidos: 0, leadMedidos: 0, leadSomaMin: 0, leadMedioMin: null,
+      coberturaLead: null, atrasos50: 0, conferirTempos: 0,
+      carregamentoMedidos: 0, carregamentoSomaMin: 0, carregamentoMedioMin: null,
+      transitoMedidos: 0, transitoSomaMin: 0, transitoMedioMin: null,
+      descargaMedidos: 0, descargaSomaMin: 0, descargaMedioMin: null,
+      retornoMedidos: 0, retornoSomaMin: 0, retornoMedioMin: null,
+      horasMin: null, inicioIso: '', passagemIso: '', semPassagem: false,
+      intervalos: []
+    };
+  }
+  function fecharMediasTempos(r) {
+    r.leadMedioMin = mediaOuNull(r.leadSomaMin, r.leadMedidos);
+    r.coberturaLead = r.ciclosConcluidos > 0
+      ? { medidos: r.leadMedidos, total: r.ciclosConcluidos } : null;
+    r.carregamentoMedioMin = mediaOuNull(r.carregamentoSomaMin, r.carregamentoMedidos);
+    r.transitoMedioMin = mediaOuNull(r.transitoSomaMin, r.transitoMedidos);
+    r.descargaMedioMin = mediaOuNull(r.descargaSomaMin, r.descargaMedidos);
+    r.retornoMedioMin = mediaOuNull(r.retornoSomaMin, r.retornoMedidos);
+    return r;
+  }
+  function resumoTemposMotoristas(ciclos, eventos, opts) {
+    var opcoes = opts || {};
+    var targetDate = String(opcoes.targetDate || '');
+    var targetShift = normTurn(opcoes.targetShift || 'ALL');
+    var agoraMs = opcoes.agora ? parseTimeMs(opcoes.agora) : Date.now();
+    if (agoraMs === null) agoraMs = Date.now();
+    var presente = opcoes.presente !== false;
+    var fechado = Boolean(opcoes.fechado);
+    var resolver = typeof opcoes.resolverNome === 'function'
+      ? opcoes.resolverNome : function (nome) { return String(nome || '').trim().toUpperCase(); };
+    var noRecorte = function (dataRef, turno) {
+      if (targetDate && String(dataRef || '') !== targetDate) return false;
+      return targetShift === 'ALL' || normTurn(turno) === targetShift;
+    };
+    var porChave = {};
+    var ordem = [];
+    var ensure = function (nome, matricula, frota) {
+      var mat = String(matricula || '').trim();
+      var nomeResolvido = resolver(nome, frota, mat) || String(nome || '').trim().toUpperCase();
+      if (!nomeResolvido && !mat) return null;
+      var chave = mat ? 'MAT:' + mat : 'NOME:' + normNomeChave(nomeResolvido);
+      if (!porChave[chave]) {
+        porChave[chave] = novoResumoTempos(nomeResolvido, mat, frota);
+        ordem.push(chave);
+      }
+      var r = porChave[chave];
+      if (!r.nome && nomeResolvido) r.nome = nomeResolvido;
+      if (!r.frota && frota) r.frota = frota;
+      return r;
+    };
+
+    var conferir = [];
+    var atrasadas = [];
+    dedupeCiclos(ciclos).forEach(function (c) {
+      if (!c || String(c.status || '').trim().toUpperCase() !== 'CONCLUIDA') return;
+      if (!noRecorte(c.data_ref, c.turno)) return;
+      var apoio = isCicloApoio(c);
+      var apoioAutomatico = apoio && (c.min_total === null || c.min_total === undefined
+        || String(c.ocorrencia || '').includes('[PASSAGEM AUTOMÁTICA'));
+      if (apoioAutomatico) return;
+      var r = ensure(c.motorista, c.matricula, c.frota);
+      if (!r) return;
+      if (c.frota) r.frota = c.frota;
+      r.ciclosConcluidos += 1;
+      var inicioMs = parseTimeMs(c.inicio_carregamento);
+      var saidaMs = parseTimeMs(c.saida_rota);
+      var chegadaMs = parseTimeMs(c.chegada_descarga);
+      var fimMs = parseTimeMs(c.fim_entrega);
+      var retornoMs = parseTimeMs(c.fim_retorno);
+      // Apoio legado gravava saida=chegada=fim: o lead real e
+      // inicio->fim e transito/descarga nao foram medidos.
+      var apoioLegado = apoio && saidaMs !== null && fimMs !== null
+        && saidaMs === fimMs && inicioMs !== null && inicioMs < fimMs;
+      var leadMin = apoioLegado ? minutosEntre(inicioMs, fimMs)
+        : minutosEntre(saidaMs, fimMs);
+      var foraDeOrdem = (inicioMs !== null && saidaMs !== null && saidaMs < inicioMs)
+        || (saidaMs !== null && chegadaMs !== null && chegadaMs < saidaMs)
+        || (chegadaMs !== null && fimMs !== null && fimMs < chegadaMs)
+        || (fimMs !== null && retornoMs !== null && retornoMs < fimMs);
+      if (leadMin === null || leadMin < LEAD_MINIMO_MEDIDO_MIN || foraDeOrdem) {
+        r.conferirTempos += 1;
+        conferir.push({
+          id_viagem: String(c.id_viagem || ''), frota: String(c.frota || ''),
+          motorista: r.nome, matricula: r.matricula,
+          motivo: leadMin === null ? 'sem marco de saida/conclusao'
+            : foraDeOrdem ? 'marcos fora de ordem' : 'ciclo instantaneo'
+        });
+      } else {
+        r.leadMedidos += 1;
+        r.leadSomaMin += leadMin;
+        if (leadMin >= 50) {
+          r.atrasos50 += 1;
+          atrasadas.push({
+            id_viagem: String(c.id_viagem || ''), frota: String(c.frota || ''),
+            motorista: r.nome, matricula: r.matricula, turno: normTurn(c.turno),
+            rota: String(c.origem || '?') + ' → ' + String(c.destino || '?'),
+            leadMin: Math.round(leadMin),
+            transitoMin: minutosEntre(saidaMs, chegadaMs),
+            descargaMin: minutosEntre(chegadaMs, fimMs),
+            retornoMin: minutosEntre(fimMs, retornoMs),
+            ocorrencia: String(c.ocorrencia || c.descricao_ocorrencia || ''),
+            fimEntrega: String(c.fim_entrega || '')
+          });
+        }
+        var carregMin = apoio ? null : minutosEntre(inicioMs, saidaMs);
+        if (carregMin !== null) { r.carregamentoMedidos += 1; r.carregamentoSomaMin += carregMin; }
+        var transitoMin = apoioLegado ? null : minutosEntre(saidaMs, chegadaMs);
+        if (transitoMin !== null) { r.transitoMedidos += 1; r.transitoSomaMin += transitoMin; }
+        var descargaMin = apoioLegado ? null : minutosEntre(chegadaMs, fimMs);
+        if (descargaMin !== null) { r.descargaMedidos += 1; r.descargaSomaMin += descargaMin; }
+        var retornoMin = minutosEntre(fimMs, retornoMs);
+        if (retornoMin !== null) { r.retornoMedidos += 1; r.retornoSomaMin += retornoMin; }
+      }
+    });
+
+    // Horas: intervalos INICIO->PASSAGEM cortados na janela.
+    var eventosPorChave = {};
+    (Array.isArray(eventos) ? eventos : []).forEach(function (e) {
+      if (!e || !noRecorte(e.data_operacional, e.turno)) return;
+      var tipo = String(e.tipo || '').trim().toUpperCase();
+      if (tipo !== 'INICIO' && tipo !== 'PASSAGEM') return;
+      var ms = parseTimeMs(e.registrado_em);
+      if (ms === null) return;
+      var r = ensure(e.motorista, e.matricula, e.frota);
+      if (!r) return;
+      var chave = r.matricula ? 'MAT:' + r.matricula : 'NOME:' + normNomeChave(r.nome);
+      if (!eventosPorChave[chave]) eventosPorChave[chave] = [];
+      eventosPorChave[chave].push({ tipo: tipo, ms: ms, turno: e.turno, frota: e.frota });
+    });
+    Object.keys(eventosPorChave).forEach(function (chave) {
+      var r = porChave[chave];
+      if (!r) return;
+      var lista = eventosPorChave[chave].sort(function (a, b) { return a.ms - b.ms; });
+      var aberto = null;
+      var intervalos = [];
+      lista.forEach(function (ev) {
+        if (ev.tipo === 'INICIO') {
+          if (!aberto) aberto = ev;
+        } else if (aberto) {
+          intervalos.push({ inicioMs: aberto.ms, fimMs: ev.ms, turno: aberto.turno || ev.turno, fechado: true });
+          aberto = null;
+        }
+      });
+      var abertoSemPassagem = Boolean(aberto);
+      if (aberto) {
+        intervalos.push({
+          inicioMs: aberto.ms,
+          fimMs: (!fechado && presente) ? agoraMs : null,
+          turno: aberto.turno, fechado: false
+        });
+      }
+      var totalMin = 0;
+      var contou = false;
+      intervalos.forEach(function (iv) {
+        if (iv.fimMs === null || iv.fimMs <= iv.inicioMs) return;
+        var janela = null;
+        if (targetDate) {
+          var partes = targetDate.split('-').map(Number);
+          janela = janelaTurnoMotorista(iv.turno || targetShift,
+            instanteHoraBahia(partes[0], partes[1], partes[2], 12, 0));
+        }
+        var ini = iv.inicioMs;
+        var fim = iv.fimMs;
+        if (janela) {
+          ini = Math.max(ini, janela.inicio.getTime());
+          fim = Math.min(fim, janela.fim.getTime());
+        }
+        if (fim <= ini) return;
+        totalMin += (fim - ini) / 60000;
+        contou = true;
+        r.intervalos.push({
+          inicioIso: new Date(ini).toISOString(),
+          fimIso: new Date(fim).toISOString(), fechado: iv.fechado
+        });
+        if (!r.inicioIso || ini < parseTimeMs(r.inicioIso)) r.inicioIso = new Date(ini).toISOString();
+        if (iv.fechado && (!r.passagemIso || fim > parseTimeMs(r.passagemIso))) {
+          r.passagemIso = new Date(fim).toISOString();
+        }
+      });
+      if (contou) r.horasMin = Math.round(totalMin);
+      r.semPassagem = abertoSemPassagem && (fechado || !presente);
+    });
+
+    // Legado sem matricula funde na linha com matricula quando o
+    // nome resolvido e unico entre elas; homonimo nao funde.
+    var chavesMatPorNome = {};
+    ordem.forEach(function (chave) {
+      var r = porChave[chave];
+      if (!r || !r.matricula) return;
+      var nomeChave = normNomeChave(r.nome);
+      if (!chavesMatPorNome[nomeChave]) chavesMatPorNome[nomeChave] = [];
+      chavesMatPorNome[nomeChave].push(chave);
+    });
+    var listaFinal = [];
+    ordem.forEach(function (chave) {
+      var r = porChave[chave];
+      if (!r) return;
+      if (!r.matricula) {
+        var candidatas = chavesMatPorNome[normNomeChave(r.nome)] || [];
+        if (candidatas.length === 1) {
+          var alvo = porChave[candidatas[0]];
+          ['ciclosConcluidos', 'leadMedidos', 'leadSomaMin', 'atrasos50', 'conferirTempos',
+            'carregamentoMedidos', 'carregamentoSomaMin', 'transitoMedidos', 'transitoSomaMin',
+            'descargaMedidos', 'descargaSomaMin', 'retornoMedidos', 'retornoSomaMin']
+            .forEach(function (campo) { alvo[campo] += r[campo]; });
+          if (r.horasMin !== null) alvo.horasMin = (alvo.horasMin || 0) + r.horasMin;
+          if (!alvo.inicioIso || (r.inicioIso && r.inicioIso < alvo.inicioIso)) alvo.inicioIso = r.inicioIso;
+          if (!alvo.passagemIso || (r.passagemIso && r.passagemIso > alvo.passagemIso)) alvo.passagemIso = r.passagemIso;
+          alvo.semPassagem = alvo.semPassagem || r.semPassagem;
+          alvo.intervalos = alvo.intervalos.concat(r.intervalos);
+          return;
+        }
+      }
+      listaFinal.push(r);
+    });
+    listaFinal.forEach(fecharMediasTempos);
+    var geral = novoResumoTempos('', '', '');
+    listaFinal.forEach(function (r) {
+      ['ciclosConcluidos', 'leadMedidos', 'leadSomaMin', 'atrasos50', 'conferirTempos',
+        'carregamentoMedidos', 'carregamentoSomaMin', 'transitoMedidos', 'transitoSomaMin',
+        'descargaMedidos', 'descargaSomaMin', 'retornoMedidos', 'retornoSomaMin']
+        .forEach(function (campo) { geral[campo] += r[campo]; });
+    });
+    fecharMediasTempos(geral);
+    var porMotorista = {};
+    listaFinal.forEach(function (r) {
+      porMotorista[r.matricula ? 'MAT:' + r.matricula : 'NOME:' + normNomeChave(r.nome)] = r;
+    });
+    return {
+      porMotorista: porMotorista, lista: listaFinal, geral: geral,
+      conferir: conferir, atrasadas: atrasadas
+    };
+  }
+
+
   window.Util = {
     escapeHtml: escapeHtml,
     copyText: copyText,
@@ -3373,6 +4300,13 @@
     conferirViagens: conferirViagens,
     resumoViagensOperador: resumoViagensOperador,
     resolverNomeMotorista: resolverNomeMotorista,
+    montarMarcadorMotoristaId: montarMarcadorMotoristaId,
+    parseMarcadorMotoristaId: parseMarcadorMotoristaId,
+    validarMarcadorMotoristaId: validarMarcadorMotoristaId,
+    normalizarObservacaoAuditoriaLancamento: normalizarObservacaoAuditoriaLancamento,
+    resolverIdentidadeMotoristaLancamento: resolverIdentidadeMotoristaLancamento,
+    divergenciasCadastroMotoristas: divergenciasCadastroMotoristas,
+    detectarLancamentoDividido: detectarLancamentoDividido,
     normNomeChave: normNomeChave,
     motoristasDisponiveisRelatorio: motoristasDisponiveisRelatorio,
     CORRECAO_MARCADOR: CORRECAO_MARCADOR,
@@ -3421,6 +4355,7 @@
     saldoSaidaComponente: saldoSaidaComponente,
     turnoOrigemHerdadoLote: turnoOrigemHerdadoLote,
     progressoEfetivoLote: progressoEfetivoLote,
-    resumoEstadoFrotas: resumoEstadoFrotas
+    resumoEstadoFrotas: resumoEstadoFrotas,
+    resumoTemposMotoristas: resumoTemposMotoristas
   };
 })();

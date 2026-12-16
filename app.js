@@ -141,6 +141,11 @@
   const pendenciasOperacaoAlertadas = new Set();
   let lastSavedTrip = [];
   let adminUsers = [];
+  // Usuários do snapshot (sem PIN), guardados para TODOS os
+  // perfis que lançam: adminUsers é só a visão filtrada de
+  // Cadastros (operador enxerga []), mas a identidade do
+  // motorista no lançamento precisa do cadastro completo.
+  let snapshotUsers = DB.getCachedUsers();
   let allResources = DB.getCachedResources();
   let adminDataOffline = false;
   let selectedLotId = localStorage.getItem(SELECTED_LOT_KEY) || '';
@@ -378,6 +383,7 @@
     if (latestSnapshot) {
       return {
         ...latestSnapshot,
+        Config_Usuarios: snapshotUsers,
         Cadastro_Lista_Lotes: cadastroLotes,
         TB_Apontamentos: records,
         Cadastro_Recursos_Turno: allResources,
@@ -390,6 +396,7 @@
       };
     }
     return {
+      Config_Usuarios: snapshotUsers,
       TB_Apontamentos: records,
       Cadastro_Recursos_Turno: allResources,
       Cadastro_Modelos: modelList(),
@@ -801,6 +808,7 @@
       if (goToLoginIfUnauthorized(error)) return;
       showToast(error.message || 'Não foi possível sincronizar os dados.');
       records = DB.getCache();
+      guardarUsuariosSnapshot(DB.getCachedUsers());
       allResources = DB.getCachedResources();
       shiftControls = DB.getCachedShiftControls();
       stockBalances = typeof DB.getCachedEstoqueSaldo === 'function' ? DB.getCachedEstoqueSaldo() : safeJson('Estoque_Saldo', []);
@@ -842,6 +850,19 @@
       showToast(`Carga em andamento restaurada (${tripItems.length} ${tripItems.length === 1 ? 'item' : 'itens'}).`, 3800);
     }
     startRealtimeAndPolling();
+  }
+
+  function guardarUsuariosSnapshot(users) {
+    if (!Array.isArray(users)) return snapshotUsers;
+    // Snapshot já vem sem PIN do db.js; a cópia sem PIN/pin é
+    // cinto e suspensório para cache legado/CRUD local.
+    snapshotUsers = users.map((user) => {
+      const copia = { ...(user || {}) };
+      delete copia.PIN;
+      delete copia.pin;
+      return copia;
+    });
+    return snapshotUsers;
   }
 
   function offlineUsers() {
@@ -903,10 +924,33 @@
 
     const formatOptionLabel = (item) =>
       shift === 'Geral' ? `${item.Nome} (${item.Turno_Vinculado})` : item.Nome;
+    // Identidade resolvida recurso × usuário: o RÓTULO mostra nome
+    // completo + matrícula; o VALUE continua sendo o Nome do
+    // recurso, então draft salvo, chips e contexto de pendência
+    // não quebram. Divergente continua selecionável para o
+    // operador ver quem é, mas o lançamento bloqueia sem trocar
+    // o motorista (createTripPayload).
+    const identidadePorRecurso = new Map(drivers.map((item) => [
+      item,
+      window.Util.resolverIdentidadeMotoristaLancamento(
+        item, snapshotUsers, shift === 'Geral' ? item.Turno_Vinculado : shift)
+    ]));
+    const rotuloMotorista = (item) => {
+      const identidade = identidadePorRecurso.get(item);
+      if (identidade && identidade.ok) {
+        return `${identidade.nomeCompleto} · Matrícula ${identidade.matricula}` +
+          (shift === 'Geral' ? ` · ${identidade.turno}` : '');
+      }
+      return `${item.Nome} · cadastro divergente` +
+        (shift === 'Geral' ? ` (${item.Turno_Vinculado})` : '');
+    };
+    const motoristasDivergentes = new Set(drivers
+      .filter((item) => !identidadePorRecurso.get(item).ok)
+      .map((item) => item.Nome)).size;
 
     driverSelect.replaceChildren(
       new Option(drivers.length ? 'Selecione o motorista...' : `Nenhum motorista ativo no ${shift}`, ''),
-      ...drivers.map((item) => new Option(formatOptionLabel(item), item.Nome))
+      ...drivers.map((item) => new Option(rotuloMotorista(item), item.Nome))
     );
     if (drivers.some((d) => d.Nome === prevDriver)) driverSelect.value = prevDriver;
 
@@ -916,23 +960,27 @@
     );
     if (fleets.some((f) => f.Nome === prevFleet)) fleetSelect.value = prevFleet;
 
-    renderResourceChips('driverChips', drivers, 'driverInput');
+    renderResourceChips('driverChips', drivers, 'driverInput', rotuloMotorista);
     renderResourceChips('fleetChips', fleets, 'fleetInput');
 
     const hint = el('resourceLockHint');
     if (hint) {
       hint.textContent = (!drivers.length || !fleets.length)
         ? `Atenção: peça ao líder do ${shift} ou ao Admin Geral para cadastrar motoristas e frotas em Configurações.`
-        : `Exibindo apenas motoristas (${drivers.length}) e frotas (${fleets.length}) autorizados para ${shift}.`;
+        : `Exibindo apenas motoristas (${drivers.length}) e frotas (${fleets.length}) autorizados para ${shift}.` +
+          (motoristasDivergentes
+            ? ` ⚠ ${motoristasDivergentes} motorista(s) com cadastro divergente (recurso × usuário): o lançamento deles fica bloqueado até a liderança corrigir em Cadastros.`
+            : '');
     }
   }
 
-  function renderResourceChips(containerId, items, selectId) {
+  function renderResourceChips(containerId, items, selectId, labelFor) {
     const chipsHost = el(containerId);
     const select = el(selectId);
     if (!chipsHost || !select) return;
+    const rotulo = typeof labelFor === 'function' ? labelFor : (item) => item.Nome;
     chipsHost.innerHTML = items.map((item) =>
-      `<button class="chip${select.value === item.Nome ? ' selected' : ''}" type="button" data-choice="${escapeHtml(item.Nome)}">${escapeHtml(item.Nome)}</button>`
+      `<button class="chip${select.value === item.Nome ? ' selected' : ''}" type="button" data-choice="${escapeHtml(item.Nome)}">${escapeHtml(rotulo(item))}</button>`
     ).join('');
     chipsHost.onclick = (event) => {
       const button = event.target.closest('[data-choice]');
@@ -947,6 +995,19 @@
       );
       persistTripDraft();
     };
+  }
+
+  function rotuloMotoristaSelecionado() {
+    const driver = el('driverInput') ? el('driverInput').value.trim() : '';
+    if (!driver || currentShift() === 'Geral') return driver;
+    const recurso = allowedResourcesForShift('MOTORISTA', currentShift())
+      .find((item) => item.Nome === driver);
+    if (!recurso) return driver;
+    const identidade = window.Util.resolverIdentidadeMotoristaLancamento(
+      recurso, snapshotUsers, currentShift());
+    return identidade.ok
+      ? `${identidade.nomeCompleto} · Matrícula ${identidade.matricula}`
+      : driver;
   }
 
   function applySnapshot(snapshot) {
@@ -1014,8 +1075,10 @@
       lotProgress = lotProgress.filter((progress) => allowedKeys.has(progressKey(progress)));
     }
     localStorage.setItem('Progresso_Lotes', JSON.stringify(lotProgress));
-    if (Array.isArray(snapshot.Config_Usuarios)) adminUsers = visibleUsers(snapshot.Config_Usuarios);
-    else if (canOpenAdminViews()) adminUsers = offlineUsers();
+    if (Array.isArray(snapshot.Config_Usuarios)) {
+      guardarUsuariosSnapshot(snapshot.Config_Usuarios);
+      adminUsers = visibleUsers(snapshotUsers);
+    } else if (canOpenAdminViews()) adminUsers = offlineUsers();
     adminDataOffline = Boolean(snapshot.offline) || (snapshot.partialTables || []).includes('usuarios');
 
     if (window.Frota && typeof Frota.updateFromSnapshot === 'function') {
@@ -2362,13 +2425,24 @@
     if (currentShift() === 'Geral') throw new Error('Selecione um turno específico antes de gravar a viagem.');
     const driver = el('driverInput').value.trim();
     const fleet = el('fleetInput').value.trim();
-    const allowedDrivers = allowedResourcesForShift('MOTORISTA', currentShift()).map((d) => d.Nome);
+    const allowedDriverResources = allowedResourcesForShift('MOTORISTA', currentShift());
     const allowedFleets = allowedResourcesForShift('FROTA', currentShift()).map((f) => f.Nome);
-    if (!driver || !allowedDrivers.includes(driver)) {
+    const recursoMotorista = allowedDriverResources.find((d) => d.Nome === driver);
+    if (!driver || !recursoMotorista) {
       throw new Error('Selecione um motorista cadastrado para este turno.');
     }
     if (!fleet || !allowedFleets.includes(fleet)) {
       throw new Error('Selecione uma frota cadastrada para este turno.');
+    }
+    // Identidade única recurso × usuário × turno: ambíguo ou sem
+    // usuário bloqueia com cadastro divergente — nunca troca o
+    // motorista selecionado por um homônimo.
+    const identidadeMotorista = window.Util.resolverIdentidadeMotoristaLancamento(
+      recursoMotorista, snapshotUsers, currentShift());
+    if (!identidadeMotorista.ok) {
+      throw new Error(
+        `Cadastro do motorista divergente: ${identidadeMotorista.motivo} ` +
+        'Não troquei o motorista selecionado; peça à liderança para corrigir em Cadastros antes de gravar.');
     }
     const totals = new Map();
     tripItems.forEach((item) => {
@@ -2396,7 +2470,7 @@
     const motoristaContextoCompativel = (() => {
       if (!pendingLaunchContext) return false;
       const a = window.Util.normNomeChave(pendingLaunchContext.motorista || '').split(' ').filter(Boolean);
-      const b = window.Util.normNomeChave(driver || '').split(' ').filter(Boolean);
+      const b = window.Util.normNomeChave(identidadeMotorista.nomeCompleto || '').split(' ').filter(Boolean);
       const menor = Math.min(a.length, b.length);
       return menor > 0 && a.slice(0, menor).join(' ') === b.slice(0, menor).join(' ');
     })();
@@ -2440,13 +2514,16 @@
           Modelo_Base: item.Modelo_Base,
           Componente: item.Componente,
           Qtd_Enviada: Number(item.Qtd_Enviada),
-          Motorista: driver,
+          // Nome completo do usuário + marcador de identidade em
+          // todos os itens; [CICLO] continua primeiro quando a
+          // liderança lança a partir do ciclo.
+          Motorista: identidadeMotorista.nomeCompleto,
           Frota: fleet,
           Status: 'ENTREGUE',
           Motivo_Estorno: '',
-          ...(contextoCiclo ? {
-            Observacao_Auditoria: `[CICLO:${contextoCiclo.cicloId}] Lançamento a partir do ciclo do motorista${contextoCiclo.destino ? ` · destino ${contextoCiclo.destino}` : ''}`
-          } : {})
+          Observacao_Auditoria: contextoCiclo
+            ? `[CICLO:${contextoCiclo.cicloId}] ${identidadeMotorista.marcador} Lançamento a partir do ciclo do motorista${contextoCiclo.destino ? ` · destino ${contextoCiclo.destino}` : ''}`
+            : identidadeMotorista.marcador
         };
       })
     };
@@ -2557,6 +2634,16 @@
     let savedOk = false;
     try {
       const payload = createTripPayload();
+      // Lançamento dividido: mesma frota/motorista/data/turno em
+      // até 10 min pede confirmação explícita ANTES de gravar;
+      // cancelar não grava, não enfileira e mantém a carga na tela.
+      const alertaDividido = window.Util.detectarLancamentoDividido(
+        records, payload.itens[0], { janelaMinutos: 10 });
+      if (alertaDividido && !window.confirm(
+        `${alertaDividido.mensagem}\n\nGravar outra viagem mesmo assim?`)) {
+        showToast('Lançamento cancelado: nada foi gravado.', 5000);
+        return;
+      }
       try {
         await DB.sendOrQueue(payload);
         showToast('Viagem gravada e sincronizada em tempo real!');
@@ -3007,15 +3094,67 @@
     }
   }
 
+  // Divergências recurso MOTORISTA × usuário MOTORISTA no escopo
+  // de quem está em Cadastros (líder: o turno dele; Admin: filtro
+  // das listas). Só sinaliza — nada é apagado/corrigido sozinho.
+  function divergenciasCadastroVisiveis() {
+    if (!canOpenAdminViews()) return [];
+    const todas = window.Util.divergenciasCadastroMotoristas(allResources, snapshotUsers);
+    const matriculasVisiveis = new Set(visibleUsers(snapshotUsers).map((u) => String(u.Matricula)));
+    const recursosVisiveis = new Set(visibleResourcesForAdmin(allResources).map((r) => String(r.ID_Recurso)));
+    return todas.filter((d) => {
+      if (d.recursoId && recursosVisiveis.has(String(d.recursoId))) return true;
+      if (d.matricula && matriculasVisiveis.has(String(d.matricula))) return true;
+      if ((d.candidatos || []).some((c) => matriculasVisiveis.has(String(c.matricula)))) return true;
+      if (turnKey(d.turno) === 'TODOS' || turnKey(d.turno) === 'ALL') return true;
+      if (isLeader()) return turnKey(d.turno) === turnKey(linkedShift());
+      if (isGeneralAdmin()) {
+        const filtroUsuario = el('userShiftFilter') ? el('userShiftFilter').value : 'ALL';
+        const filtroRecurso = el('resourceShiftFilter') ? el('resourceShiftFilter').value : 'ALL';
+        if (filtroUsuario === 'ALL' && filtroRecurso === 'ALL') return true;
+        return turnKey(d.turno) === turnKey(filtroUsuario) ||
+          turnKey(d.turno) === turnKey(filtroRecurso);
+      }
+      return false;
+    });
+  }
+
+  function resumoDivergenciasCadastroHtml(divergencias) {
+    if (!divergencias.length) return '';
+    const visiveis = divergencias.slice(0, 20);
+    return `<article class="user-row" role="alert" style="border:1px solid #F59E0B;background:rgba(245,158,11,.10)">
+      <div>
+        <div class="user-name">⚠ Divergências de cadastro motorista × usuário (${divergencias.length})</div>
+        <div class="user-detail">Nada foi apagado. Corrija recurso/usuário para o lançamento identificar um único motorista (nome completo + matrícula + turno).</div>
+        <ul style="margin:8px 0 0;padding-left:18px;display:grid;gap:4px">${visiveis.map((d) =>
+          `<li>${escapeHtml(d.mensagem)}</li>`).join('')}</ul>
+        ${divergencias.length > visiveis.length
+          ? `<div class="user-detail">… e mais ${divergencias.length - visiveis.length} divergência(s).</div>` : ''}
+      </div>
+    </article>`;
+  }
+
+  function avisoDivergenciasHtml(divergencias) {
+    if (!divergencias.length) return '';
+    const mensagens = [...new Set(divergencias.map((d) => d.mensagem))].slice(0, 2);
+    return mensagens.map((mensagem) =>
+      `<div class="user-detail" role="alert" style="color:#F59E0B">⚠ ${escapeHtml(mensagem)}</div>`
+    ).join('');
+  }
+
   function renderUsers() {
     const container = el('usersList');
     const status = el('userManagementStatus');
-    const source = DB.getCachedUsers();
+    const source = snapshotUsers;
     const list = visibleUsers(source);
     adminUsers = list;
-    status.textContent = isLeader()
+    const divergenciasCadastro = divergenciasCadastroVisiveis();
+    status.textContent = (isLeader()
       ? `Mostrando ${list.length} cadastro(s) vinculados ao ${linkedShift()}.`
-      : `Mostrando ${list.length} usuário(s) cadastrados.`;
+      : `Mostrando ${list.length} usuário(s) cadastrados.`) +
+      (divergenciasCadastro.length
+        ? ` ⚠ ${divergenciasCadastro.length} divergência(s) de cadastro motorista × usuário para corrigir (detalhe em Motoristas e frotas).`
+        : '');
     if (!list.length) {
       container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Nenhum funcionário</strong><p class="empty-state-text">Nenhum funcionário encontrado para este filtro/turno.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="sync">Atualizar</button></div>';
       return;
@@ -3040,10 +3179,14 @@
         ? `<button class="button button-danger delete-user" type="button" data-id="${escapeHtml(user.Matricula)}">${iconSvg('trash-2', 16)} Excluir</button>`
         : (isGeneralAdminUser ? `<span class="user-detail" title="Admin Geral só pode ser removido diretamente no banco de dados">Protegido (BD)</span>` : '');
 
+      const divergenciasUsuario = divergenciasCadastro.filter((d) =>
+        String(d.matricula || '') === String(user.Matricula) ||
+        (d.candidatos || []).some((c) => String(c.matricula) === String(user.Matricula)));
       return `<article class="user-row">
         <div>
           <div class="user-name">${escapeHtml(user.Nome)}${self ? ' (você)' : ''}</div>
           <div class="user-detail">Matrícula ${escapeHtml(user.Matricula)}</div>
+          ${avisoDivergenciasHtml(divergenciasUsuario)}
         </div>
         <div class="user-badges">
           <span class="role-tag${isAdminRole ? ' admin' : ''}">${escapeHtml(role === 'COORDENADOR' ? 'Coordenador' : role)}</span>
@@ -3135,13 +3278,16 @@
       Turno_Vinculado: String(payload.Turno_Vinculado),
       Ativo: String(payload.Ativo)
     };
-    const all = DB.getCachedUsers().filter((user) =>
-      user.Matricula !== original && user.Matricula !== updated.Matricula
+    const all = snapshotUsers.filter((user) =>
+      String(user.Matricula) !== original && String(user.Matricula) !== updated.Matricula
     );
     const nextAll = [...all, updated];
-    localStorage.setItem('Config_Usuarios', JSON.stringify(nextAll));
+    guardarUsuariosSnapshot(nextAll);
+    localStorage.setItem('Config_Usuarios', JSON.stringify(snapshotUsers));
     persistAdminCache();
     renderUsers();
+    renderResources();
+    renderOperationResources();
   }
 
   function updateActiveSessionFromUser(payload) {
@@ -3185,13 +3331,16 @@
       }
       updateActiveSessionFromUser(payload);
       if (Array.isArray(result.users)) {
-        localStorage.setItem('Config_Usuarios', JSON.stringify(result.users));
+        guardarUsuariosSnapshot(result.users);
+        localStorage.setItem('Config_Usuarios', JSON.stringify(snapshotUsers));
       } else {
         updateLocalUser(payload);
       }
       adminDataOffline = false;
       persistAdminCache();
       renderUsers();
+      renderResources();
+      renderOperationResources();
       resetUserForm();
       refreshViews();
       showToast(result.mensagem || 'Usuário salvo com sucesso.');
@@ -3297,23 +3446,27 @@
     try {
       const result = await DB.sendOrQueue(payload);
       if (Array.isArray(result.users)) {
-        localStorage.setItem('Config_Usuarios', JSON.stringify(result.users));
+        guardarUsuariosSnapshot(result.users);
       } else {
-        const nextAll = DB.getCachedUsers().filter((item) => String(item.Matricula) !== String(user.Matricula));
-        localStorage.setItem('Config_Usuarios', JSON.stringify(nextAll));
+        guardarUsuariosSnapshot(snapshotUsers.filter((item) => String(item.Matricula) !== String(user.Matricula)));
       }
+      localStorage.setItem('Config_Usuarios', JSON.stringify(snapshotUsers));
       if (editingUserOriginal === String(user.Matricula)) resetUserForm();
       persistAdminCache();
       renderUsers();
+      renderResources();
+      renderOperationResources();
       refreshViews();
       showToast(result.mensagem || `Cadastro de ${user.Nome} excluído com sucesso.`);
     } catch (error) {
       if (queued(payload)) {
-        const nextAll = DB.getCachedUsers().filter((item) => String(item.Matricula) !== String(user.Matricula));
-        localStorage.setItem('Config_Usuarios', JSON.stringify(nextAll));
+        guardarUsuariosSnapshot(snapshotUsers.filter((item) => String(item.Matricula) !== String(user.Matricula)));
+        localStorage.setItem('Config_Usuarios', JSON.stringify(snapshotUsers));
         if (editingUserOriginal === String(user.Matricula)) resetUserForm();
         persistAdminCache();
         renderUsers();
+        renderResources();
+        renderOperationResources();
         refreshViews();
         showToast(`Cadastro de ${user.Nome} removido localmente; exclusão na fila.`);
         return;
@@ -3368,17 +3521,22 @@
     const status = el('resourceManagementStatus');
     if (!container) return;
     const list = visibleResourcesForAdmin(allResources);
-    status.textContent = isLeader()
+    const divergenciasCadastro = divergenciasCadastroVisiveis();
+    status.textContent = (isLeader()
       ? `Mostrando ${list.length} motorista(s) e frota(s) exclusivos do ${linkedShift()}.`
-      : `Mostrando ${list.length} recurso(s) cadastrados entre os turnos.`;
+      : `Mostrando ${list.length} recurso(s) cadastrados entre os turnos.`) +
+      (divergenciasCadastro.length
+        ? ` ⚠ ${divergenciasCadastro.length} divergência(s) de cadastro motorista × usuário para corrigir.`
+        : '');
 
     if (!list.length) {
-      container.innerHTML = '<div class="empty-state"><strong class="empty-state-title">Nenhum motorista ou frota</strong><p class="empty-state-text">Nenhum motorista ou frota cadastrado neste turno ainda.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="focus-resource">＋ Cadastrar motorista / frota</button></div>';
+      container.innerHTML = resumoDivergenciasCadastroHtml(divergenciasCadastro) +
+        '<div class="empty-state"><strong class="empty-state-title">Nenhum motorista ou frota</strong><p class="empty-state-text">Nenhum motorista ou frota cadastrado neste turno ainda.</p><button type="button" class="button button-cyan empty-state-action" data-empty-action="focus-resource">＋ Cadastrar motorista / frota</button></div>';
       return;
     }
 
     const canDeleteResource = canOpenAdminViews();
-    container.innerHTML = list.slice().sort((a, b) => {
+    container.innerHTML = resumoDivergenciasCadastroHtml(divergenciasCadastro) + list.slice().sort((a, b) => {
       const typeCmp = String(a.Tipo).localeCompare(String(b.Tipo));
       if (typeCmp !== 0) return typeCmp;
       return String(a.Nome).localeCompare(String(b.Nome), 'pt-BR');
@@ -3389,10 +3547,16 @@
       const deleteBtn = (canDeleteResource && !isSeed)
         ? `<button class="button button-danger delete-resource" type="button" data-id="${escapeHtml(res.ID_Recurso)}">${iconSvg('trash-2', 16)} Excluir</button>`
         : '';
+      const divergenciasRecurso = isFleet ? [] : divergenciasCadastro.filter((d) =>
+        String(d.recursoId || '') === String(res.ID_Recurso) ||
+        (d.recursoIds || []).map(String).includes(String(res.ID_Recurso)) ||
+        (window.Util.normNomeChave(d.recursoNome) === window.Util.normNomeChave(res.Nome) &&
+          turnKey(d.turno) === turnKey(res.Turno_Vinculado)));
       return `<article class="user-row">
         <div>
           <div class="user-name">${escapeHtml(res.Nome)}</div>
           <div class="user-detail">${isFleet ? 'Veículo / Rebocador' : 'Condutor autorizado'}</div>
+          ${avisoDivergenciasHtml(divergenciasRecurso)}
         </div>
         <div class="user-badges">
           <span class="role-tag${isFleet ? ' fleet' : ''}">${escapeHtml(res.Tipo)}</span>
@@ -3575,10 +3739,38 @@
     el('editQuantityInput').value = String(record.Qtd_Enviada ?? 1);
 
     const shift = record.Turno || currentShift();
-    const drivers = allowedResourcesForShift('MOTORISTA', shift).map((d) => d.Nome);
-    if (record.Motorista && !drivers.includes(record.Motorista)) drivers.unshift(record.Motorista);
-    el('editDriverInput').replaceChildren(...drivers.map((name) => new Option(name, name)));
-    el('editDriverInput').value = record.Motorista || '';
+    const driverResources = allowedResourcesForShift('MOTORISTA', shift);
+    const marcadorRecord = window.Util.parseMarcadorMotoristaId(record);
+    const identidadePorRecurso = new Map(driverResources.map((item) => [
+      item,
+      window.Util.resolverIdentidadeMotoristaLancamento(item, snapshotUsers, shift)
+    ]));
+    const opcoesMotorista = driverResources.map((item) => {
+      const identidade = identidadePorRecurso.get(item);
+      const rotulo = identidade.ok
+        ? `${identidade.nomeCompleto} · Matrícula ${identidade.matricula}`
+        : `${item.Nome} · cadastro divergente`;
+      return new Option(rotulo, item.Nome);
+    });
+    const recursoSelecionado = driverResources.find((item) => {
+      const identidade = identidadePorRecurso.get(item);
+      return (marcadorRecord && identidade.ok &&
+          identidade.matricula === marcadorRecord.matricula) ||
+        (identidade.ok &&
+          window.Util.normNomeChave(identidade.nomeCompleto) ===
+            window.Util.normNomeChave(record.Motorista)) ||
+        item.Nome === record.Motorista;
+    });
+    if (record.Motorista && !recursoSelecionado) {
+      opcoesMotorista.unshift(new Option(
+        marcadorRecord
+          ? `${record.Motorista} · Matrícula ${marcadorRecord.matricula}`
+          : record.Motorista,
+        record.Motorista));
+    }
+    el('editDriverInput').replaceChildren(...opcoesMotorista);
+    el('editDriverInput').value = recursoSelecionado
+      ? recursoSelecionado.Nome : (record.Motorista || '');
 
     const fleets = allowedResourcesForShift('FROTA', shift).map((f) => f.Nome);
     if (record.Frota && !fleets.includes(record.Frota)) fleets.unshift(record.Frota);
@@ -3620,6 +3812,40 @@
       showToast('Confira o lote: modelo primeiro, depois o código (ex.: EQE 540).', 5000);
       return;
     }
+    // Identidade na edição: recurso selecionado resolve para o
+    // nome completo; com marcador gravado, trocar de motorista
+    // sem trocar a matrícula creditaria a pessoa errada — bloqueia
+    // e orienta estornar + lançar nova viagem. Manter o mesmo
+    // motorista legado (sem marcador) não trava a edição.
+    const motoristaSelecionado = el('editDriverInput').value.trim();
+    const marcadorRecord = window.Util.parseMarcadorMotoristaId(record);
+    const recursoSelecionado = allowedResourcesForShift(
+      'MOTORISTA', record.Turno || currentShift())
+      .find((item) => item.Nome === motoristaSelecionado);
+    let motoristaEditado = motoristaSelecionado;
+    if (recursoSelecionado) {
+      const identidade = window.Util.resolverIdentidadeMotoristaLancamento(
+        recursoSelecionado, snapshotUsers, record.Turno || currentShift());
+      if (identidade.ok) {
+        if (marcadorRecord && identidade.matricula !== marcadorRecord.matricula) {
+          showToast('Este lançamento já tem identidade do motorista gravada. Para trocar de motorista, estorne e lance uma nova viagem.', 6000);
+          return;
+        }
+        motoristaEditado = identidade.nomeCompleto;
+      } else if (marcadorRecord ||
+          window.Util.normNomeChave(motoristaSelecionado) !==
+            window.Util.normNomeChave(record.Motorista)) {
+        showToast(`Cadastro do motorista divergente: ${identidade.motivo} Não troquei o motorista; peça à liderança para corrigir em Cadastros.`, 6000);
+        return;
+      } else {
+        motoristaEditado = record.Motorista;
+      }
+    } else if (marcadorRecord &&
+        window.Util.normNomeChave(motoristaSelecionado) !==
+          window.Util.normNomeChave(record.Motorista)) {
+      showToast('Este lançamento já tem identidade do motorista gravada. Para trocar de motorista, estorne e lance uma nova viagem.', 6000);
+      return;
+    }
     const payload = {
       action: 'editar_apontamento',
       ID_Apontamento: record.ID_Apontamento,
@@ -3627,7 +3853,7 @@
       Modelo_Base: modeloEditado,
       Componente: el('editComponentSelect').value,
       Qtd_Enviada: quantity,
-      Motorista: el('editDriverInput').value.trim(),
+      Motorista: motoristaEditado,
       Frota: el('editFleetInput').value.trim()
     };
     if (!payload.Nome_Lote || !payload.Componente || !Number.isInteger(quantity) || quantity <= 0) {
@@ -4326,7 +4552,7 @@
         const items = tripItems.length
           ? tripItems.map((item) => ({ ...item, ...now }))
           : lastSavedTrip;
-        await shareTripReport(items, el('driverInput').value.trim(), el('fleetInput').value.trim(), evidenceFile);
+        await shareTripReport(items, rotuloMotoristaSelecionado(), el('fleetInput').value.trim(), evidenceFile);
       } catch (error) {
         showToast(error.message || 'Não foi possível compartilhar no WhatsApp.', 5000);
       }

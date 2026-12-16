@@ -1968,6 +1968,41 @@ const Cockpit = (() => {
       if (!bruto || !window.Util.resolverNomeMotorista) return bruto;
       return window.Util.resolverNomeMotorista(bruto, frota, registroNomes).nome || bruto;
     };
+    // Tempos fonte unica (Eric 16/12): lead SAIR->CONCLUIR,
+    // cobertura, atrasos e horas por intervalos vem do Util.
+    let tempos = null;
+    try {
+      tempos = window.Util.resumoTemposMotoristas(ciclos, eventos, {
+        targetDate, targetShift, fechado,
+        presente: reportIsPresent(m, new Date()),
+        resolverNome: (nome, frota) => resolverNome(nome, frota)
+      });
+    } catch (_) { tempos = null; }
+    const temposPorNome = new Map();
+    if (tempos) tempos.lista.forEach((t) => {
+      const nome = resolverNome(t.nome, t.frota);
+      if (!temposPorNome.has(nome)) temposPorNome.set(nome, []);
+      temposPorNome.get(nome).push(t);
+    });
+    const temposDoNome = (nome) => {
+      const linhas = temposPorNome.get(nome) || [];
+      if (!linhas.length) return null;
+      const soma = (campo) => linhas.reduce((acc, t) => acc + (Number(t[campo]) || 0), 0);
+      const comHoras = linhas.filter((t) => t.horasMin !== null);
+      return {
+        ciclosConcluidos: soma('ciclosConcluidos'),
+        leadMedioMin: soma('leadMedidos') > 0
+          ? Math.round(soma('leadSomaMin') / soma('leadMedidos')) : null,
+        coberturaLead: soma('ciclosConcluidos') > 0
+          ? { medidos: soma('leadMedidos'), total: soma('ciclosConcluidos') } : null,
+        atrasos50: soma('atrasos50'),
+        horasMin: comHoras.length
+          ? comHoras.reduce((acc, t) => acc + t.horasMin, 0) : null,
+        inicioIso: linhas.map((t) => t.inicioIso).filter(Boolean).sort()[0] || '',
+        passagemIso: linhas.map((t) => t.passagemIso).filter(Boolean).sort().pop() || '',
+        semPassagem: linhas.some((t) => t.semPassagem)
+      };
+    };
     const byDriver = new Map();
     const ensure = (nome, frota) => {
       const key = resolverNome(nome, frota);
@@ -1991,16 +2026,6 @@ const Cockpit = (() => {
         if (c.frota) d.frota = c.frota;
         if (c.inicio_carregamento && (!d.primeiraAtividadeIso || c.inicio_carregamento < d.primeiraAtividadeIso)) {
           d.primeiraAtividadeIso = c.inicio_carregamento;
-        }
-        const t3 = (Number(c.min_transito) || 0) + (Number(c.min_descarga) || 0) + (Number(c.min_retorno) || 0);
-        const cicloRef = t3 > 0 ? t3 : (Number(c.min_total) || 0);
-        const apoioAutomatico = String(c.destino || '').trim().toUpperCase() === 'APOIO'
-          && (c.min_total === null || c.min_total === undefined
-            || String(c.ocorrencia || '').includes('[PASSAGEM AUTOMÁTICA'));
-        if (c.status === 'CONCLUIDA' && !apoioAutomatico) {
-          d.ciclosConcluidos += 1;
-          d.cicloMinTotal += cicloRef;
-          if (cicloRef >= 50) d.atrasos += 1;
         }
         const entries = String(c.ocorrencia || '').split(/\s*\|\s*/).map((s) => s.trim())
           .filter((e) => e && !/^\[(PASSAGEM AUTOMÁTICA|DESCARGA HERDADA|ENTREGA 2 HERDADA)/.test(e));
@@ -2088,20 +2113,23 @@ const Cockpit = (() => {
     return [...byDriver.values()]
       .map((d) => {
         const viagens = d.viagens;
-        const inicio = d.inicioIso ? new Date(d.inicioIso) : null;
-        const passagem = d.passagemIso ? new Date(d.passagemIso) : null;
-        let horasMin = null;
-        if (inicio && passagem && passagem > inicio) {
+        const t = temposDoNome(d.nome);
+        // Inicio/passagem exibidos: intervalos reais do Util;
+        // fallback patio/disponivel so quando nao ha evento.
+        const inicioIso = (t && t.inicioIso) || d.inicioIso;
+        const passagemIso = (t && t.passagemIso) || d.passagemIso;
+        const inicio = inicioIso ? new Date(inicioIso) : null;
+        const passagem = passagemIso ? new Date(passagemIso) : null;
+        let horasMin = t ? t.horasMin : null;
+        if (horasMin === null && inicio && passagem && passagem > inicio) {
           horasMin = Math.round((passagem - inicio) / 60000);
-        } else if (inicio && !passagem && !fechado && presente && now > inicio) {
-          // Sem passagem, horas ate agora so no relatorio presente.
-          // Data antiga nao usa now (cresceria para sempre) nem
-          // inventa fechamento: marca "sem passagem" PT/ZH.
+        } else if (horasMin === null && inicio && !passagem && !fechado && presente && now > inicio) {
           horasMin = Math.round((now - inicio) / 60000);
         }
-        const semPassagem = !passagem && (fechado || !presente);
-        const cicloMedio = d.ciclosConcluidos > 0
-          ? Math.round(d.cicloMinTotal / d.ciclosConcluidos) : null;
+        const semPassagem = (t && t.semPassagem) || (!passagem && (fechado || !presente));
+        const cicloMedio = t ? t.leadMedioMin : null;
+        const cobertura = t ? t.coberturaLead : null;
+        const atrasos = t ? t.atrasos50 : 0;
         const obsParts = [];
         const obsZhParts = [];
         if (d.ocorrencias > 0) {
@@ -2114,15 +2142,15 @@ const Cockpit = (() => {
         return {
           nome: d.nome,
           frota: d.frota ? `${d.frota} · TENDA 10` : 'FROTA SEM REGISTRO · 车辆无记录',
-          inicio: inicio ? timeHM(d.inicioIso) : 'sem registro · 无记录',
-          passagem: passagem ? timeHM(d.passagemIso) : (semPassagem ? 'sem passagem · 未交接' : '—'),
+          inicio: inicio ? timeHM(inicioIso) : 'sem registro · 无记录',
+          passagem: passagem ? timeHM(passagemIso) : (semPassagem ? 'sem passagem · 未交接' : '—'),
           horas: horasMin ? durationTxt(horasMin) : (inicio && semPassagem ? 'sem passagem · 未交接' : ''),
           viagens: `${viagens}/${metaIndividual}`,
           viagensNum: viagens,
           paletes: d.paletes,
           mediaViagem: horasMin && viagens > 0 ? `${Math.round(horasMin / viagens)} min` : '—',
-          ciclo: cicloMedio ? `${cicloMedio} min` : '—',
-          cicloAlerta: Boolean(d.atrasos > 0 || (cicloMedio && cicloMedio >= 50)),
+          ciclo: cicloMedio ? `${cicloMedio} min${cobertura && cobertura.medidos < cobertura.total ? ` · ${cobertura.medidos}/${cobertura.total}` : ''}` : '—',
+          cicloAlerta: Boolean(atrasos > 0 || (cicloMedio && cicloMedio >= 50)),
           obs: obsParts.join(' · '),
           obsZh: obsZhParts.join(' · ')
         };
@@ -2194,23 +2222,27 @@ const Cockpit = (() => {
     const ciclosTurno = ciclos.filter((c) =>
       c.data_ref === targetDate && inShift(c.turno) && c.status !== 'ESTORNADA');
 
-    ciclosTurno
-      .filter((c) => c.status === 'CONCLUIDA')
-      .map((c) => {
-        const t3 = (Number(c.min_transito) || 0) + (Number(c.min_descarga) || 0) + (Number(c.min_retorno) || 0);
-        return { c, cicloRef: t3 > 0 ? t3 : (Number(c.min_total) || 0) };
-      })
-      .filter(({ cicloRef }) => cicloRef >= 50)
-      .sort((a, b) => b.cicloRef - a.cicloRef)
+    // Atraso = lead SAIR->CONCLUIR >= 50 medido (fonte unica);
+    // ciclo instantaneo/sem marco nao vira atraso nem some da
+    // cobertura, so nao entra nesta lista.
+    let atrasadasTempos = [];
+    try {
+      atrasadasTempos = window.Util.resumoTemposMotoristas(ciclos, [], {
+        targetDate, targetShift
+      }).atrasadas;
+    } catch (_) { atrasadasTempos = []; }
+    atrasadasTempos
+      .sort((a, b) => b.leadMin - a.leadMin)
       .slice(0, 3)
-      .forEach(({ c, cicloRef }) => {
-        const justificativa = semNomeMotorista(String(c.ocorrencia || '').split(/\s*\|\s*/).map((e) => e.trim())
-          .filter((e) => e && !/^\[(PASSAGEM AUTOMÁTICA|DESCARGA HERDADA|ENTREGA 2 HERDADA)/.test(e)).pop() || '', c.motorista);
+      .forEach((a) => {
+        const ciclo = ciclosTurno.find((c) => String(c.id_viagem || '') === a.id_viagem) || {};
+        const justificativa = semNomeMotorista(String(ciclo.ocorrencia || '').split(/\s*\|\s*/).map((e) => e.trim())
+          .filter((e) => e && !/^\[(PASSAGEM AUTOMÁTICA|DESCARGA HERDADA|ENTREGA 2 HERDADA)/.test(e)).pop() || '', ciclo.motorista);
         items.push({
-          hora: timeHM(c.fim_retorno || c.fim_entrega) || 'auto',
+          hora: timeHM(a.fimEntrega) || 'auto',
           tag: 'ATRASO', tagZh: '延误',
-          texto: `Viagem da frota ${c.frota} fechou em ${cicloRef} min (atraso a partir de 50 min)${justificativa ? ` — ${justificativa}` : ' (sem justificativa registrada)'}.`,
-          textoZh: `${c.frota}号车单次周期${cicloRef}分钟（50分钟起计延误）。`
+          texto: `Viagem da frota ${a.frota} fechou lead em ${a.leadMin} min (atraso a partir de 50 min)${justificativa ? ` — ${justificativa}` : ' (sem justificativa registrada)'}.`,
+          textoZh: `${a.frota}号车单次周期${a.leadMin}分钟（50分钟起计延误）。`
         });
       });
 
