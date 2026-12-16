@@ -770,7 +770,8 @@ const DB = (() => {
       confirmacoes_dupla_sem_ciclo: [],
       vinculos_ciclo_lancamento: [],
       lotes_finalizados: [],
-      materiais_finalizados: []
+      materiais_finalizados: [],
+      lotes_estoque: []
     };
   }
 
@@ -835,6 +836,14 @@ const DB = (() => {
         catch (_) { base.materiais_finalizados = window.Util.normalizarMateriaisFinalizados(doCache('materiais_finalizados')); }
         return;
       }
+      if (item.chave === 'lotes_estoque') {
+        // Marca estoque x expedicao (Eric 16/12): JSON ilegivel
+        // mantem a ultima lista conhecida — zerar aqui faria lote
+        // do estoque vazar para Operacao/relatorio.
+        try { base.lotes_estoque = window.Util.normalizarLotesEstoque(parseListaConfig(item)); }
+        catch (_) { base.lotes_estoque = window.Util.normalizarLotesEstoque(doCache('lotes_estoque')); }
+        return;
+      }
       const val = Number(item.valor);
       if (!val || val < 1) return;
       if (item.chave === 'meta_viagens_turno') {
@@ -869,7 +878,7 @@ const DB = (() => {
       // errado volta ao padrao vazio em vez de quebrar/mentir na tela.
       ['correcoes_conferencia', 'confirmacoes_sem_ciclo',
         'confirmacoes_dupla_sem_ciclo', 'vinculos_ciclo_lancamento',
-        'lotes_finalizados', 'materiais_finalizados'].forEach((chave) => {
+        'lotes_finalizados', 'materiais_finalizados', 'lotes_estoque'].forEach((chave) => {
         if (!Array.isArray(base[chave])) base[chave] = [];
       });
       if (base.governanca && (typeof base.governanca !== 'object' || Array.isArray(base.governanca))) {
@@ -886,7 +895,7 @@ const DB = (() => {
   // finalizados+metas. Sem isso a tela dele usava cache velho/vazio
   // e mostrava finalizado como pendente (pacote 5 auditoria).
   const CONFIG_FROTA_ESTOQUISTA_QUERY =
-    'config_frota?select=chave,valor&chave=in.(lotes_finalizados,materiais_finalizados,' +
+    'config_frota?select=chave,valor&chave=in.(lotes_finalizados,materiais_finalizados,lotes_estoque,' +
     'meta_viagens_turno,meta_viagens_turno_a,meta_viagens_turno_b,meta_viagens_turno_c,' +
     'meta_viagens_dia,meta_viagens_dia_a,meta_viagens_dia_b,meta_viagens_dia_c)';
 
@@ -1942,6 +1951,20 @@ const DB = (() => {
       throw apiError(
         `Lote finalizado: ${window.Util.rotuloLote(modelo, nomeLote)}. ` +
         'Entrada, alocação e lançamento bloqueados. Reabra o lote no Cockpit se ele voltou.',
+        'INVALID_INPUT'
+      );
+    }
+  }
+  // Lancamento da operacao so em lote de expedicao/piso: lote
+  // unico do estoque nao recebe viagem (Eric 16/12), nem por
+  // cliente antigo/cache. Entrada de estoque continua nos dois.
+  async function assertLoteExpedicao(modelo, nomeLote) {
+    const leitura = await lerConfigFrotaChave('lotes_estoque');
+    const lista = window.Util.normalizarLotesEstoque(
+      parseConfigFrotaValor('lotes_estoque', leitura.valorRaw, []));
+    if (window.Util.loteEhEstoque(lista, modelo, nomeLote)) {
+      throw apiError(
+        `Lote ${window.Util.rotuloLote(modelo, nomeLote)} é lote único do estoque e não recebe lançamento da operação.`,
         'INVALID_INPUT'
       );
     }
@@ -5338,6 +5361,7 @@ const DB = (() => {
             );
           }
           item.nome_lote = String(lote.nome_lote || item.nome_lote).trim();
+          await assertLoteExpedicao(item.modelo_base, item.nome_lote);
           const { componente: compCatalog } = await fetchComponenteCatalogo(item.modelo_base, item.componente);
           item.componente = compCatalog.Nome;
           await assertLoteNaoFinalizado(item.modelo_base, item.nome_lote);
@@ -5420,6 +5444,7 @@ const DB = (() => {
         if (!lote) {
           throw apiError(`Lote "${nomeLote}" (${modeloBase}) não está ativo ou não foi encontrado.`, 'NOT_FOUND');
         }
+        await assertLoteExpedicao(modeloBase, String(lote.nome_lote || nomeLote));
         const { componente: compCatalog } = await fetchComponenteCatalogo(modeloBase, componente);
         await assertLoteNaoFinalizado(modeloBase, String(lote.nome_lote || nomeLote));
         await assertMaterialNaoFinalizado(modeloBase, String(lote.nome_lote || nomeLote), compCatalog.Nome);
@@ -5636,9 +5661,22 @@ const DB = (() => {
       }
 
       if (['salvar_lote', 'criar_lote'].includes(payload.action)) {
+        // Separacao estoque x expedicao (Eric 16/12): Tipo_Lote
+        // ESTOQUE = lote unico do estoque (fora de Operacao/
+        // relatorio); sem tipo/legado = EXPEDICAO (piso). Estoquista
+        // so gera lote do estoque; operador so expedicao; gestao
+        // gera os dois. Codigo modelo+numero unico entre os tipos
+        // (apontamento/entrada/saldo nao tem coluna de tipo).
+        const tipoLote = String(payload.Tipo_Lote || payload.Origem_Lote || 'EXPEDICAO')
+          .trim().toUpperCase() === 'ESTOQUE' ? 'ESTOQUE' : 'EXPEDICAO';
         assertPermission(
-          session, () => podeOperacao,
-          'Apenas Operador, Liderança, Suporte ou Admin Geral podem criar lote.'
+          session,
+          () => tipoLote === 'ESTOQUE'
+            ? (isAdmin || isLeader || isSupport || isEstoquista)
+            : podeOperacao,
+          tipoLote === 'ESTOQUE'
+            ? 'Apenas Estoquista, Liderança, Suporte ou Admin Geral podem gerar lote do estoque.'
+            : 'Apenas Operador, Liderança, Suporte ou Admin Geral podem criar lote.'
         );
         const idLote = assertTextoObrigatorio(payload.ID_Lote, 'O ID do lote');
         const canonico = window.Util.normalizarLote(
@@ -5659,6 +5697,15 @@ const DB = (() => {
           throw apiError(`Modelo "${modeloBase}" não encontrado no catálogo oficial do banco.`, 'NOT_FOUND');
         }
 
+        // Marca estoque lida do banco (fail-closed): sem ela nao da
+        // para saber o tipo do codigo e criar as cegas misturaria.
+        const leituraEstoque = await lerConfigFrotaChave('lotes_estoque');
+        const lotesEstoque = window.Util.normalizarLotesEstoque(
+          parseConfigFrotaValor('lotes_estoque', leituraEstoque.valorRaw, []));
+        const marcaEstoque = lotesEstoque.find((f) =>
+          window.Util.chaveLote(f.modelo, f.nome) ===
+          window.Util.chaveLote(modeloBase, nomeLote)) || null;
+
         const porIdRows = await restRequest(
           `lotes?select=*&id_lote=eq.${encodeURIComponent(idLote)}&limit=1`
         );
@@ -5673,17 +5720,54 @@ const DB = (() => {
           if (String(porId.ativo || 'SIM').toUpperCase() !== 'SIM') {
             throw apiError('Este lote foi excluído/inativado e não pode ser recriado com o mesmo ID.', 'INVALID_INPUT');
           }
-          return { ok: true, jaGravado: true, mensagem: 'Lote já estava gravado.' };
+          if ((tipoLote === 'ESTOQUE') !== Boolean(marcaEstoque)) {
+            throw apiError(tipoLote === 'ESTOQUE'
+              ? `Lote ${window.Util.rotuloLote(modeloBase, nomeLote)} já existe como expedição da operação — use outro código para o estoque.`
+              : `Lote ${window.Util.rotuloLote(modeloBase, nomeLote)} é lote único do estoque — use outro código para a expedição.`,
+            'INVALID_INPUT');
+          }
+          return { ok: true, jaGravado: true, tipoLote, mensagem: 'Lote já estava gravado.' };
         }
         const duplicado = await fetchLoteAtivo(nomeLote, modeloBase);
         if (duplicado) {
+          if ((tipoLote === 'ESTOQUE') !== Boolean(marcaEstoque)) {
+            throw apiError(tipoLote === 'ESTOQUE'
+              ? `Lote ${window.Util.rotuloLote(modeloBase, nomeLote)} já existe como expedição da operação — use outro código para o estoque.`
+              : `Lote ${window.Util.rotuloLote(modeloBase, nomeLote)} é lote único do estoque — use outro código para a expedição.`,
+            'INVALID_INPUT');
+          }
           // Mesmo MODELO+CÓDIGO já ativo (inclusive grafia antiga):
           // reaproveita o existente, nunca cria o segundo.
           return {
-            ok: true, jaGravado: true, duplicado: true,
+            ok: true, jaGravado: true, duplicado: true, tipoLote,
             lote: mapLotRow(duplicado),
             mensagem: `Lote ${window.Util.rotuloLote(modeloBase, nomeLote)} já estava ativo — reaproveitado.`
           };
+        }
+        if (tipoLote === 'EXPEDICAO' && marcaEstoque) {
+          // Marca sem linha em lotes: geracao do estoque em curso/
+          // interrompida. Fail-closed: expedicao nao toma o codigo.
+          throw apiError(
+            `Lote ${window.Util.rotuloLote(modeloBase, nomeLote)} está reservado como lote único do estoque — use outro código para a expedição.`,
+            'INVALID_INPUT');
+        }
+        if (tipoLote === 'ESTOQUE' && !marcaEstoque) {
+          // Marca ANTES da linha: se cair entre marca e insert, o
+          // replay com o mesmo ID completa; nunca nasce lote do
+          // estoque sem marca vazando para Operacao/relatorio.
+          await atualizarConfigFrota('lotes_estoque', [], (atualBruto) => {
+            const r = window.Util.mesclarLoteEstoque(
+              Array.isArray(atualBruto) ? atualBruto : [], {
+                modelo: modeloBase,
+                nome: nomeLote,
+                idLote,
+                turno: turnoVinculado,
+                criadoPor: String(session.Nome || ''),
+                matriculaCriadoPor: String(session.Matricula || ''),
+                criadoEm: new Date().toISOString()
+              });
+            return { valor: r.lista.slice(-1000), gravar: r.adicionado, resultado: r };
+          });
         }
 
         await restRequest('lotes', {
@@ -5699,7 +5783,7 @@ const DB = (() => {
           }
         });
         mirrorToSheets(payload);
-        return { ok: true };
+        return { ok: true, tipoLote };
       }
 
       if (['excluir_lote', 'deletar_lote'].includes(payload.action)) {
@@ -5782,6 +5866,14 @@ const DB = (() => {
           );
           assertLinhasAfetadas(deleted, 'Lote não encontrado.');
         }
+        // Lote do estoque excluido libera a marca, senao o codigo
+        // ficaria reservado para sempre sem lote nenhum.
+        await atualizarConfigFrota('lotes_estoque', [], (atualBruto) => {
+          const r = window.Util.removerLoteEstoque(
+            Array.isArray(atualBruto) ? atualBruto : [],
+            lote.modelo_base, lote.nome_lote);
+          return { valor: r.lista.slice(-1000), gravar: r.removido, resultado: r };
+        });
         mirrorToSheets(payload);
         return { ok: true };
       }

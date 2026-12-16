@@ -129,6 +129,15 @@ window.Estoque = (() => {
   function loteFinalizado(modelo, lote) {
     return window.Util.loteEstaFinalizado(lotesFinalizados(), modelo, lote);
   }
+  // Lote unico do estoque (Eric 16/12): visivel nesta tela, fora
+  // da passagem do piso/operacao/relatorio.
+  function ehLoteEstoque(modelo, lote) {
+    const lista = state.snapshot?.Config_Frota?.lotes_estoque
+      || (typeof DB !== 'undefined' && DB.getCachedConfigFrota
+        ? DB.getCachedConfigFrota().lotes_estoque : []);
+    return Boolean(window.Util.loteEhEstoque &&
+      window.Util.loteEhEstoque(lista || [], modelo, lote));
+  }
   function canFinalizarMaterial() {
     const role = String(state.session?.Perfil || '').toUpperCase();
     return ['ADMIN_GERAL', 'LIDER_TURNO', 'SUPORTE_TURNO', 'ESTOQUISTA'].includes(role);
@@ -504,6 +513,7 @@ window.Estoque = (() => {
     const items = [];
 
     lots.forEach((lot) => {
+      if (ehLoteEstoque(lot.Modelo_Base, lot.Nome_Lote)) return;
       // Lote finalizado pela lideranca nao passa pendente para o
       // proximo turno (Eric 14/12 18:47).
       if (window.Util.loteEstaFinalizado(
@@ -1769,6 +1779,9 @@ window.Estoque = (() => {
     const newBatchBtn = document.getElementById('estNewBatchBtn');
     if (newBatchBtn) {
       newBatchBtn.addEventListener('click', () => {
+        // Lote gerado pelo Estoque nasce lote unico do estoque:
+        // fora de Operacao/Cockpit/relatorio (Eric 16/12).
+        window.__novoLoteEstoque = true;
         const legacyBtn = document.getElementById('newBatchButton');
         if (legacyBtn) legacyBtn.click();
       });

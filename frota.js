@@ -1183,14 +1183,45 @@ const Frota = (() => {
         resolverNome: (nome, frota) => resolverNome(nome, frota)
       });
     } catch (_) { tempos = null; }
-    const temposPorNome = new Map();
+    // Chave de exibicao por matricula (Eric 16/12): homonimo de
+    // nome completo identico nao funde ranking/tempos. Legado sem
+    // matricula funde so quando o nome tem UMA matricula no recorte.
+    const matriculasPorNome = new Map();
+    const registrarMatricula = (nome, frota, matricula) => {
+      const mat = String(matricula || '').trim();
+      if (!mat) return;
+      const resolvido = resolverNome(nome, frota);
+      if (!resolvido) return;
+      if (!matriculasPorNome.has(resolvido)) matriculasPorNome.set(resolvido, new Set());
+      matriculasPorNome.get(resolvido).add(mat);
+    };
+    valid.forEach((c) => registrarMatricula(c.motorista, c.frota, c.matricula));
+    if (resumoOperador) Object.values(resumoOperador.porMotorista)
+      .forEach((r) => registrarMatricula(r.nome, r.frota, r.matricula));
+    if (tempos) tempos.lista.forEach((t) => registrarMatricula(t.nome, t.frota, t.matricula));
+    (state.frotasPatio || []).forEach((f) =>
+      registrarMatricula(f.motorista_atual, f.frota, f.matricula_atual));
+    const chaveMotorista = (nome, frota, matricula) => {
+      const resolvido = resolverNome(nome, frota);
+      let mat = String(matricula || '').trim();
+      if (!mat) {
+        const candidatas = matriculasPorNome.get(resolvido);
+        if (candidatas && candidatas.size === 1) mat = [...candidatas][0];
+      }
+      return {
+        nome: resolvido, matricula: mat,
+        chave: window.Util.chaveExibicaoMotorista(resolvido, mat)
+      };
+    };
+    const temposPorChave = new Map();
     if (tempos) tempos.lista.forEach((t) => {
-      const nome = resolverNome(t.nome, t.frota);
-      if (!temposPorNome.has(nome)) temposPorNome.set(nome, []);
-      temposPorNome.get(nome).push(t);
+      const { chave } = chaveMotorista(t.nome, t.frota, t.matricula);
+      if (!chave) return;
+      if (!temposPorChave.has(chave)) temposPorChave.set(chave, []);
+      temposPorChave.get(chave).push(t);
     });
-    const somarTemposNome = (nome) => {
-      const linhas = temposPorNome.get(nome) || [];
+    const somarTemposChave = (chave) => {
+      const linhas = temposPorChave.get(chave) || [];
       if (!linhas.length) return null;
       const soma = (campo) => linhas.reduce((acc, t) => acc + (Number(t[campo]) || 0), 0);
       const media = (somaCampo, qtdCampo) => soma(qtdCampo) > 0
@@ -1214,11 +1245,18 @@ const Frota = (() => {
       if (String(r.Ativo || 'SIM').toUpperCase() !== 'SIM') return;
       const rTurn = normTurn(r.Turno_Vinculado);
       if (effectiveShift !== 'ALL' && rTurn !== 'ALL' && rTurn !== effectiveShift) return;
-      const name = resolverNome(r.Nome);
-      if (name && !byDriver.has(name)) {
+      const identidadeRecurso = chaveMotorista(r.Nome);
+      const name = identidadeRecurso.nome;
+      // Recurso nao tem matricula: se o nome ja tem matricula(s)
+      // conhecidas, a linha nasce do resumo/ciclo pela matricula —
+      // semear pelo nome criaria linha fantasma 0/6 do homonimo.
+      const nomeComMatricula = matriculasPorNome.has(name);
+      if (name && !nomeComMatricula && !byDriver.has(identidadeRecurso.chave)) {
         const driverShift = rTurn !== 'ALL' ? rTurn : effectiveShift;
-        byDriver.set(name, {
+        byDriver.set(identidadeRecurso.chave, {
           motorista: name,
+          matricula: '',
+          chave: identidadeRecurso.chave,
           meta: getMetaForShift(driverShift),
           concluidas: 0,
           emCurso: 0,
@@ -1235,12 +1273,15 @@ const Frota = (() => {
     });
 
     valid.forEach((c) => {
-      const name = resolverNome(c.motorista, c.frota);
+      const identidadeCiclo = chaveMotorista(c.motorista, c.frota, c.matricula);
+      const name = identidadeCiclo.nome;
       if (!name) return;
-      if (!byDriver.has(name)) {
+      if (!byDriver.has(identidadeCiclo.chave)) {
         const rowShift = normTurn(c.turno) !== 'ALL' ? normTurn(c.turno) : effectiveShift;
-        byDriver.set(name, {
+        byDriver.set(identidadeCiclo.chave, {
           motorista: name,
+          matricula: identidadeCiclo.matricula,
+          chave: identidadeCiclo.chave,
           meta: getMetaForShift(rowShift),
           concluidas: 0,
           emCurso: 0,
@@ -1254,7 +1295,7 @@ const Frota = (() => {
           atrasos50: 0
         });
       }
-      const d = byDriver.get(name);
+      const d = byDriver.get(identidadeCiclo.chave);
       const rawOcc = c.ocorrencia || c.descricao_ocorrencia || c.observacao || '';
       const entries = splitOccurrenceEntries(rawOcc);
       const occCount = entries.length > 0 ? entries.length : (c.houve_ocorrencia === 'Sim' ? 1 : 0);
@@ -1298,7 +1339,7 @@ const Frota = (() => {
     });
     let totalOperador = null;
     byDriver.forEach((d) => {
-      const t = somarTemposNome(d.motorista);
+      const t = somarTemposChave(d.chave);
       d.ciclosConcluidos = t ? t.ciclosConcluidos : 0;
       d.concluidas = 0;
     });
@@ -1306,9 +1347,9 @@ const Frota = (() => {
       const resumo = resumoOperador;
       totalOperador = resumo.totalViagens;
       Object.values(resumo.porMotorista).forEach((r) => {
-        const nome = resolverNome(r.nome, r.frota);
-        if (!byDriver.has(nome)) byDriver.set(nome, { motorista: nome, meta, concluidas: 0, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
-        byDriver.get(nome).concluidas += Number(r.viagens) || 0;
+        const identidade = chaveMotorista(r.nome, r.frota, r.matricula);
+        if (!byDriver.has(identidade.chave)) byDriver.set(identidade.chave, { motorista: identidade.nome, matricula: identidade.matricula, chave: identidade.chave, meta, concluidas: 0, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
+        byDriver.get(identidade.chave).concluidas += Number(r.viagens) || 0;
       });
     }
     // Em viagem agora (fonte unica): ranking, KPI e Cockpit
@@ -1318,13 +1359,13 @@ const Frota = (() => {
       if (!item.emViagem || !item.motorista) return;
       if (effectiveShift !== 'ALL' && item.turnoAtual !== 'ALL'
         && item.turnoAtual !== effectiveShift) return;
-      const nome = resolverNome(item.motorista, item.frota);
-      if (!nome) return;
-      if (!byDriver.has(nome)) byDriver.set(nome, { motorista: nome, meta, concluidas: 0, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
-      byDriver.get(nome).emCurso += 1;
+      const identidade = chaveMotorista(item.motorista, item.frota, item.matricula);
+      if (!identidade.nome) return;
+      if (!byDriver.has(identidade.chave)) byDriver.set(identidade.chave, { motorista: identidade.nome, matricula: identidade.matricula, chave: identidade.chave, meta, concluidas: 0, ciclosConcluidos: 0, emCurso: 0, totalMin: 0, carregMin: 0, transitoMin: 0, descargaMin: 0, retornoMin: 0, retornoCount: 0, ocorrencias: 0, atrasos50: 0 });
+      byDriver.get(identidade.chave).emCurso += 1;
     });
     const ranking = [...byDriver.values()].map((d) => {
-      const t = somarTemposNome(d.motorista);
+      const t = somarTemposChave(d.chave);
       return {
         ...d,
         ciclosConcluidos: t ? t.ciclosConcluidos : (d.ciclosConcluidos || 0),

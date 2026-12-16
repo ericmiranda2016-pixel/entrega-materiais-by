@@ -112,12 +112,28 @@
   };
   let session = null;
   let SESSAO = null;
-  let activeLots = mergeLotCollections([], [
+  // Separacao estoque x expedicao (Eric 16/12): todosLotes e o
+  // cadastro completo (Estoque enxerga os dois tipos); activeLots
+  // e SO expedicao/piso (Operacao, Cockpit e relatorio). Lote
+  // unico do estoque nunca entra em activeLots.
+  function lotesEstoqueConfig() {
+    try { return DB.getCachedConfigFrota().lotes_estoque || []; } catch (_) { return []; }
+  }
+  function ehLoteEstoque(model, name) {
+    return Boolean(window.Util.loteEhEstoque &&
+      window.Util.loteEhEstoque(lotesEstoqueConfig(), model, name));
+  }
+  function somenteExpedicao(lots) {
+    return (Array.isArray(lots) ? lots : [])
+      .filter((lot) => !ehLoteEstoque(lot.model || lot.Modelo_Base, lot.name || lot.Nome_Lote));
+  }
+  let todosLotes = mergeLotCollections([], [
     ...safeJson(LOTS_KEY, []),
     ...safeJson(LOCAL_LOTS_KEY, []),
     ...safeJson('Cadastro_Lista_Lotes', [])
   ]);
-  if (!Array.isArray(activeLots)) activeLots = [];
+  if (!Array.isArray(todosLotes)) todosLotes = [];
+  let activeLots = somenteExpedicao(todosLotes);
   let lotProgress = safeJson('Progresso_Lotes', []);
   if (!Array.isArray(lotProgress)) lotProgress = [];
   let records = DB.getCache();
@@ -370,9 +386,9 @@
   }
 
   function buildCurrentSnapshot() {
-    // Cadastro dedupado (activeLots já fundiu grafias): Estoque não
-    // lê a lista crua do snapshot com lote duplicado (pacote 4).
-    const cadastroLotes = activeLots.map((lot) => ({
+    // Cadastro dedupado completo: Estoque enxerga expedicao E lote
+    // unico do estoque; Operacao/Cockpit usam activeLots (so piso).
+    const cadastroLotes = (todosLotes.length ? todosLotes : activeLots).map((lot) => ({
       ID_Lote: lot.id,
       Nome_Lote: lot.name,
       Modelo_Base: lot.model,
@@ -814,7 +830,8 @@
       stockBalances = typeof DB.getCachedEstoqueSaldo === 'function' ? DB.getCachedEstoqueSaldo() : safeJson('Estoque_Saldo', []);
       stockEntries = typeof DB.getCachedEntradasEstoque === 'function' ? DB.getCachedEntradasEstoque() : safeJson('Entradas_Estoque', []);
       hasStockTracking = stockBalances.length > 0;
-      activeLots = readCachedLots();
+      todosLots = readCachedLots();
+      activeLots = somenteExpedicao(todosLots);
       const cachedProgress = DB.getLotProgress();
       lotProgress = cachedProgress.length ? cachedProgress : deriveLocalProgress();
       if (canOpenAdminViews()) adminUsers = offlineUsers();
@@ -1043,10 +1060,12 @@
     // Sync parcial de lotes: a lista veio do cache, não é autoritativa.
     const hasAuthoritativeLots = !snapshot.offline && !(snapshot.partialTables || []).includes('lotes') && Array.isArray(snapshot.Cadastro_Lista_Lotes);
     if (Array.isArray(snapshot.Cadastro_Lista_Lotes)) {
-      activeLots = mergeLotCollections(snapshot.Cadastro_Lista_Lotes, activeLots, hasAuthoritativeLots);
+      todosLots = mergeLotCollections(snapshot.Cadastro_Lista_Lotes, todosLots, hasAuthoritativeLots);
+      activeLots = somenteExpedicao(todosLots);
       persistLots();
     } else {
-      activeLots = readCachedLots();
+      todosLots = readCachedLots();
+      activeLots = somenteExpedicao(todosLots);
     }
     if (Array.isArray(snapshot.Progresso_Lotes) && snapshot.Progresso_Lotes.length) {
       lotProgress = mergeSnapshotProgress(snapshot.Progresso_Lotes);
@@ -1268,7 +1287,7 @@
   }
 
   function persistLots() {
-    const rows = activeLots.map((lot) => ({
+    const rows = (todosLotes.length ? todosLots : activeLots).map((lot) => ({
       ID_Lote: lot.id,
       Nome_Lote: lot.name,
       Modelo_Base: lot.model,
@@ -1288,6 +1307,7 @@
       const model = normalizeModelKey(progress.Modelo_Base);
       const name = String(progress.Nome_Lote || '').trim();
       if (!model || !name || progressIsComplete(progress)) return;
+      if (ehLoteEstoque(model, name)) return;
       const exists = activeLots.some((lot) =>
         window.Util.mesmoLoteCanonico(lot.model, lot.name, model, name)
       );
@@ -1631,7 +1651,7 @@
     const button = event.target.closest('.pending-component');
     if (!button) return;
     const progress = lotProgress[Number(button.dataset.progressIndex)];
-    if (!progress) return;
+    if (!progress || ehLoteEstoque(progress.Modelo_Base, progress.Nome_Lote)) return;
     let lot = activeLots.find((candidate) =>
       window.Util.mesmoLoteCanonico(candidate.model, candidate.name, progress.Modelo_Base, progress.Nome_Lote)
     );
@@ -4233,9 +4253,18 @@
     if (select.value === 'Geral') select.value = 'Turno B';
   }
 
+  // Origem do novo lote: botao do Estoque marca ESTOQUE antes de
+  // abrir o mesmo modal; botao da Operacao = EXPEDICAO (piso).
+  let tipoNovoLote = 'EXPEDICAO';
+  function podeCriarLote(tipo) {
+    if (canOperate()) return true;
+    return tipo === 'ESTOQUE' && profile() === 'ESTOQUISTA';
+  }
+
   async function createLot(event) {
     event.preventDefault();
-    if (!canOperate()) { showToast('Seu perfil não pode criar lote.', 4500); return; }
+    const tipoLote = tipoNovoLote === 'ESTOQUE' ? 'ESTOQUE' : 'EXPEDICAO';
+    if (!podeCriarLote(tipoLote)) { showToast('Seu perfil não pode criar lote.', 4500); return; }
     if (isCurrentShiftClosedForOperator()) {
       showToast('Turno encerrado pela liderança. Criação de lote bloqueada para operadores.', 5000);
       return;
@@ -4255,9 +4284,23 @@
     }
     const model = canonico.modeloBase;
     const name = canonico.nome;
-    const existente = activeLots.find((lot) =>
+    const existente = todosLots.find((lot) =>
       window.Util.mesmoLoteCanonico(lot.model, lot.name, model, name)
     );
+    if (existente && (tipoLote === 'ESTOQUE') !== ehLoteEstoque(model, name)) {
+      // Codigo unico entre os tipos: nao reaproveita nem converte.
+      showToast(tipoLote === 'ESTOQUE'
+        ? `Lote ${canonico.rotulo} já existe como expedição da operação — use outro código para o estoque.`
+        : `Lote ${canonico.rotulo} é lote único do estoque — use outro código para a expedição.`, 6000);
+      return;
+    }
+    if (existente && tipoLote === 'ESTOQUE') {
+      closeSheet('batchModal');
+      el('batchForm').reset();
+      refreshViews();
+      showToast(`Lote do estoque ${canonico.rotulo} já estava ativo — sem duplicar.`, 5000);
+      return;
+    }
     if (existente) {
       // Duplicado não cria segundo: seleciona o que já existe.
       selectedLotId = existente.id;
@@ -4285,12 +4328,16 @@
       Nome_Lote: lot.name,
       Modelo_Base: lot.model,
       Turno_Vinculado: lot.shift,
-      Data_Criacao: lot.createdAt
+      Data_Criacao: lot.createdAt,
+      Tipo_Lote: tipoLote
     };
-    activeLots.push(lot);
-    selectedLotId = lot.id;
-    selectedComponent = CATALOG[model].components[0].name;
-    quantity = 0;
+    todosLots.push(lot);
+    if (tipoLote !== 'ESTOQUE') {
+      activeLots.push(lot);
+      selectedLotId = lot.id;
+      selectedComponent = CATALOG[model].components[0].name;
+      quantity = 0;
+    }
     persistLots();
     persistTripDraft();
     closeSheet('batchModal');
@@ -4302,6 +4349,7 @@
     } catch (error) {
       if (error.code === 'SHIFT_CLOSED') {
         activeLots = activeLots.filter((item) => item.id !== lot.id);
+        todosLots = todosLots.filter((item) => item.id !== lot.id);
         DB.removeLotFromLocal({ ID_Lote: lot.id, Nome_Lote: lot.name, Modelo_Base: lot.model });
         await silentSync();
         showToast(error.message, 5000);
@@ -4309,6 +4357,7 @@
       }
       if (!queued(payload)) {
         activeLots = activeLots.filter((item) => item.id !== lot.id);
+        todosLots = todosLots.filter((item) => item.id !== lot.id);
         DB.removeLotFromLocal({ ID_Lote: lot.id, Nome_Lote: lot.name, Modelo_Base: lot.model });
         renderLots();
         refreshViews();
@@ -4321,7 +4370,9 @@
     refreshViews();
     showToast(DB.getQueue().some((item) => item.ID_Lote === lot.id)
       ? `Lote ${name} salvo na fila offline.`
-      : `Lote ${name} criado e visível para todos os operadores!`);
+      : tipoLote === 'ESTOQUE'
+        ? `Lote do estoque ${name} criado — fora da operação e do relatório.`
+        : `Lote ${name} criado e visível para todos os operadores!`);
   }
 
   async function deleteSelectedLot() {
@@ -4400,6 +4451,9 @@
   }
 
   function openNewLot() {
+    tipoNovoLote = window.__novoLoteEstoque ? 'ESTOQUE' : 'EXPEDICAO';
+    window.__novoLoteEstoque = false;
+    if (!podeCriarLote(tipoNovoLote)) { showToast('Seu perfil não pode criar lote.', 4500); return; }
     if (isCurrentShiftClosedForOperator()) {
       showToast('Turno encerrado pela liderança. Criação de lote bloqueada para operadores.', 5000);
       return;

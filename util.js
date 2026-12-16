@@ -561,6 +561,8 @@
     var inicio = String((c && c.inicio_carregamento) || '').trim();
     if (!inicio) return '';
     return ['ciclo-semantico', normFrota(c && c.frota),
+      // Matricula na chave: homonimo mesma frota/hora nao funde.
+      String((c && c.matricula) || '').trim(),
       normNomeChave(c && c.motorista), normTurn(c && c.turno),
       String((c && c.data_ref) || ''), inicio,
       normNomeChave(c && c.origem), normNomeChave(c && c.destino),
@@ -3111,7 +3113,9 @@
       paletesPorModelo: paletesPorModelo,
       viagens: viagensDetalhe,
       porMotorista: porMotorista,
-      ambiguidades: [],
+      // Ambiguidade real (revisao 16/12): antes retornava [] e o
+      // cartao dizia "conferidas" mesmo com homonimo sem resolver.
+      ambiguidades: ambiguidades,
       viagemIds: [...viagensMap.keys()],
       viagemIdsConferidas: [...viagensMap.keys()],
       pares: [],
@@ -3144,11 +3148,14 @@
       var inicioMs = parseTimeMs(f.etapa_inicio);
       if (inicioMs === null) return;
       if (targetDate && operationalDate(turno, new Date(inicioMs), 9) !== targetDate) return;
-      var chaveNome = normNomeChave(nome);
+      // Chave por matricula: homonimo disponivel nao funde.
+      var matricula = String(f.matricula_atual || '').trim();
+      var chaveNome = chaveExibicaoMotorista(nome, matricula);
       var atual = porNome[chaveNome];
       if (!atual || f.etapa_inicio < atual.inicioIso) {
         porNome[chaveNome] = {
           nome: atual ? nomePreferido(atual.nome, nome) : nome,
+          matricula: matricula,
           frota: normFrota(f.frota),
           inicioIso: f.etapa_inicio, turno: turno
         };
@@ -3692,6 +3699,75 @@
     return { lista: filtrada, removido: filtrada.length !== atual.length };
   }
 
+  /* Separacao estoque x expedicao (Eric 16/12): lote unico do
+     ESTOQUE e controle interno — nao entra em Operacao, Cockpit,
+     KPI nem relatorio (geral/Pendencias/Cobranca), que mostram so
+     material no piso (lote de expedicao da operacao). A operacao
+     alimenta o estoque por entrada/saldo nos lotes de expedicao,
+     sem criar/alterar lote unico do estoque; e lote gerado pelo
+     estoque nao afeta operacao/relatorio. Sem migracao: a marca
+     mora em config_frota (chave lotes_estoque, JSON, CAS igual
+     lotes_finalizados). Legado sem marca = expedicao/piso (nada
+     some do relatorio). Codigo modelo+numero e unico entre os
+     dois tipos: apontamento/entrada/saldo nao tem coluna de tipo,
+     entao o mesmo codigo nos dois lados misturaria os saldos —
+     criar um tipo com codigo do outro e bloqueado no db.js. */
+  function normalizarLotesEstoque(lista) {
+    var porChave = {};
+    (Array.isArray(lista) ? lista : []).forEach(function (f) {
+      if (!f) return;
+      var canonico = normalizarLote(f.modelo || f.Modelo_Base, f.nome || f.Nome_Lote);
+      if (!canonico) return;
+      porChave[chaveLote(canonico.modeloBase, canonico.nome)] = {
+        modelo: canonico.modeloBase,
+        nome: canonico.nome,
+        idLote: String(f.idLote || f.ID_Lote || ''),
+        turno: String(f.turno || ''),
+        criadoPor: String(f.criadoPor || ''),
+        matriculaCriadoPor: String(f.matriculaCriadoPor || ''),
+        criadoEm: String(f.criadoEm || '')
+      };
+    });
+    return Object.values(porChave);
+  }
+  function loteEhEstoque(lista, modelo, nome) {
+    var chave = chaveLote(modelo, nome);
+    if (!chave) return false;
+    return normalizarLotesEstoque(lista).some(function (f) {
+      return chaveLote(f.modelo, f.nome) === chave;
+    });
+  }
+  function mesclarLoteEstoque(lista, item) {
+    var atual = normalizarLotesEstoque(lista);
+    var novo = normalizarLotesEstoque([item])[0];
+    if (!novo) return { lista: atual, adicionado: false };
+    var chave = chaveLote(novo.modelo, novo.nome);
+    if (atual.some(function (f) { return chaveLote(f.modelo, f.nome) === chave; })) {
+      return { lista: atual, adicionado: false };
+    }
+    atual.push(novo);
+    return { lista: atual, adicionado: true };
+  }
+  function removerLoteEstoque(lista, modelo, nome) {
+    var chave = chaveLote(modelo, nome);
+    var atual = normalizarLotesEstoque(lista);
+    var filtrada = atual.filter(function (f) { return chaveLote(f.modelo, f.nome) !== chave; });
+    return { lista: filtrada, removido: filtrada.length !== atual.length };
+  }
+
+  /* Chave de EXIBICAO do motorista (Eric 16/12): ranking, Frotas,
+     relatorio/PNG e produtividade agrupam por matricula quando ela
+     existe — homonimo de nome completo identico vira duas linhas,
+     sem mudar o visual (nome exibido igual, matricula nao aparece
+     na tela do operador nem no relatorio). Sem matricula (legado),
+     chave historica pelo nome resolvido. */
+  function chaveExibicaoMotorista(nome, matricula) {
+    var mat = String(matricula || '').trim();
+    if (matriculaMotoristaValida(mat)) return 'MAT:' + mat;
+    var chaveNome = normNomeChave(nome);
+    return chaveNome ? 'NOME:' + chaveNome : '';
+  }
+
   /* Material finalizado por componente (Eric 15/12 18:43; sem finalizar lote):
      igual finalizar lote, mas por lote+componente. Material que
      acabou de verdade nao fica cobrando recebimento, nao aparece
@@ -3927,6 +4003,7 @@
         emViagem: emViagem,
         viagemAtualId: viagemAtualId,
         motorista: String((f && f.motorista_atual) || '').trim(),
+        matricula: String((f && f.matricula_atual) || '').trim(),
         turnoAtual: normTurn(f && f.turno_atual),
         entrega2Aguardando: false,
         entrega2Atual: Boolean(emViagem && /-E2$/.test(viagemAtualId))
@@ -3952,7 +4029,7 @@
       resumo[item.categoria] += 1;
       if (item.entrega2Atual) resumo.entregas2EmViagem += 1;
       if (item.emViagem && item.motorista) {
-        var chaveNome = item.motorista.toUpperCase();
+        var chaveNome = chaveExibicaoMotorista(item.motorista, item.matricula);
         resumo.porMotoristaEmViagem[chaveNome] =
           (resumo.porMotoristaEmViagem[chaveNome] || 0) + 1;
       }
@@ -4348,6 +4425,11 @@
     loteEstaFinalizado: loteEstaFinalizado,
     mesclarLoteFinalizado: mesclarLoteFinalizado,
     removerLoteFinalizado: removerLoteFinalizado,
+    normalizarLotesEstoque: normalizarLotesEstoque,
+    loteEhEstoque: loteEhEstoque,
+    mesclarLoteEstoque: mesclarLoteEstoque,
+    removerLoteEstoque: removerLoteEstoque,
+    chaveExibicaoMotorista: chaveExibicaoMotorista,
     normalizarMateriaisFinalizados: normalizarMateriaisFinalizados,
     materialEstaFinalizado: materialEstaFinalizado,
     mesclarMaterialFinalizado: mesclarMaterialFinalizado,
