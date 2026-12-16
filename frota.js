@@ -2544,7 +2544,7 @@ const Frota = (() => {
         </div>
       </article>
 
-      <details class="card cockpit-fold u-cb458930" data-fold-id="gestao-metas"${state.openFolds.has('gestao-metas') ? ' open' : ''}${isReadOnlyCoordinator() ? ' hidden' : ''}>
+      <details class="card cockpit-fold" data-fold-id="gestao-metas"${state.openFolds.has('gestao-metas') ? ' open' : ''}${isReadOnlyCoordinator() ? ' hidden' : ''}>
         <summary>
           <span class="cockpit-fold-title">${iconSvg('target', 18)} Configurações de Metas · ${esc(metaLabelTurn)}</span>
           <span class="cockpit-fold-summary">${getMetaForShift(metaLabelTurn)}/motorista · ${getMetaDiaForShift(metaLabelTurn)}/dia</span>
