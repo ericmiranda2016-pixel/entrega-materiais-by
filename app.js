@@ -830,8 +830,8 @@
       stockBalances = typeof DB.getCachedEstoqueSaldo === 'function' ? DB.getCachedEstoqueSaldo() : safeJson('Estoque_Saldo', []);
       stockEntries = typeof DB.getCachedEntradasEstoque === 'function' ? DB.getCachedEntradasEstoque() : safeJson('Entradas_Estoque', []);
       hasStockTracking = stockBalances.length > 0;
-      todosLots = readCachedLots();
-      activeLots = somenteExpedicao(todosLots);
+      todosLotes = readCachedLots();
+      activeLots = somenteExpedicao(todosLotes);
       const cachedProgress = DB.getLotProgress();
       lotProgress = cachedProgress.length ? cachedProgress : deriveLocalProgress();
       if (canOpenAdminViews()) adminUsers = offlineUsers();
@@ -1060,12 +1060,12 @@
     // Sync parcial de lotes: a lista veio do cache, não é autoritativa.
     const hasAuthoritativeLots = !snapshot.offline && !(snapshot.partialTables || []).includes('lotes') && Array.isArray(snapshot.Cadastro_Lista_Lotes);
     if (Array.isArray(snapshot.Cadastro_Lista_Lotes)) {
-      todosLots = mergeLotCollections(snapshot.Cadastro_Lista_Lotes, todosLots, hasAuthoritativeLots);
-      activeLots = somenteExpedicao(todosLots);
+      todosLotes = mergeLotCollections(snapshot.Cadastro_Lista_Lotes, todosLotes, hasAuthoritativeLots);
+      activeLots = somenteExpedicao(todosLotes);
       persistLots();
     } else {
-      todosLots = readCachedLots();
-      activeLots = somenteExpedicao(todosLots);
+      todosLotes = readCachedLots();
+      activeLots = somenteExpedicao(todosLotes);
     }
     if (Array.isArray(snapshot.Progresso_Lotes) && snapshot.Progresso_Lotes.length) {
       lotProgress = mergeSnapshotProgress(snapshot.Progresso_Lotes);
@@ -1287,7 +1287,7 @@
   }
 
   function persistLots() {
-    const rows = (todosLotes.length ? todosLots : activeLots).map((lot) => ({
+    const rows = (todosLotes.length ? todosLotes : activeLots).map((lot) => ({
       ID_Lote: lot.id,
       Nome_Lote: lot.name,
       Modelo_Base: lot.model,
@@ -4284,7 +4284,7 @@
     }
     const model = canonico.modeloBase;
     const name = canonico.nome;
-    const existente = todosLots.find((lot) =>
+    const existente = todosLotes.find((lot) =>
       window.Util.mesmoLoteCanonico(lot.model, lot.name, model, name)
     );
     if (existente && (tipoLote === 'ESTOQUE') !== ehLoteEstoque(model, name)) {
@@ -4331,7 +4331,7 @@
       Data_Criacao: lot.createdAt,
       Tipo_Lote: tipoLote
     };
-    todosLots.push(lot);
+    todosLotes.push(lot);
     if (tipoLote !== 'ESTOQUE') {
       activeLots.push(lot);
       selectedLotId = lot.id;
@@ -4349,7 +4349,7 @@
     } catch (error) {
       if (error.code === 'SHIFT_CLOSED') {
         activeLots = activeLots.filter((item) => item.id !== lot.id);
-        todosLots = todosLots.filter((item) => item.id !== lot.id);
+        todosLotes = todosLotes.filter((item) => item.id !== lot.id);
         DB.removeLotFromLocal({ ID_Lote: lot.id, Nome_Lote: lot.name, Modelo_Base: lot.model });
         await silentSync();
         showToast(error.message, 5000);
@@ -4357,7 +4357,7 @@
       }
       if (!queued(payload)) {
         activeLots = activeLots.filter((item) => item.id !== lot.id);
-        todosLots = todosLots.filter((item) => item.id !== lot.id);
+        todosLotes = todosLotes.filter((item) => item.id !== lot.id);
         DB.removeLotFromLocal({ ID_Lote: lot.id, Nome_Lote: lot.name, Modelo_Base: lot.model });
         renderLots();
         refreshViews();
