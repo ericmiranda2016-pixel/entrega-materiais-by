@@ -924,12 +924,10 @@
 
     const formatOptionLabel = (item) =>
       shift === 'Geral' ? `${item.Nome} (${item.Turno_Vinculado})` : item.Nome;
-    // Identidade resolvida recurso × usuário: o RÓTULO mostra nome
-    // completo + matrícula; o VALUE continua sendo o Nome do
-    // recurso, então draft salvo, chips e contexto de pendência
-    // não quebram. Divergente continua selecionável para o
-    // operador ver quem é, mas o lançamento bloqueia sem trocar
-    // o motorista (createTripPayload).
+    // Visão do operador limpa: chips/select mostram só o primeiro
+    // nome. A identidade completa (nome + matrícula + turno) segue
+    // interna na gravação/contagem/bloqueio (createTripPayload);
+    // o VALUE continua sendo o Nome do recurso.
     const identidadePorRecurso = new Map(drivers.map((item) => [
       item,
       window.Util.resolverIdentidadeMotoristaLancamento(
@@ -937,11 +935,9 @@
     ]));
     const rotuloMotorista = (item) => {
       const identidade = identidadePorRecurso.get(item);
-      if (identidade && identidade.ok) {
-        return `${identidade.nomeCompleto} · Matrícula ${identidade.matricula}` +
-          (shift === 'Geral' ? ` · ${identidade.turno}` : '');
-      }
-      return `${item.Nome} · cadastro divergente` +
+      const primeiroNome = String(item.Nome || '').trim().split(/\s+/)[0] || item.Nome;
+      return primeiroNome +
+        (identidade && !identidade.ok ? ' ⚠' : '') +
         (shift === 'Geral' ? ` (${item.Turno_Vinculado})` : '');
     };
     const motoristasDivergentes = new Set(drivers
@@ -999,15 +995,8 @@
 
   function rotuloMotoristaSelecionado() {
     const driver = el('driverInput') ? el('driverInput').value.trim() : '';
-    if (!driver || currentShift() === 'Geral') return driver;
-    const recurso = allowedResourcesForShift('MOTORISTA', currentShift())
-      .find((item) => item.Nome === driver);
-    if (!recurso) return driver;
-    const identidade = window.Util.resolverIdentidadeMotoristaLancamento(
-      recurso, snapshotUsers, currentShift());
-    return identidade.ok
-      ? `${identidade.nomeCompleto} · Matrícula ${identidade.matricula}`
-      : driver;
+    if (!driver) return driver;
+    return driver.trim().split(/\s+/)[0] || driver;
   }
 
   function applySnapshot(snapshot) {
@@ -3747,9 +3736,8 @@
     ]));
     const opcoesMotorista = driverResources.map((item) => {
       const identidade = identidadePorRecurso.get(item);
-      const rotulo = identidade.ok
-        ? `${identidade.nomeCompleto} · Matrícula ${identidade.matricula}`
-        : `${item.Nome} · cadastro divergente`;
+      const rotulo = String(item.Nome || '').trim().split(/\s+/)[0] +
+        (identidade.ok ? '' : ' ⚠');
       return new Option(rotulo, item.Nome);
     });
     const recursoSelecionado = driverResources.find((item) => {
@@ -3763,9 +3751,7 @@
     });
     if (record.Motorista && !recursoSelecionado) {
       opcoesMotorista.unshift(new Option(
-        marcadorRecord
-          ? `${record.Motorista} · Matrícula ${marcadorRecord.matricula}`
-          : record.Motorista,
+        String(record.Motorista || '').trim().split(/\s+/)[0] || record.Motorista,
         record.Motorista));
     }
     el('editDriverInput').replaceChildren(...opcoesMotorista);
