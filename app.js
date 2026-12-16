@@ -4922,7 +4922,7 @@
       (['ADMIN_GERAL', 'COORDENADOR'].includes(saved.Perfil)
         ? ['Turno A', 'Turno B', 'Turno C', 'Geral'].includes(saved.Turno)
         : ['Turno A', 'Turno B', 'Turno C'].includes(saved.Turno_Vinculado)) &&
-      (!saved.expiresAt || saved.expiresAt > Date.now());
+      (Number(saved.expiresAt) > Date.now());
     if (!valid) {
       showLogin();
       return;

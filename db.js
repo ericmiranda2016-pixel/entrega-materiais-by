@@ -2012,13 +2012,25 @@ const DB = (() => {
     return String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
       .trim().toUpperCase().replace(/\s+/g, ' ');
   }
-  function isSameDriverRecord(frotaRow, motoristaNome, matricula) {
+  // Trava motorista = matricula + turno (Eric 16/12): com as duas
+  // matriculas presentes, matricula manda e nome igual NAO libera
+  // homonimo; turno gravado divergente tambem nao libera (outro
+  // turno nao interfere). Legado sem matricula na frota: so nome
+  // completo igual no mesmo turno (ou turno gravado ausente).
+  function turnoCompativel(turnoGravado, turnoSessao) {
+    const gravado = turnKey(turnoGravado);
+    const sessao = turnKey(turnoSessao);
+    if (!['A', 'B', 'C'].includes(gravado) || !['A', 'B', 'C'].includes(sessao)) return true;
+    return gravado === sessao;
+  }
+  function isSameDriverRecord(frotaRow, motoristaNome, matricula, turno) {
     if (!frotaRow) return false;
+    if (!turnoCompativel(frotaRow.turno_atual, turno)) return false;
     const rowMat = canonMatricula(frotaRow.matricula_atual);
     const rowNome = canonNomeMotorista(frotaRow.motorista_atual);
     const mat = canonMatricula(matricula);
     const nome = canonNomeMotorista(motoristaNome);
-    if (mat && rowMat && mat === rowMat) return true;
+    if (mat && rowMat) return mat === rowMat;
     if (nome && rowNome && nome === rowNome) return true;
     return false;
   }
@@ -2053,22 +2065,23 @@ const DB = (() => {
       !candidatos.some((outro) => outro !== n && nomeEhComecoDe(n, outro)));
     return maximais.length === 1 && maximais[0] === alvo;
   }
-  function isSameCycleDriver(ciclo, frotaRow, motoristaNome, matricula, registroNomes) {
+  function isSameCycleDriver(ciclo, frotaRow, motoristaNome, matricula, registroNomes, turno) {
     if (!ciclo) return false;
+    if (!turnoCompativel(ciclo.turno, turno)) return false;
     const cicloMat = canonMatricula(ciclo.matricula);
     const mat = canonMatricula(matricula);
-    if (cicloMat && mat && cicloMat === mat) return true;
+    if (cicloMat && mat) return cicloMat === mat;
     const registro = [...(registroNomes || []), ciclo.motorista, frotaRow?.motorista_atual];
     return nomeCurtoLinkadoUnico(motoristaNome, ciclo.motorista, registro);
   }
 
-  function isFrotaOccupiedByOther(frotaRow, motoristaNome, matricula) {
+  function isFrotaOccupiedByOther(frotaRow, motoristaNome, matricula, turno) {
     if (!frotaRow) return false;
     const status = String(frotaRow.status || 'AGUARDANDO_TURNO').trim().toUpperCase();
     if (status === 'AGUARDANDO_TURNO' || status === 'MANUTENCAO') return false;
     const hasHolder = Boolean(String(frotaRow.motorista_atual || '').trim() || String(frotaRow.matricula_atual || '').trim());
     if (!hasHolder) return false;
-    return !isSameDriverRecord(frotaRow, motoristaNome, matricula);
+    return !isSameDriverRecord(frotaRow, motoristaNome, matricula, turno);
   }
 
   async function assertShiftOpenForOperator(session, targetShift, checkRemote = true) {
@@ -2479,7 +2492,7 @@ const DB = (() => {
         const titularNovo = String(body.motorista_atual || '').trim();
         if (titularGravado && titularNovo
           && canonNomeMotorista(titularGravado) !== canonNomeMotorista(titularNovo)
-          && (isSameDriverRecord(base, titularNovo, body.matricula_atual)
+          && (isSameDriverRecord(base, titularNovo, body.matricula_atual, body.turno_atual || base.turno_atual)
             || nomeEhComecoDe(titularNovo, titularGravado)
             || nomeEhComecoDe(titularGravado, titularNovo))) {
           body.motorista_atual = titularGravado.toUpperCase();
@@ -2609,7 +2622,9 @@ const DB = (() => {
       // turno. Homonimo completo diferente continua bloqueado.
       const souTitularFrota = async (row, motoristaNome, matriculaNome, turnoRef) => {
         if (!row) return false;
-        if (isSameDriverRecord(row, motoristaNome, matriculaNome)) return true;
+        if (!turnoCompativel(row.turno_atual, turnoRef)) return false;
+        if (isSameDriverRecord(row, motoristaNome, matriculaNome, turnoRef)) return true;
+        if (canonMatricula(row.matricula_atual) && canonMatricula(matriculaNome)) return false;
         if (!nomeEhComecoDe(motoristaNome, row.motorista_atual)
           && !nomeEhComecoDe(row.motorista_atual, motoristaNome)) return false;
         const turnoAlvo = turnoRef || row.turno_atual;
@@ -2663,7 +2678,7 @@ const DB = (() => {
             'FORBIDDEN'
           );
         }
-        if (isFrotaOccupiedByOther(current, motorista, matricula)
+        if (isFrotaOccupiedByOther(current, motorista, matricula, turno)
           && !await souTitularFrota(current, motorista, matricula, turno)) {
           throw apiError(
             `Frota bloqueada! Em condução por ${current.motorista_atual} (${current.turno_atual || 'outro turno'}). Aguarde a passagem de turno.`,
@@ -3357,7 +3372,7 @@ const DB = (() => {
           if (ehCargaPassagem(current) || ehCargaHerdada(current)) {
             throw apiError('Frota carregada aguardando descarga: conclua a descarga/passagem antes de sinalizar manutenção, para não perder a carga herdada.', 'FORBIDDEN');
           }
-          if (isFrotaOccupiedByOther(current, motorista, matricula) && !isGestao) {
+          if (isFrotaOccupiedByOther(current, motorista, matricula, session.Turno_Vinculado) && !isGestao) {
             throw apiError(`A frota ${frota} está em condução por ${current.motorista_atual}.`, 'FORBIDDEN');
           }
         } else {
@@ -3722,10 +3737,10 @@ const DB = (() => {
         const cargaHerdadaAvanco = ehCargaHerdada(current)
           && String(current.viagem_atual_id || '') === idViagem;
         if (!cargaHerdadaAvanco
-          && !isSameCycleDriver(ciclo, current, motorista, matricula, registroNomes)) {
+          && !isSameCycleDriver(ciclo, current, motorista, matricula, registroNomes, turno)) {
           throw apiError('Esta viagem pertence a outro motorista.', 'FORBIDDEN');
         }
-        const souTitularAtual = isSameDriverRecord(current, motorista, matricula)
+        const souTitularAtual = isSameDriverRecord(current, motorista, matricula, turno)
           || nomeCurtoLinkadoUnico(motorista, current.motorista_atual,
             [...registroNomes, ciclo.motorista, current.motorista_atual]);
         if (!souTitularAtual) {
@@ -4298,9 +4313,12 @@ const DB = (() => {
             throw apiError('Evento de passagem sem turno válido (A, B ou C).', 'INVALID_INPUT');
           }
           assertGestaoDoTurno(turnoEvento);
-          const titularAtual = isSameDriverRecord(current, motoristaEvento, matriculaEvento);
+          const titularAtual = isSameDriverRecord(current, motoristaEvento, matriculaEvento, turnoEvento);
           const titularAnterior = Boolean(canonNomeMotorista(current.ultimo_motorista))
-            && canonNomeMotorista(current.ultimo_motorista) === canonNomeMotorista(motoristaEvento);
+            && canonNomeMotorista(current.ultimo_motorista) === canonNomeMotorista(motoristaEvento)
+            && turnoCompativel(current.ultimo_turno || current.turno_atual, turnoEvento)
+            && (!canonMatricula(current.matricula_atual)
+              || canonMatricula(current.matricula_atual) === canonMatricula(matriculaEvento));
           if (!titularAtual && !titularAnterior) {
             throw apiError('Evento de passagem não corresponde ao titular da frota.', 'FORBIDDEN');
           }
@@ -6413,6 +6431,26 @@ const DB = (() => {
         setQueue(queue);
         return;
       }
+    }
+    // Etapa de frota repetida offline (mesma acao/etapa/frota/
+    // motorista/turno) nao entra de novo: o toque repetido com a
+    // tela parada gerava VG novo e duplicava na sincronizacao.
+    const etapaFrota = ['assumir_frota', 'sair_entrega_frota', 'iniciar_carregamento_frota',
+      'avancar_etapa_frota', 'concluir_descarga_herdada', 'passar_turno_frota'];
+    if (etapaFrota.includes(queueItem.action)) {
+      // So a repeticao CONSECUTIVA (ultima etapa da frota na fila):
+      // sequencia offline legitima concluir->sair->concluir passa.
+      const daFrota = queue.filter((item) => !item._queueError
+        && etapaFrota.includes(item.action)
+        && String(item.frota || '') === String(queueItem.frota || '')
+        && String(item._queuedBy || '') === String(queueItem._queuedBy || ''));
+      const ultima = daFrota[daFrota.length - 1];
+      const repetido = Boolean(ultima
+        && ultima.action === queueItem.action
+        && String(ultima.etapa || '') === String(queueItem.etapa || '')
+        && turnKey(ultima.turno || ultima._queuedSession?.Turno_Vinculado)
+          === turnKey(queueItem.turno || queueItem._queuedSession?.Turno_Vinculado));
+      if (repetido) return;
     }
     queue.push(queueItem);
     setQueue(queue);

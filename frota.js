@@ -819,11 +819,21 @@ const Frota = (() => {
     return String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
       .trim().toUpperCase().replace(/\s+/g, ' ');
   }
+  // Trava motorista = matricula + turno (espelho do db.js): nome
+  // igual nao libera homonimo com matricula diferente, e frota de
+  // outro turno nao e do motorista. Legado sem matricula: nome
+  // completo igual no mesmo turno.
   function isSameDriver(frotaObj, session = state.session) {
     if (!frotaObj || !session) return false;
+    const turnoFrota = normTurn(frotaObj.turno_atual);
+    const turnoSessao = normTurn(session.Turno_Vinculado || session.Turno);
+    if (['Turno A', 'Turno B', 'Turno C'].includes(turnoFrota)
+      && ['Turno A', 'Turno B', 'Turno C'].includes(turnoSessao)
+      && turnoFrota !== turnoSessao) return false;
     const mat = canonMatriculaFrota(session.Matricula);
     const nome = canonNomeFrota(session.Nome);
-    if (mat && frotaObj.matricula_atual && canonMatriculaFrota(frotaObj.matricula_atual) === mat) return true;
+    const rowMat = canonMatriculaFrota(frotaObj.matricula_atual);
+    if (mat && rowMat) return mat === rowMat;
     if (nome && frotaObj.motorista_atual && canonNomeFrota(frotaObj.motorista_atual) === nome) return true;
     return false;
   }
@@ -1359,6 +1369,24 @@ const Frota = (() => {
 
   async function runAction(payload, successMsg, options = {}) {
     if (state.busy) return;
+    // Pendente offline da mesma etapa/frota: nao enfileira de novo
+    // (tela nao avancou sem internet e o toque repetido duplicava).
+    const etapaPendente = ['assumir_frota', 'sair_entrega_frota', 'iniciar_carregamento_frota',
+      'avancar_etapa_frota', 'concluir_descarga_herdada', 'passar_turno_frota'];
+    if (etapaPendente.includes(payload.action)) {
+      const pendentesFrota = (DB.getQueue() || []).filter((q) => !q._queueError
+        && etapaPendente.includes(q.action)
+        && String(q.frota || '') === String(payload.frota || '')
+        && String(q._queuedBy || '') === String(state.session?.Matricula || ''));
+      const ultimaPendente = pendentesFrota[pendentesFrota.length - 1];
+      const jaPendente = Boolean(ultimaPendente
+        && ultimaPendente.action === payload.action
+        && String(ultimaPendente.etapa || '') === String(payload.etapa || ''));
+      if (jaPendente) {
+        toast('Aguardando sincronizar: essa etapa já está na fila offline.');
+        return;
+      }
+    }
     state.busy = true;
     render();
     try {
