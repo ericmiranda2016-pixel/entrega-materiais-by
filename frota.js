@@ -535,6 +535,22 @@ const Frota = (() => {
     );
   }
 
+  // CARREGANDO inferido (Eric 16/12): lancamento do operador sem
+  // SAIR do motorista. So leitura (Util.carregandoInferidoPorFrota):
+  // nao grava status/ciclo, nao trava e nao muda contagem/lead.
+  function carregandoInferidoMap(frotas, opts) {
+    try {
+      const apontamentos = (typeof DB !== 'undefined' && DB.getCachedApontamentos)
+        ? DB.getCachedApontamentos() : [];
+      return window.Util.carregandoInferidoPorFrota(
+        frotas || state.frotasPatio || [], apontamentos, state.ciclosViagens || [], opts || {});
+    } catch (_) { return {}; }
+  }
+  function carregandoInferidoDe(frotaObj) {
+    if (!frotaObj) return null;
+    return carregandoInferidoMap([frotaObj])[String(frotaObj.frota || '').toUpperCase()] || null;
+  }
+
   function orfaosSaneamentoHtml(orfaos) {
     if (!orfaos || !orfaos.length) return '';
     const lista = orfaos.slice(0, 4)
@@ -1603,9 +1619,18 @@ const Frota = (() => {
           </div>
         </article>`;
     } else {
-      const st = STATUS_META[currentFrota.status] || STATUS_META.DISPONIVEL;
-      const elapsed = formatElapsed(currentFrota.etapa_inicio);
       const cargaHerdada = cargaHerdadaInfo(currentFrota);
+      // CARREGANDO inferido: selo/relogio do lancamento do operador
+      // enquanto o motorista nao sai (status gravado segue
+      // DISPONIVEL/RETORNANDO, sem trava).
+      const carregandoInferido = (!cargaHerdada && !state.modoApoio)
+        ? carregandoInferidoDe(currentFrota) : null;
+      const stBase = STATUS_META[currentFrota.status] || STATUS_META.DISPONIVEL;
+      const st = (carregandoInferido && currentFrota.status === 'DISPONIVEL')
+        ? { ...STATUS_META.CARREGANDO, label: 'CARREGANDO · LANÇADO' } : stBase;
+      const elapsed = formatElapsed(
+        (carregandoInferido && currentFrota.status === 'DISPONIVEL')
+          ? carregandoInferido.desdeIso : currentFrota.etapa_inicio);
       const tripLocked = hasOpenTrip(currentFrota) && !cargaHerdada;
 
       let stepActionBlock = '';
@@ -1621,9 +1646,11 @@ const Frota = (() => {
               ${iconSvg('package', 18)} SAIR DO APOIO · VOLTAR ÀS ENTREGAS
             </button>
           </div>`;
-      } else if (currentFrota.status === 'DISPONIVEL') {
+      } else if (['DISPONIVEL', 'RETORNANDO'].includes(currentFrota.status) && !cargaHerdada) {
         // 3 toques (Eric 16/12): SAIR -> CHEGUEI ESPERA/DESCARGA
-        // -> CONCLUIR (disponível). Sem iniciar carregamento.
+        // -> CONCLUIR (retornando) -> CHEGUEI NA BASE (secundario)
+        // ou SAIR direto para a proxima entrega. Sem iniciar
+        // carregamento: CARREGANDO e inferido do lancamento.
         if (!state.selectedLocal) state.selectedLocal = currentFrota.local_atual;
         const destOptions = getAvailableLocations([state.selectedDestino]).filter((l) => l !== state.selectedLocal);
         if (state.selectedDestino !== CUSTOM_LOCAL_VALUE && !destOptions.includes(state.selectedDestino)) {
@@ -1642,7 +1669,14 @@ const Frota = (() => {
           : state.selectedDestino2;
         stepActionBlock = `
           <div class="u-002535c2">
-            ${state.showPostDeliveryChoice ? `
+            ${currentFrota.status === 'RETORNANDO' ? `
+            <div class="u-8cc0e684">${iconSvg('refresh-cw', 16)} <strong>Retornando para ${esc(currentFrota.destino || 'Tenda 10')}</strong> — relógio do retorno correndo. Chegou na base, toque abaixo; se já tiver próxima entrega, saia direto sem voltar.</div>
+            <button type="button" id="btnFrotaConcluirRetorno" class="button u-6b45df93" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('circle-check', 18)} CHEGUEI NA BASE (${esc(currentFrota.destino || 'Tenda 10')}) · FICAR DISPONÍVEL
+            </button>` : ''}
+            ${carregandoInferido ? `
+            <div class="u-8cc0e684">${iconSvg('package', 16)} <strong>Viagem lançada pelo operador às ${esc(formatTimeHM(carregandoInferido.desdeIso))}</strong>${carregandoInferido.paletes ? ` · ${carregandoInferido.paletes} paletes` : ''}${carregandoInferido.lotes.length ? ` · ${esc(carregandoInferido.lotes.join(', '))}` : ''} — você está <strong>CARREGANDO</strong> há <strong data-frota-timer="${esc(carregandoInferido.desdeIso)}">${formatElapsed(carregandoInferido.desdeIso)}</strong>. Toque SAIR quando sair.</div>` : ''}
+            ${state.showPostDeliveryChoice && currentFrota.status === 'DISPONIVEL' ? `
             <div class="u-8cc0e684">${iconSvg('circle-check', 16)} <strong>Entrega concluída em ${esc(currentFrota.local_atual)} — você está disponível.</strong> Saia para a próxima ou retorne vazio.</div>
             <label class="field u-a7409f75">
               <span>Se for retornar vazio, para qual base?</span>
@@ -1729,7 +1763,7 @@ const Frota = (() => {
               ${iconSvg('map-pin', 20)} CHEGUEI · ESPERA/DESCARGA (${esc(currentFrota.destino)})
             </button>
             <button type="button" id="btnFrotaConcluirSemChegada" class="button u-6b45df93" ${state.busy ? 'disabled' : ''}>
-              ${iconSvg('circle-check', 18)} ${dupla ? 'CONCLUIR ENTREGA 1 SEM CHEGUEI · SEGUIR ENTREGA 2' : 'CONCLUIR ENTREGA SEM CHEGUEI · FICAR DISPONÍVEL'}
+              ${iconSvg('circle-check', 18)} ${dupla ? 'CONCLUIR ENTREGA 1 SEM CHEGUEI · SEGUIR ENTREGA 2' : 'CONCLUIR ENTREGA SEM CHEGUEI · RETORNAR'}
             </button>
           </div>`;
       } else if (currentFrota.status === 'DESCARREGANDO' && cargaHerdada) {
@@ -1748,15 +1782,15 @@ const Frota = (() => {
             ${dupla ? `<div class="u-8cc0e684">${iconSvg('route', 16)} <strong>Entrega 1 de 2</strong> · ao finalizar, a <strong>entrega 2 (${esc(dupla.destino2)}) inicia sozinha</strong>, sem retorno nem novo carregamento.</div>` : ''}
             ${ehEntrega2 ? `<div class="u-8cc0e684">${iconSvg('route', 16)} <strong>Entrega 2 de 2</strong> · ao finalizar, escolha retornar ou novo carregamento.</div>` : ''}
             <button type="button" id="btnFrotaFinalizarEntrega" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
-              ${iconSvg('circle-check', 20)} ${dupla ? `CONCLUIR ENTREGA 1 · SEGUIR ENTREGA 2` : 'CONCLUIR ENTREGA · FICAR DISPONÍVEL'}
+              ${iconSvg('circle-check', 20)} ${dupla ? `CONCLUIR ENTREGA 1 · SEGUIR ENTREGA 2` : 'CONCLUIR ENTREGA · RETORNAR'}
             </button>
           </div>`;
       } else if (currentFrota.status === 'RETORNANDO') {
         stepActionBlock = `
           <div class="u-002535c2">
             ${cargaHerdada ? `<div class="u-8cc0e684">${iconSvg('package', 16)} Retorno da descarga herdada — sem viagem nova.</div>` : ''}
-            <button type="button" id="${cargaHerdada ? 'btnConcluirRetornoHerdado' : 'btnFrotaConcluirRetorno'}" class="button button-primary u-6b45df93" ${state.busy ? 'disabled' : ''}>
-              ${iconSvg('circle-check', 20)} CHEGUEI NA BASE (${esc(currentFrota.destino || 'Tenda 10')}) · FICAR DISPONÍVEL
+            <button type="button" id="${cargaHerdada ? 'btnConcluirRetornoHerdado' : 'btnFrotaConcluirRetorno'}" class="button u-6b45df93" ${state.busy ? 'disabled' : ''}>
+              ${iconSvg('circle-check', 18)} CHEGUEI NA BASE (${esc(currentFrota.destino || 'Tenda 10')}) · FICAR DISPONÍVEL
             </button>
           </div>`;
       }
@@ -1780,7 +1814,7 @@ const Frota = (() => {
               <span style="display:inline-block;padding:4px 10px;border-radius:6px;font-size:.78rem;font-weight:600;background:${st.bg};color:${st.color}">
                 ${iconSvg(st.icon, 14)} ${st.label}
               </span>
-              <div class="u-05377174" data-frota-timer="${esc(currentFrota.etapa_inicio)}">${elapsed}</div>
+              <div class="u-05377174" data-frota-timer="${esc((carregandoInferido && currentFrota.status === 'DISPONIVEL') ? carregandoInferido.desdeIso : currentFrota.etapa_inicio)}">${elapsed}</div>
             </div>
           </div>
 
@@ -2058,7 +2092,7 @@ const Frota = (() => {
     });
 
     document.getElementById('btnFrotaSairDireto')?.addEventListener('click', () => {
-      if (!currentFrota || currentFrota.status !== 'DISPONIVEL') return;
+      if (!currentFrota || !['DISPONIVEL', 'RETORNANDO'].includes(currentFrota.status)) return;
       const s = state.session;
       const origem = resolveLocationValue('frotaOrigemSelect', 'frotaOrigemCustom', currentFrota.local_atual);
       const destino = resolveLocationValue('frotaDestinoSelect', 'frotaDestinoCustom', state.selectedDestino);
@@ -2084,6 +2118,7 @@ const Frota = (() => {
         } catch (_) {}
       }
       state.showPostDeliveryChoice = false;
+      const carregandoInferido = carregandoInferidoDe(currentFrota);
       runAction({
         action: 'sair_entrega_frota',
         id_viagem: idViagem,
@@ -2091,6 +2126,12 @@ const Frota = (() => {
         frota: currentFrota.frota,
         origem,
         destino,
+        ...(carregandoInferido ? {
+          carregamento_desde: carregandoInferido.desdeIso,
+          lancamento_id: carregandoInferido.idViagemLancamento
+        } : {}),
+        ...(currentFrota.status === 'RETORNANDO'
+          ? { retorno_anterior_id: currentFrota.viagem_atual_id || '' } : {}),
         ...(destino2 ? { duas_entregas: true, destino2 } : {}),
         motorista: s.Nome,
         matricula: s.Matricula,
@@ -2218,7 +2259,20 @@ const Frota = (() => {
       // Entrega 1 de 2: nada de escolha pós-entrega — a entrega 2
       // inicia sozinha no mesmo toque (camada de dados ativa o
       // ciclo aguardando e aponta a frota para ele).
-      state.showPostDeliveryChoice = !dupla;
+      state.showPostDeliveryChoice = false;
+      // CONCLUIR ja entra RETORNANDO para a origem da viagem
+      // (relogio do retorno desde o fim da entrega). CHEGUEI NA
+      // BASE e secundario; SAIR para a proxima entrega continua
+      // liberado direto do retorno, sem travar.
+      const cicloAtual = (state.ciclosViagens || [])
+        .find((c) => c.id_viagem === currentFrota.viagem_atual_id);
+      // Entrega 2: origem do ciclo E2 e o destino da entrega 1;
+      // retorno e para a origem da viagem base.
+      const cicloBase = String(currentFrota.viagem_atual_id || '').endsWith('-E2')
+        ? (state.ciclosViagens || []).find((c) =>
+            c.id_viagem === String(currentFrota.viagem_atual_id).slice(0, -3))
+        : null;
+      const retornoPara = dupla ? '' : (cicloBase?.origem || cicloAtual?.origem || 'Tenda 10');
       if (!dupla) {
         state.duasEntregas = false;
         try { localStorage.removeItem('byd_dupla_entrega'); } catch (_) {}
@@ -2230,11 +2284,11 @@ const Frota = (() => {
         frota: currentFrota.frota,
         destino: currentFrota.destino || currentFrota.local_atual,
         local_atual: currentFrota.destino || currentFrota.local_atual,
-        retorno_para: '',
+        retorno_para: retornoPara,
         motorista: s.Nome,
         matricula: s.Matricula,
         turno: myTurn
-      }, dupla ? `Entrega 1 concluída! Entrega 2 para ${dupla.destino2}.` : 'Entrega concluída! Você está disponível.');
+      }, dupla ? `Entrega 1 concluída! Entrega 2 para ${dupla.destino2}.` : `Entrega concluída! Retornando para ${retornoPara}.`);
     };
     document.getElementById('btnFrotaFinalizarEntrega')?.addEventListener('click', concluirEntregaAtual);
     document.getElementById('btnFrotaConcluirSemChegada')?.addEventListener('click', concluirEntregaAtual);
@@ -2523,9 +2577,11 @@ const Frota = (() => {
 
     // Ordenação: em viagem primeiro (SLA do maior tempo para o
     // menor) -> paradas -> aguardando/manutenção.
+    const carregandoMap = carregandoInferidoMap(frotas, { dataRef: state.manageDate });
     const fleetCards = frotas.map((f) => ({
       frotaObj: f,
-      cycle: analyzeActiveFleetCycle(f)
+      cycle: analyzeActiveFleetCycle(f),
+      carregandoInferido: carregandoMap[String(f.frota || '').toUpperCase()] || null
     })).sort((a, b) => {
       if (a.cycle.isEmViagem !== b.cycle.isEmViagem) {
         return a.cycle.isEmViagem ? -1 : 1;
@@ -2543,8 +2599,12 @@ const Frota = (() => {
     const warnFrotas = fleetCards.filter((r) => r.cycle.isTrackedCycle && r.cycle.severity === 'WARN');
     const okActiveFrotas = fleetCards.filter((r) => r.cycle.isTrackedCycle && r.cycle.severity === 'OK');
 
-    // KPI fecha no total de frotas pela fonte unica.
+    // KPI fecha no total de frotas pela fonte unica. Carregando
+    // inferido e recorte visual dos disponiveis (nao entra em
+    // viagem nem muda a fonte unica).
     const estadoAtual = stats.estadoFrotas;
+    const carregandoInferidoCount = fleetCards
+      .filter((r) => r.carregandoInferido && r.frotaObj.status === 'DISPONIVEL').length;
 
     const shiftScopeLabel = (lock.isLocked && lock.lockedTurn)
       ? `${lock.lockedTurn} (Turno Vinculado)`
@@ -2717,7 +2777,7 @@ const Frota = (() => {
           <div class="kpi-head"><div class="kpi-label">Viagens · ${frotas.length} frotas</div><span class="kpi-tile">${iconSvg('truck', 16)}</span></div>
           <div class="kpi-value">${stats.completedCount} feitas · ${estadoAtual.emViagem} em viagem</div>
           <span class="kpi-chip ${estadoAtual.emViagem ? 'warn' : 'ok'}">${estadoAtual.emViagem ? 'Em viagem agora' : 'Nenhuma em viagem'}</span>
-          <div class="kpi-sub">${iconSvg('truck', 12)} ${estadoAtual.emViagem} em viagem · ${iconSvg('circle-check', 12)} ${estadoAtual.disponiveis} disponíveis · ${iconSvg('hourglass', 12)} ${estadoAtual.aguardando} aguardando · ${iconSvg('wrench', 12)} ${estadoAtual.manutencao} manut.${estadoAtual.outros ? ` · ${estadoAtual.outros} outra(s)` : ''}${estadoAtual.entregas2Aguardando ? ` · ${estadoAtual.entregas2Aguardando} entrega 2 aguardando` : ''}</div>
+          <div class="kpi-sub">${iconSvg('truck', 12)} ${estadoAtual.emViagem} em viagem${carregandoInferidoCount ? ` · ${iconSvg('package', 12)} ${carregandoInferidoCount} carregando (lançado)` : ''} · ${iconSvg('circle-check', 12)} ${Math.max(0, estadoAtual.disponiveis - carregandoInferidoCount)} disponíveis · ${iconSvg('hourglass', 12)} ${estadoAtual.aguardando} aguardando · ${iconSvg('wrench', 12)} ${estadoAtual.manutencao} manut.${estadoAtual.outros ? ` · ${estadoAtual.outros} outra(s)` : ''}${estadoAtual.entregas2Aguardando ? ` · ${estadoAtual.entregas2Aguardando} entrega 2 aguardando` : ''}</div>
         </article>
       </div>
 
@@ -2730,8 +2790,10 @@ const Frota = (() => {
         </div>
 
         <div class="u-d356fef0" id="fleetCardsGrid">
-          ${fleetCards.length ? fleetCards.map(({ frotaObj: f, cycle }) => {
-            const st = STATUS_META[f.status] || STATUS_META.AGUARDANDO_TURNO;
+          ${fleetCards.length ? fleetCards.map(({ frotaObj: f, cycle, carregandoInferido }) => {
+            const st = (carregandoInferido && f.status === 'DISPONIVEL')
+              ? { ...STATUS_META.CARREGANDO, label: 'CARREGANDO · LANÇADO' }
+              : (STATUS_META[f.status] || STATUS_META.AGUARDANDO_TURNO);
             const isWaiting = f.status === 'AGUARDANDO_TURNO';
             const isMaint = f.status === 'MANUTENCAO';
             const startedAt = formatTimeHM(f.etapa_inicio);
@@ -2806,7 +2868,10 @@ const Frota = (() => {
                 </div>
               </div>` : `
               <div class="u-eed0e3d9">
-                ${isWaiting
+                ${(carregandoInferido && f.status === 'DISPONIVEL')
+                  ? `<span>Viagem lançada pelo operador às <strong class="frota-time-value">${formatTimeHM(carregandoInferido.desdeIso)}</strong>${carregandoInferido.paletes ? ` · ${carregandoInferido.paletes} paletes` : ''} — carregando, aguardando SAIR</span>
+                     <strong class="u-cb83cd8e" data-frota-timer="${esc(carregandoInferido.desdeIso)}">${formatElapsed(carregandoInferido.desdeIso)}</strong>`
+                  : isWaiting
                   ? `<span>${startedAt ? `Estacionada às <strong class="frota-time-value">${startedAt}</strong>` : 'Aguardando início de turno'}</span>`
                   : `<span>Na etapa desde <strong class="frota-time-value">${startedAt || '--:--'}</strong></span>
                      <strong class="u-cb83cd8e" data-frota-timer="${esc(f.etapa_inicio)}">${formatElapsed(f.etapa_inicio)}</strong>`}

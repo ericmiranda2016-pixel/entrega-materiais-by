@@ -28,7 +28,7 @@ const DB = (() => {
   // Motorista precisa das viagens lancadas pelo operador para meta/
   // ranking (regra 14/12: operador + correcoes + apoio), mas nao da
   // linha inteira: so os campos que o resumo consome.
-  const APONTAMENTOS_SELECT_MOTORISTA = 'id_apontamento,id_viagem,data_hora,data_ref,turno,motorista,frota,qtd_enviada,status,observacao_auditoria';
+  const APONTAMENTOS_SELECT_MOTORISTA = 'id_apontamento,id_viagem,data_hora,data_ref,turno,motorista,frota,nome_lote,qtd_enviada,status,observacao_auditoria';
   const OFFLINE_LOGIN_KEY = 'byd_offline_login_v1';
   // Item 5: evento consumível pela UI para qualquer falha definitiva
   // da fila offline (ver getQueueErrors/clearQueueErrors).
@@ -3559,9 +3559,14 @@ const DB = (() => {
 
       if (payload.action === 'sair_entrega_frota') {
         // Motorista 3 toques (Eric 16/12): SAIR direto do
-        // DISPONIVEL cria o ciclo ja em rota (inicio = saida,
-        // carregamento nao medido) sem exigir INICIAR
-        // CARREGAMENTO. Dupla cria E2 aguardando no mesmo toque.
+        // DISPONIVEL cria o ciclo ja em rota sem exigir INICIAR
+        // CARREGAMENTO. Se o operador ja lancou a viagem
+        // (CARREGANDO inferido), carregamento_desde fecha o
+        // carregamento lancamento->SAIR; sem lancamento, inicio =
+        // saida e carregamento fica nao medido. SAIR tambem vale
+        // direto do RETORNANDO (proxima entrega sem voltar a base):
+        // o retorno anterior fica sem fim_retorno = nao medido,
+        // nunca trava. Dupla cria E2 aguardando no mesmo toque.
         // Replay com mesmo id reconcilia frota/E2, nunca duplica.
         assertPermission(session, () => isMotorista, 'Apenas motorista pode sair para entrega.');
         const frota = assertTextoObrigatorio(payload.frota, 'A frota').toUpperCase();
@@ -3595,6 +3600,35 @@ const DB = (() => {
         }
         const statusAtual = String(current.status || '').toUpperCase();
         const viagemAtual = String(current.viagem_atual_id || '');
+        // Carregamento inferido: horario do lancamento do operador,
+        // validado em janela sã (nunca futuro, no maximo 12h antes
+        // da saida). Fora disso ignora e fica nao medido.
+        let carregamentoDesdeIso = '';
+        if (payload.carregamento_desde) {
+          const desdeMs = new Date(payload.carregamento_desde).getTime();
+          const saidaMs = new Date(nowIso).getTime();
+          if (Number.isFinite(desdeMs) && desdeMs <= saidaMs
+              && saidaMs - desdeMs <= 12 * 3600000) {
+            carregamentoDesdeIso = new Date(desdeMs).toISOString();
+          }
+        }
+        // Saida direta do retorno: exige ciclo anterior concluido
+        // desta frota/motorista, sem fim_retorno (retorno aberto).
+        const saindoDoRetorno = statusAtual === 'RETORNANDO' && Boolean(viagemAtual)
+          && viagemAtual !== idViagem;
+        if (saindoDoRetorno) {
+          const cicloAnterior = await fetchCicloViagem(viagemAtual);
+          const anteriorOk = cicloAnterior
+            && String(cicloAnterior.frota || '').toUpperCase() === frota
+            && canonMatricula(cicloAnterior.matricula) === canonMatricula(matricula)
+            && String(cicloAnterior.status || '').toUpperCase() === 'CONCLUIDA'
+            && Boolean(cicloAnterior.fim_entrega) && !cicloAnterior.fim_retorno;
+          if (!anteriorOk) {
+            throw apiError(
+              `A frota ${frota} está retornando em outra viagem. Avise a liderança.`,
+              'FORBIDDEN');
+          }
+        }
         let ciclo = await fetchCicloViagem(idViagem);
         if (ciclo) {
           const mesmo = String(ciclo.frota || '').toUpperCase() === frota
@@ -3605,13 +3639,14 @@ const DB = (() => {
             return { ok: true, id_viagem: idViagem, jaIniciada: true };
           }
           if (!((statusAtual === 'DISPONIVEL' && !viagemAtual)
+            || saindoDoRetorno
             || (statusAtual === 'EM_ROTA' && viagemAtual === idViagem))) {
             throw apiError(
               `A frota ${frota} não está disponível para retomar esta saída (status ${statusAtual}). Avise a liderança.`,
               'FORBIDDEN');
           }
         } else {
-          if (statusAtual !== 'DISPONIVEL' || viagemAtual) {
+          if (!((statusAtual === 'DISPONIVEL' && !viagemAtual) || saindoDoRetorno)) {
             throw apiError(
               `A frota ${frota} não está disponível para sair (status ${statusAtual}). Finalize a etapa atual antes.`,
               'FORBIDDEN');
@@ -3622,8 +3657,10 @@ const DB = (() => {
             body: {
               id_viagem: idViagem, data_ref: dataRef, turno, matricula, motorista,
               frota, origem, destino,
-              inicio_carregamento: nowIso, saida_rota: nowIso,
-              min_carregamento: null, status: 'EM_CURSO', atualizado_em: nowIso
+              inicio_carregamento: carregamentoDesdeIso || nowIso, saida_rota: nowIso,
+              min_carregamento: carregamentoDesdeIso
+                ? diffMinutes(carregamentoDesdeIso, nowIso) : null,
+              status: 'EM_CURSO', atualizado_em: nowIso
             }
           });
           ciclo = await fetchCicloViagem(idViagem);

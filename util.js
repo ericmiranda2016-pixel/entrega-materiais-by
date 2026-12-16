@@ -3967,6 +3967,112 @@
     };
   }
 
+
+  /* CARREGANDO inferido (Eric 16/12): operador lancou a viagem e
+     o motorista ainda nao tocou SAIR -> painel/motorista mostram
+     CARREGANDO com relogio desde o lancamento, SEM gravar status
+     nem ciclo (esquecimento nao trava; SAIR fecha o carregamento
+     com esse horario). Lancamento consumido nao ressuscita:
+     ciclo do mesmo motorista/frota que saiu depois do lancamento,
+     ou lancamento feito durante/depois de um ciclo ja concluido,
+     nao vira carregando da proxima viagem. Identidade: marcador
+     de matricula manda; legado sem marcador exige nome compativel
+     na mesma frota/turno. So leitura: contagem/lead intactos. */
+  function carregandoInferidoPorFrota(frotas, apontamentos, ciclos, opts) {
+    var opcoes = opts || {};
+    var agoraMs = Number.isFinite(Number(opcoes.nowMs)) ? Number(opcoes.nowMs) : Date.now();
+    var dataRefFiltro = String(opcoes.dataRef || '');
+    var resultado = {};
+    var ciclosLimpos = dedupeCiclos(ciclos || []);
+    // Agrupa itens do lancamento por ID_Viagem (mais cedo manda).
+    var porViagem = {};
+    dedupeApontamentos(apontamentos || []).forEach(function (r) {
+      if (!r || String(r.Status || r.status || '').toUpperCase() === 'ESTORNADO') return;
+      if (isCorrecaoConferencia(r) || isCorrecaoDuplaSemMaterial(r)) return;
+      var idViagem = String(r.ID_Viagem || r.id_viagem || r.ID_Apontamento || r.id_apontamento || '').trim();
+      var ms = parseTimeMs(r.DataHora || r.data_hora);
+      if (!idViagem || ms === null) return;
+      var atual = porViagem[idViagem];
+      if (!atual) {
+        atual = porViagem[idViagem] = {
+          idViagem: idViagem, desdeMs: ms, registro: r, paletes: 0, lotes: []
+        };
+      }
+      if (ms < atual.desdeMs) { atual.desdeMs = ms; atual.registro = r; }
+      atual.paletes += Number(r.Qtd_Enviada ?? r.qtd_enviada) || 0;
+      var lote = String(r.Nome_Lote || r.nome_lote || '').trim();
+      if (lote && atual.lotes.indexOf(lote) < 0) atual.lotes.push(lote);
+    });
+    var lancamentos = Object.values(porViagem);
+
+    (Array.isArray(frotas) ? frotas : []).forEach(function (f) {
+      var codigo = normFrota(f && f.frota);
+      var status = String((f && f.status) || '').trim().toUpperCase();
+      if (!codigo || resultado[codigo]) return;
+      if (status !== 'DISPONIVEL' && status !== 'RETORNANDO') return;
+      var matriculaFrota = String((f && f.matricula_atual) || '').trim();
+      var nomeFrota = String((f && f.motorista_atual) || '').trim();
+      var turnoFrota = normTurn(f && f.turno_atual);
+      if ((!matriculaFrota && !nomeFrota) || turnoFrota === 'ALL') return;
+
+      var candidatos = lancamentos.filter(function (l) {
+        var r = l.registro;
+        if (normFrota(r.Frota || r.frota) !== codigo) return false;
+        if (normTurn(r.Turno || r.turno) !== turnoFrota) return false;
+        var dataRef = dataOperacionalRegistro(r.Data_Ref || r.data_ref, r.Turno || r.turno, l.desdeMs);
+        if (dataRefFiltro && dataRef !== dataRefFiltro) return false;
+        if (l.desdeMs > agoraMs + 5 * 60000) return false;
+        if (agoraMs - l.desdeMs > 12 * 3600000) return false;
+        var marcador = parseMarcadorMotoristaId(r);
+        if (marcador && matriculaFrota) {
+          if (marcador.matricula !== matriculaFrota) return false;
+        } else if (!motoristaCompativelVinculo(r.Motorista || r.motorista, nomeFrota)) {
+          return false;
+        }
+        // Consumido por ciclo do mesmo motorista/frota/turno:
+        // saiu depois do lancamento, ou lancamento caiu dentro
+        // de um ciclo (inicio..fim+60min) ja existente.
+        var consumido = ciclosLimpos.some(function (c) {
+          if (normFrota(c.frota) !== codigo) return false;
+          if (normTurn(c.turno) !== turnoFrota) return false;
+          var matCiclo = String(c.matricula || '').trim();
+          var mesmoMotorista = (matCiclo && matriculaFrota)
+            ? matCiclo === matriculaFrota
+            : motoristaCompativelVinculo(c.motorista, nomeFrota);
+          if (!mesmoMotorista) return false;
+          var inicioMs = parseTimeMs(c.inicio_carregamento);
+          var saidaMs = parseTimeMs(c.saida_rota);
+          var fimMs = parseTimeMs(c.fim_entrega);
+          if (saidaMs !== null && saidaMs >= l.desdeMs - 60000) return true;
+          if (inicioMs !== null && fimMs !== null
+              && l.desdeMs >= inicioMs - 60000 && l.desdeMs <= fimMs + 3600000) return true;
+          return false;
+        });
+        return !consumido;
+      }).sort(function (a, b) { return a.desdeMs - b.desdeMs; });
+
+      if (!candidatos.length) return;
+      var primeiro = candidatos[0];
+      resultado[codigo] = {
+        frota: codigo,
+        statusInferido: 'CARREGANDO',
+        desdeMs: primeiro.desdeMs,
+        desdeIso: new Date(primeiro.desdeMs).toISOString(),
+        idViagemLancamento: primeiro.idViagem,
+        lancamentosPendentes: candidatos.length,
+        paletes: candidatos.reduce(function (soma, l) { return soma + l.paletes; }, 0),
+        lotes: candidatos.reduce(function (acc, l) {
+          l.lotes.forEach(function (lote) { if (acc.indexOf(lote) < 0) acc.push(lote); });
+          return acc;
+        }, []),
+        motorista: nomeFrota,
+        matricula: matriculaFrota,
+        turno: turnoFrota
+      };
+    });
+    return resultado;
+  }
+
   /* Fonte unica "em viagem x parada" (Eric 15/12 22:10): quem
      esta em processo e a FROTA, nao o ciclo solto. Em viagem =
      viagem_atual_id preenchida + status CARREGANDO, EM_ROTA,
@@ -4437,6 +4543,7 @@
     saldoSaidaComponente: saldoSaidaComponente,
     turnoOrigemHerdadoLote: turnoOrigemHerdadoLote,
     progressoEfetivoLote: progressoEfetivoLote,
+    carregandoInferidoPorFrota: carregandoInferidoPorFrota,
     resumoEstadoFrotas: resumoEstadoFrotas,
     resumoTemposMotoristas: resumoTemposMotoristas
   };
