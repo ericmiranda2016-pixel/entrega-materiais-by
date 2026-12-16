@@ -1256,37 +1256,61 @@ const Frota = (() => {
       };
     };
 
+    const semearMotoristaRanking = (identidade, driverShift) => {
+      if (!identidade || !identidade.nome || !identidade.chave) return;
+      if (byDriver.has(identidade.chave)) return;
+      byDriver.set(identidade.chave, {
+        motorista: identidade.nome,
+        matricula: identidade.matricula || '',
+        chave: identidade.chave,
+        meta: getMetaForShift(driverShift),
+        concluidas: 0,
+        emCurso: 0,
+        totalMin: 0,
+        carregMin: 0,
+        transitoMin: 0,
+        descargaMin: 0,
+        retornoMin: 0,
+        retornoCount: 0,
+        ocorrencias: 0,
+        atrasos50: 0
+      });
+    };
+
     (state.resources || []).forEach((r) => {
       if (String(r.Tipo || '').toUpperCase() !== 'MOTORISTA') return;
       if (String(r.Ativo || 'SIM').toUpperCase() !== 'SIM') return;
       const rTurn = normTurn(r.Turno_Vinculado);
       if (effectiveShift !== 'ALL' && rTurn !== 'ALL' && rTurn !== effectiveShift) return;
       const identidadeRecurso = chaveMotorista(r.Nome);
-      const name = identidadeRecurso.nome;
-      // Recurso nao tem matricula: se o nome ja tem matricula(s)
-      // conhecidas, a linha nasce do resumo/ciclo pela matricula —
-      // semear pelo nome criaria linha fantasma 0/6 do homonimo.
-      const nomeComMatricula = matriculasPorNome.has(name);
-      if (name && !nomeComMatricula && !byDriver.has(identidadeRecurso.chave)) {
-        const driverShift = rTurn !== 'ALL' ? rTurn : effectiveShift;
-        byDriver.set(identidadeRecurso.chave, {
-          motorista: name,
-          matricula: '',
-          chave: identidadeRecurso.chave,
-          meta: getMetaForShift(driverShift),
-          concluidas: 0,
-          emCurso: 0,
-          totalMin: 0,
-          carregMin: 0,
-          transitoMin: 0,
-          descargaMin: 0,
-          retornoMin: 0,
-          retornoCount: 0,
-          ocorrencias: 0,
-          atrasos50: 0
-        });
-      }
+      const candidatas = matriculasPorNome.get(identidadeRecurso.nome);
+      // Recurso nao tem matricula. Com UMA matricula conhecida
+      // (ex.: motorista DISPONIVEL no patio, ainda sem lancamento
+      // nem ciclo), semeia 0/meta ja nessa chave: resumo/ciclo
+      // depois caem na mesma linha, sem duplicar. Com duas ou
+      // mais, o recurso e ambiguo e nao semeia pelo nome (linha
+      // fantasma do homonimo); quem esta disponivel entra abaixo
+      // pela propria matricula do patio.
+      if (candidatas && candidatas.size > 1) return;
+      const driverShift = rTurn !== 'ALL' ? rTurn : effectiveShift;
+      semearMotoristaRanking(identidadeRecurso, driverShift);
     });
+
+    // Disponivel no patio sem lancamento/ciclo tambem aparece no
+    // Desempenho Individual (0/meta), chaveado pela matricula da
+    // frota assumida — mesma fonte/filtro de data e turno do
+    // relatorio. Se a linha ja nasceu do recurso/resumo/ciclo,
+    // a chave e a mesma e nada duplica.
+    try {
+      window.Util.motoristasDisponiveisRelatorio(state.frotasPatio || [], {
+        targetDate, targetShift: effectiveShift
+      }).forEach((disp) => {
+        semearMotoristaRanking(
+          chaveMotorista(disp.nome, disp.frota, disp.matricula),
+          disp.turno || effectiveShift
+        );
+      });
+    } catch (_) {}
 
     valid.forEach((c) => {
       const identidadeCiclo = chaveMotorista(c.motorista, c.frota, c.matricula);
