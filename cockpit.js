@@ -2692,7 +2692,17 @@ const Cockpit = (() => {
     complementoState.atualizadoEm = '';
     try {
       const saved = JSON.parse(localStorage.getItem(COMPLEMENTO_STORAGE_KEY) || '{}');
-      const entry = saved && saved[key];
+      let entry = saved && saved[key];
+      if ((!entry || !entry.texto) && saved) {
+        // Filtro de turno pode voltar diferente ao reabrir o app
+        // (ex.: escreveu em Turno B, reabriu em Geral): recupera o
+        // rascunho mais recente da mesma data em vez de mostrar vazio.
+        const data = key.split('|')[0];
+        entry = Object.keys(saved)
+          .filter((k) => k.split('|')[0] === data && saved[k] && saved[k].texto)
+          .sort((a, b) => String(saved[b].atualizadoEm || '').localeCompare(String(saved[a].atualizadoEm || '')))
+          .map((k) => saved[k])[0];
+      }
       if (entry && entry.texto) {
         complementoState.texto = String(entry.texto);
         complementoState.autor = String(entry.autor || '');
@@ -2720,6 +2730,27 @@ const Cockpit = (() => {
       };
       localStorage.setItem(COMPLEMENTO_STORAGE_KEY, JSON.stringify(saved));
     } catch (_) {}
+  }
+
+  // Grava o que esta no campo agora, mesmo se o evento input nao
+  // tiver disparado (trocar de app, fechar a tela, iOS matando a
+  // pagina). Ligado uma vez: visibilitychange/pagehide/blur.
+  let complementoFlushBound = false;
+  function flushComplemento() {
+    const input = el('cockpitComplementoInput');
+    if (input && complementoState.key && input.value !== complementoState.texto) {
+      complementoState.texto = input.value;
+      complementoState.atualizadoEm = new Date().toISOString();
+    }
+    if (complementoState.key) saveComplemento();
+  }
+  function bindComplementoFlush() {
+    if (complementoFlushBound) return;
+    complementoFlushBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushComplemento();
+    });
+    window.addEventListener('pagehide', flushComplemento);
   }
 
   function ensureComplementoCard() {
@@ -2799,6 +2830,8 @@ const Cockpit = (() => {
       insertFrasePronta(Number(fraseSelect.value));
     });
 
+    bindComplementoFlush();
+    card.querySelector('#cockpitComplementoInput')?.addEventListener('blur', flushComplemento);
     card.querySelector('#cockpitComplementoInput')?.addEventListener('input', (e) => {
       const session = (typeof DB !== 'undefined' && typeof DB.getSession === 'function')
         ? DB.getSession() : null;

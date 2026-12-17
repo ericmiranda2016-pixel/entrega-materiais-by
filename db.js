@@ -76,7 +76,11 @@ const DB = (() => {
     MOTORISTA_EVENTOS_CACHE_KEY, AVARIAS_CACHE_KEY,
     'byd_operator', 'byd_shift', 'byd_selected_lot_v1',
     'byd_trip_draft_v1', 'byd_ui_governance_v1',
-    'byd_relatorio_complemento_v1', 'byd_estoque_handover_v1',
+    // 'byd_relatorio_complemento_v1' fica fora de proposito: o rascunho
+    // das observacoes do turno nao pode sumir ao reabrir o app com
+    // identidade de sessao diferente (Eric 16/12/2026). O cartao so
+    // aparece para lideranca/suporte/admin (canCloseShift).
+    'byd_estoque_handover_v1',
     'byd_dupla_entrega', 'byd_modo_apoio'
   ];
 
