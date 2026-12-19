@@ -3199,7 +3199,9 @@
   // Código limpo: maiúsculas, sem "LOTE", sem repetir o modelo
   // (com ou sem variação), separadores viram espaço, letra+número
   // colados ganham espaço ("HBL30" -> "HBL 30"). Zeros à esquerda
-  // do código são preservados ("01" continua "01").
+  // da parte numérica são removidos ("036" -> "36", "HBL 030" ->
+  // "HBL 30"): mesmo modelo + mesma numeração é o mesmo lote,
+  // com ou sem zero digitado (Eric 18/12/2026).
   function normalizarCodigoLote(modelo, nome) {
     var base = normalizarModeloBase(modelo);
     var variante = varianteModelo(modelo);
@@ -3238,7 +3240,12 @@
     }
     texto = texto.replace(/\s+/g, '').trim();
     if (variante && texto.indexOf(variante) !== 0) texto = variante + texto;
-    // "HBL30" -> "HBL 30"; "540"/"01" ficam como estão.
+    // Remove zeros à esquerda de cada trecho numérico, mantendo
+    // ao menos um dígito: "036" -> "36", "01" -> "1", "00" -> "0",
+    // "HBL030" -> "HBL30". Sem isso, "SA6 36" e "SA6 036" geravam
+    // chaves diferentes e o mesmo lote nascia duplicado.
+    texto = texto.replace(/(^|[A-Z])0+(\d)/g, '$1$2');
+    // "HBL30" -> "HBL 30"; "540" fica como está.
     return texto.replace(/([A-Z])(\d)/g, '$1 $2').replace(/\s+/g, ' ').trim();
   }
   function normalizarLote(modelo, nome) {
