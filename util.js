@@ -3866,6 +3866,46 @@
     return { lista: filtrada, removido: filtrada.length !== atual.length };
   }
 
+  /* Passagem de turno (Eric 21/12/2026): lote comecado num turno
+     e finalizado pelo proximo conta para quem finalizou. O
+     fechamento do lote e o registro de finalizar lote; sem ele,
+     vale a ULTIMA finalizacao de material (quem fechou o ultimo
+     componente). finalizadoNoTurnoData responde se houve alguma
+     finalizacao (lote ou material) daquele turno naquela data
+     operacional — e o que faz o lote herdado aparecer no
+     Cockpit/PNG de quem finalizou mesmo sem lancamento dele. */
+  function fechamentoLote(lotesFinalizados, materiaisFinalizados, modelo, nome) {
+    var chave = chaveLote(modelo, nome);
+    if (!chave) return null;
+    var lote = normalizarLotesFinalizados(lotesFinalizados).find(function (f) {
+      return chaveLote(f.modelo, f.nome) === chave;
+    });
+    if (lote) return { turno: lote.turno, em: lote.finalizadoEm, tipo: 'lote' };
+    var mats = normalizarMateriaisFinalizados(materiaisFinalizados).filter(function (f) {
+      return chaveLote(f.modelo, f.nome) === chave;
+    });
+    if (!mats.length) return null;
+    var ultimo = mats.reduce(function (a, b) {
+      return String(b.finalizadoEm || '') > String(a.finalizadoEm || '') ? b : a;
+    });
+    return { turno: ultimo.turno, em: ultimo.finalizadoEm, tipo: 'material' };
+  }
+  function finalizadoNoTurnoData(lotesFinalizados, materiaisFinalizados, modelo, nome, turno, data) {
+    var chave = chaveLote(modelo, nome);
+    var turnoAlvo = normTurn(turno);
+    if (!chave || !turnoAlvo || turnoAlvo === 'ALL') return false;
+    var registros = normalizarLotesFinalizados(lotesFinalizados)
+      .concat(normalizarMateriaisFinalizados(materiaisFinalizados))
+      .filter(function (f) { return chaveLote(f.modelo, f.nome) === chave; });
+    return registros.some(function (f) {
+      if (normTurn(f.turno) !== turnoAlvo) return false;
+      if (!data) return true;
+      var quando = new Date(f.finalizadoEm || '');
+      if (Number.isNaN(quando.getTime())) return false;
+      return operationalDate(f.turno, quando, 9) === data;
+    });
+  }
+
   /* Origem herdada do lote (Eric 15/12 18:21): vale a ORIGEM, nao
      a ultima movimentacao. Lote do turno anterior que o turno
      atual ja movimentou continua herdado — olhar so a ultima
@@ -4547,6 +4587,8 @@
     materialEstaFinalizado: materialEstaFinalizado,
     mesclarMaterialFinalizado: mesclarMaterialFinalizado,
     removerMaterialFinalizado: removerMaterialFinalizado,
+    fechamentoLote: fechamentoLote,
+    finalizadoNoTurnoData: finalizadoNoTurnoData,
     saldoSaidaComponente: saldoSaidaComponente,
     turnoOrigemHerdadoLote: turnoOrigemHerdadoLote,
     progressoEfetivoLote: progressoEfetivoLote,

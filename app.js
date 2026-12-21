@@ -1974,19 +1974,35 @@
 
     // Lote herdado pendente aparece no Cockpit do turno seguinte
     // (pacote 4): escopo é pendência/atividade, não turno criador.
-    // Concluído/finalizado de outro turno continua fora.
+    // Passagem de turno (Eric 21/12/2026): lote herdado que ESTE
+    // turno finalizou (lote ou material) também entra, mesmo sem
+    // lançamento dele — conta para quem finalizou. O Cockpit
+    // filtra a data operacional; aqui entra qualquer data para o
+    // relatório de dia anterior continuar enxergando o lote.
+    const cfgFinalizados = (() => {
+      try {
+        return (typeof DB !== 'undefined' && DB.getCachedConfigFrota)
+          ? DB.getCachedConfigFrota() : null;
+      } catch (_) { return null; }
+    })();
+    const finalizadoPorMim = (modelo, nome) => window.Util.finalizadoNoTurnoData(
+      cfgFinalizados?.lotes_finalizados || [],
+      cfgFinalizados?.materiais_finalizados || [],
+      modelo, nome, linkedShift(), '');
     const progressPendente = (p) =>
       !progressIsComplete(p) && !lotFinalizadoOperacao(p.Modelo_Base, p.Nome_Lote);
     const scopedProgress = singleShift
       ? lotProgress.filter((p) =>
-          !p.Turno_Vinculado || turnKey(p.Turno_Vinculado) === myTurn || progressPendente(p))
+          !p.Turno_Vinculado || turnKey(p.Turno_Vinculado) === myTurn
+          || progressPendente(p) || finalizadoPorMim(p.Modelo_Base, p.Nome_Lote))
       : lotProgress;
 
     const scopedLots = singleShift
       ? activeLots.filter((lot) =>
           !lot.shift || turnKey(lot.shift) === myTurn
+          || finalizadoPorMim(lot.model, lot.name)
           || scopedProgress.some((p) =>
-            progressPendente(p)
+            (progressPendente(p) || finalizadoPorMim(p.Modelo_Base, p.Nome_Lote))
             && window.Util.mesmoLoteCanonico(p.Modelo_Base, p.Nome_Lote, lot.model, lot.name)))
       : activeLots;
 

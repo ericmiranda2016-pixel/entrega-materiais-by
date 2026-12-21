@@ -1210,11 +1210,21 @@ const Cockpit = (() => {
 
     // Lote herdado pendente (pacote 4): criado em outro turno mas
     // com saldo/componente devendo palete, ou movimentado na data
-    // alvo pelo turno alvo, aparece neste Cockpit. Concluído de
-    // outro turno sem movimento continua fora.
+    // alvo pelo turno alvo, aparece neste Cockpit.
+    // Passagem de turno (Eric 21/12/2026): lote herdado que o
+    // turno alvo FINALIZOU na data operacional alvo (lote ou
+    // material) também aparece, mesmo sem lançamento dele —
+    // conta para quem finalizou, não para o turno dono.
     const matsFinalizadosHerdado = materiaisFinalizados();
     const lotesFinalizadosHerdado = lotesFinalizados();
     const herdadoVisivel = new Set(movedOnTargetDate);
+    lotesFinalizadosHerdado.concat(matsFinalizadosHerdado).forEach((f) => {
+      if (window.Util.finalizadoNoTurnoData(
+        lotesFinalizadosHerdado, matsFinalizadosHerdado,
+        f.modelo, f.nome, targetShift, targetDate)) {
+        herdadoVisivel.add(window.Util.chaveLote(f.modelo, f.nome));
+      }
+    });
     progressList.forEach((p) => {
       if (window.Util.loteEstaFinalizado(lotesFinalizadosHerdado, p.Modelo_Base, p.Nome_Lote)) return;
       const pendente = (Array.isArray(p.Itens) ? p.Itens : []).some((it) =>
@@ -1305,6 +1315,12 @@ const Cockpit = (() => {
     const matsFinalizados = materiaisFinalizados();
     map.forEach((lot) => {
       lot.finalizado = window.Util.loteEstaFinalizado(finalizados, lot.model, lot.name);
+      // Quem fechou o lote (finalizar lote ou último material):
+      // é esse turno que conta o concluído (Eric 21/12/2026).
+      const fechamento = window.Util.fechamentoLote(
+        finalizados, matsFinalizados, lot.model, lot.name);
+      lot.fechadoPorTurno = fechamento ? normTurn(fechamento.turno) : '';
+      lot.fechadoEm = fechamento ? fechamento.em : '';
       lot.items.forEach((it) => {
         it.materialFinalizado = window.Util.materialEstaFinalizado(matsFinalizados, lot.model, lot.name, it.name);
         // Finalizar o LOTE completa o progresso de todos os
@@ -1357,7 +1373,9 @@ const Cockpit = (() => {
         shortfalls.balance === 0 && shortfalls.missingReceive === 0 && !hasDivergence;
       if (!isDone) return true;
       const key = window.Util.chaveLote(lot.model, lot.name);
-      return movedOnTargetDate.has(key);
+      // Concluído por finalização de material do turno alvo na
+      // data alvo aparece mesmo sem lançamento (caso EQE 573).
+      return movedOnTargetDate.has(key) || herdadoVisivel.has(key);
     });
   }
 
@@ -1609,7 +1627,21 @@ const Cockpit = (() => {
       const pctNum = meta > 0 ? Math.min(100, (sent / meta) * 100) : 0;
       const recvPctNum = meta > 0 ? Math.min(100, (received / meta) * 100) : 0;
       const isDone = lotSentComplete(l.items) || Boolean(l.finalizado);
-      if (isDone) doneLots += 1;
+      // Exclusividade da passagem (Eric 21/12/2026): lote que só
+      // fechou porque OUTRO turno finalizou (lote ou último
+      // material) não conta como concluído neste relatório — a
+      // linha continua visível com o progresso real, só o
+      // doneLots migra para quem finalizou. Lote completo pelo
+      // envio real (sem depender de finalização) conta para
+      // quem movimentou, como antes.
+      const completoPeloEnvioReal = l.items.some((c) => (Number(c.meta) || 0) > 0)
+        && l.items.every((c) => (Number(c.meta) || 0) <= 0
+          || (Number(c.sentReal !== undefined ? c.sentReal : c.sent) || 0) >= Number(c.meta));
+      const fechadoPorOutroTurno = !completoPeloEnvioReal
+        && Boolean(l.fechadoPorTurno)
+        && targetShift !== 'ALL' && l.fechadoPorTurno !== targetShift;
+      const contaConcluido = isDone && !fechadoPorOutroTurno;
+      if (contaConcluido) doneLots += 1;
       totalMeta += meta;
       totalSent += sent;
       totalReceived += received;
@@ -1631,6 +1663,8 @@ const Cockpit = (() => {
         recvPctNum,
         recvPctText: `${recvPctNum % 1 === 0 ? recvPctNum.toFixed(0) : recvPctNum.toFixed(1).replace('.', ',')}%`,
         isDone,
+        contaConcluido,
+        fechadoPorTurno: l.fechadoPorTurno || '',
         items: l.items.map((c) => {
           const saldo = window.Util.saldoSaidaComponente(c);
           return {
@@ -1697,7 +1731,10 @@ const Cockpit = (() => {
     // falta de outro. (totalMissingReceive acima já soma por lote.)
     const balance = lotRows.filter((r) => !r.finalizado).reduce((s, r) => s + r.balance, 0);
     const reconciliacaoViagens = viagensReconciliacao(dayRecords);
-    const pendingLots = Math.max(0, lots.length - doneLots);
+    // Em aberto = linha não concluída. Lote fechado por outro
+    // turno não é concluído daqui nem pendência daqui: sai das
+    // duas contas (exclusividade, Eric 21/12/2026).
+    const pendingLots = lotRows.filter((r) => !r.isDone).length;
     const pctNum = totalMeta > 0 ? Math.min(100, (totalSent / totalMeta) * 100) : 0;
     const pctStr = pctNum.toFixed(1).replace('.', ',');
 
